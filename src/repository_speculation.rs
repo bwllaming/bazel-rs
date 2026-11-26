@@ -476,17 +476,18 @@ impl Speculations {
     /// attempts left): a speculation waiting for it as a dependency asks,
     /// what blocked it may be there now (or it may now use a group's
     /// speculative preparation: crate::repository's `request_eval_local`).
-    pub(crate) fn requeue_blocked(&self, canonical: &str) {
+    /// Whether it was queued.
+    pub(crate) fn requeue_blocked(&self, canonical: &str) -> bool {
         {
             let mut state = lock(&self.shared.state);
             if state.width == 0 {
-                return;
+                return false;
             }
             let Some(Entry::Blocked { attempts, .. }) = state.entries.get(canonical) else {
-                return;
+                return false;
             };
             if *attempts >= MAX_ATTEMPTS {
-                return;
+                return false;
             }
             let attempts = *attempts;
             state.counts.retried += 1;
@@ -497,6 +498,7 @@ impl Speculations {
         }
         self.grow();
         self.shared.changed.notify_all();
+        true
     }
 
     /// Whether the speculation of `canonical` is queued or runs (the
@@ -656,6 +658,11 @@ impl Speculations {
     /// Queue again every blocked speculation whose blocking demand `ready`
     /// reports satisfied.
     pub(crate) fn retry(&self, ready: &dyn Fn(&str) -> bool) {
+        self.retry_named(&|_, error| ready(error));
+    }
+
+    /// [`Self::retry`] with the speculation's name: `ready(name, error)`.
+    pub(crate) fn retry_named(&self, ready: &dyn Fn(&str, &str) -> bool) {
         let mut changed = false;
         {
             let mut state = lock(&self.shared.state);
@@ -667,7 +674,7 @@ impl Speculations {
                 .iter()
                 .filter_map(|(name, entry)| match entry {
                     Entry::Blocked { error, attempts }
-                        if *attempts < MAX_ATTEMPTS && ready(error) =>
+                        if *attempts < MAX_ATTEMPTS && ready(name, error) =>
                     {
                         Some(name.clone())
                     }
