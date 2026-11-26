@@ -4642,3 +4642,147 @@ evaluable extension speculation say `(may evaluate)`.
 
 Measured: docs/OSS_CORPUS.md "Findings and fixes (branch cold-eval)".
 
+
+## cold-p7: speculations that wait for the group they need (P7)
+
+Branch `cold-p7` (main 8e07b14b, v0.5.4). docs/OSS_CORPUS.md P7: a cold
+`build --nobuild` was slower than genuine while using less CPU — the
+sequential pass waited for one repository after another (rules_lint-python:
+the `pip` extension, then its wheels, then gazelle's `errorformat` chain,
+reached only at +29 s). The causes, from `BAZEL_RS_EVAL_AHEAD_DEBUG`
+(now with timestamps) and `BAZEL_RS_EVAL_TIMELINE`:
+
+1. `pip`'s evaluation ahead was never kept: a module of a repository of
+   `python` (prepared only speculatively) came from the shared `.bzl`
+   cache, and `note_obtained` raised a swallowed sentinel instead of
+   adopting the group as the extension's own load of the same module
+   does.
+2. `errorformat` (go_deps) needs `@bazel_gazelle_go_repository_cache`
+   and `@bazel_gazelle_go_repository_tools` (non_module_deps): its
+   speculation was blocked on `non_module_deps`' preparation, and nothing
+   retried it until the walk committed that group (+27 s); the pool load
+   needing it was left to the sequential pass, which then executed the
+   chain (8.8 s + 9.4 s) itself. `go_repository_tools` in turn watches a
+   file of the registry module `gazelle+`, which nothing materializes
+   before the walk's commit of `go_deps`.
+3. The lane (the sequential pass's thread) re-queued a blocked local
+   blocker's speculation itself and waited for it (`wait_eval_local`),
+   one wheel after another.
+4. `eval_adopt_group` cached a final `false` verdict when another load
+   re-queued an ineligible group between its two looks (a race: `pip`
+   then stayed unadoptable for the whole command).
+
+### What changed (scheduling; every commit stays where the walk makes it)
+
+- **Extensions adopt on memo hits** (1): `note_obtained` asks
+  `adopt_speculated_group`, which on an extension's speculative
+  preparation records the group as a chained speculation's use (its
+  commit prepares the group first and keeps the outcome only when that is
+  the very preparation, as before).
+- **Blocked repository speculations adopt the group they wait for** (2,
+  `adopting_ahead`, `BAZEL_RS_EVAL_ADOPT_AHEAD=0` off). A repository
+  speculation blocked on an extension group's preparation while phase 1
+  runs on its pool (`ahead_scope`) is noted (`note_blocked_on_group`);
+  its next attempts run with `EvalAdoption` and wait (parked, at most
+  `DEPENDENCY_WAIT`) for that group's speculative preparation, evaluated
+  ahead (`wait_for_group_ahead`); it is queued again when that
+  preparation finishes or a root is published into it
+  (`retry_adopting_speculations`; also on every `retry_speculations`).
+  A pool load left to the sequential pass requests what it waits for once
+  more (`request_left_ahead`).
+- **Such an outcome is never published.** A speculation that used any
+  group other than its own (whose speculative preparation holds its root
+  slot) keeps its outcome for the coordinator (`Finished::Done`), with
+  every group it used — its own included — as `EVAL_GROUP_KEY` keys first
+  in its obtained roots; one that printed is not kept (its output would
+  precede those groups' in the walk's order). Every held outcome (also a
+  printing one, as before) now carries its groups.
+- **Commit at the demand** (`commit_adopting`, where the coordinator takes
+  a speculation's outcome): each group the outcome used is prepared there
+  (`evaluate_ordinary_group`: the speculation's commit with its lockfile
+  checks, or the coordinator's own preparation) and must be the very
+  preparation the speculation used (pointer equality); otherwise the
+  outcome is dropped (its store publication withdrawn) and the rule
+  executes on the coordinator. Then `commit_speculation` as before:
+  observations replayed, `note_committed_roots` (the groups' commit is
+  idempotent now, their roots counting after them), output written.
+- **Keys formed with adopted roots** (`adopted_root_slot`): in
+  `speculative_friendly_repository`, the roots a speculation obtained from
+  a group it uses speculatively count (they count where its outcome
+  counts: the commit commits the group first). Before, such a path was in
+  the store but in no counting root — an order-dependent decision, never
+  kept.
+- **Registry roots at the end of a chain** (`chained_module_root_blocker`):
+  a pool load left on a repository whose speculation is blocked on
+  another's … blocked on an unmaterialized registry module root has the
+  lane materialize that root for the load (`lane_root`'s path: what it
+  writes and observes is the load's) and runs again; the registry root's
+  materialization retries the repository speculations blocked on it.
+- **The lane re-queues, it does not wait** (3): `lane_ready` of a local
+  blocker whose speculation is blocked with attempts left queues it again
+  (`requeue_blocked_local`) and takes the blocker once it settled.
+- **The verdict race** (4): `Some(false)` from `finished` while the group
+  is in flight again is no verdict.
+
+### Soundness (for review)
+
+The invariant is the cold-eval one: whatever a speculation computed counts
+only where the sequential engine computes it, after that engine's own
+checks, and anything it would have written is written there, in order.
+
+- *Order of group preparation.* The walk's execution of repository R
+  demands group G' where R's rule first resolves a label of a G'
+  repository (`rctx.path`, `rctx.read`, label attributes). With the
+  outcome held, G' is prepared at R's demand, before R's root counts —
+  the same point up to R's own work before that label, which printed
+  nothing (a printing adopting outcome is not kept) and computed nothing
+  else visible (R's recorded inputs are R's marker, written with R). If
+  G' was prepared earlier by something else, it is prepared already and
+  the check is the pointer comparison only.
+- *Same preparation.* G''s preparation at the demand is the speculation's
+  commit (its lockfile check, the evaluated-ahead check of cold-eval: the
+  same lockfile state, every recorded input unchanged) or the
+  coordinator's own; only the very `Arc` the speculation used keeps R's
+  outcome. Any other preparation (an input changed: `touch` in the test)
+  drops R's outcome and the coordinator executes R with the walk's G'. The
+  over-approximation on a drop is G''s preparation moved before R's own
+  pre-label work; both print nothing visible in between unless R prints
+  before resolving the label, and then G''s output (an evaluation's
+  prints) precedes R's — the residual of every dropped speculation
+  (docs/COLD_ANALYSIS.md "Module extensions prepared ahead": what the
+  commit did up to the drop is what the sequential engine does first, or
+  an over-approximation of it). Not reached by any corpus project or test.
+- *Own group.* An outcome computed on a speculative preparation of R's
+  own group G is now kept only when G's commit at the demand is that very
+  preparation (before, a printing outcome of a dropped G was committed
+  regardless: a latent hole closed here).
+- *Recorded-input keys.* A key formed with a root of an adopted group is
+  the key the walk forms: at R's execution the walk has demanded that
+  root (R obtained it), and the root it publishes in G' is the one G''s
+  committed preparation holds. The order-dependence check
+  (`speculative_friendly_repository`) adds those roots on both sides, so a
+  path that a root counting later would key differently is still noted
+  and the speculation not kept.
+- *Registry root on the lane.* Materializing a registry module root for a
+  pool load whose chain ends at it is what the existing lane does for a
+  load (or a local rule it waits for) blocked on one directly: the walk's
+  load of that package demands the chain's repositories, and their rules
+  demand the root before any side effect (`bind_builtin_tools_slot`'s
+  argument); its writes and observations are keyed to the load. Residual:
+  the root counts from the lane's materialization on, which precedes the
+  walk's position (as for direct module-root blockers since S2).
+- *Unrecorded inputs* (downloads, `execute()`, the network) are read at
+  the speculation's time, the residual of every speculation since
+  parallel-fetch.
+- *Memory.* A held outcome is its root path, output bytes (empty here) and
+  obtained keys and observations; groups are the speculative
+  preparations the pool holds anyway. Nothing grows beyond one outcome per
+  repository the command requests.
+
+Evidence: tests/eval_adopt_ahead.rs (walk vs eval at 1/2/8/32 threads,
+jitter, `BAZEL_RS_EVAL_RESTARTS=7`, the adoption off; the adoption
+committed; the drop when a local rule rewrites `tools`' input); the
+eval_*/repository programs with `BAZEL_RS_EVAL_RESTARTS=7
+BAZEL_RS_EVAL_FROZEN_PREPARES=1` and the default suite; the corpus
+measurements in docs/OSS_CORPUS.md "Findings and fixes (branch cold-p7)"
+(stdout, stderr, both lockfiles and the action dumps identical to main's).
