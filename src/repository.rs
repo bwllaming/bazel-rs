@@ -5651,11 +5651,14 @@ impl RepositorySet {
         // The groups it used speculatively other than its own (whose
         // speculative preparation holds its root slot): committed by the
         // coordinator's demand before the root counts.
+        // Every group it used speculatively (its own included) is checked
+        // by the coordinator's commit of an outcome it holds (the very
+        // preparation, `commit_adopting`): a group prepared otherwise there
+        // (a recorded input changed) drops the outcome.
+        let adopted: Vec<String> = adoption.map(EvalAdoption::finish).unwrap_or_default();
         let own = self.ordinary_group_id(canonical);
-        let foreign: Vec<String> = adoption
-            .map(EvalAdoption::finish)
-            .unwrap_or_default()
-            .into_iter()
+        let foreign: Vec<&String> = adopted
+            .iter()
             .filter(|key| key.strip_prefix(EVAL_GROUP_KEY) != own)
             .collect();
         let order_dependent = crate::repository_demand::take_order_dependent();
@@ -5704,7 +5707,7 @@ impl RepositorySet {
                 format!("repository speculation {canonical} kept (adopting {foreign:?})")
             });
             let mut obtained = obtained;
-            obtained.keys.splice(0..0, foreign);
+            obtained.keys.splice(0..0, adopted);
             let withdraw = self.speculation_withdrawal(canonical, &root);
             held.0.take();
             return Finished::Done(Box::new(Outcome {
@@ -5734,6 +5737,8 @@ impl RepositorySet {
         } else {
             (root, obtained)
         };
+        let mut obtained = obtained;
+        obtained.keys.splice(0..0, adopted);
         let withdraw = self.speculation_withdrawal(canonical, &root);
         // Its output, warnings included, is the coordinator's to write.
         held.0.take();
