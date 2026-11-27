@@ -2079,8 +2079,14 @@ impl RepositorySet {
         crate::repository_demand::restore_order_dependent(order_dependent || order);
         // A speculative extension preparation may read a root its commit
         // drops (another group's speculative preparation it used): what it
-        // computed is never shared.
-        if crate::extension_speculation::active() || raised || order {
+        // computed is never shared; nor what a repository speculation that
+        // may use speculative preparations computed (cold-p7: it is no
+        // load in flight for them, `eval_adopt_group`).
+        if crate::extension_speculation::active()
+            || (crate::repository_speculation::active() && eval_adopting())
+            || raised
+            || order
+        {
             return computed;
         }
         self.state
@@ -4316,14 +4322,21 @@ impl RepositorySet {
                 EVAL_ADOPTIONS[1].fetch_add(1, Ordering::Relaxed);
                 return None;
             }
-            let counted = EVAL_FLIGHT.with(|own| {
-                let mut own = own.borrow_mut();
-                if own.iter().any(|(group, _)| group == id) {
-                    return true;
-                }
-                own.push((id.to_owned(), Arc::clone(&self.state.eval_group_flight)));
-                false
-            });
+            // A repository speculation is no load in flight (cold-p7): it
+            // fills no shared cache from the preparation (the `.bzl` cache
+            // is the loads'; its ignored subdirectories are never shared,
+            // `ignored_subdirectories`), and an outcome it holds is checked
+            // against the group's commit (`commit_adopting`) — a group
+            // prepared otherwise while it runs only drops its outcome.
+            let counted = crate::repository_speculation::active()
+                || EVAL_FLIGHT.with(|own| {
+                    let mut own = own.borrow_mut();
+                    if own.iter().any(|(group, _)| group == id) {
+                        return true;
+                    }
+                    own.push((id.to_owned(), Arc::clone(&self.state.eval_group_flight)));
+                    false
+                });
             if !counted {
                 *flight.inflight.entry(id.to_owned()).or_default() += 1;
             }
@@ -4687,7 +4700,9 @@ impl RepositorySet {
     /// that group's speculative preparation finished (and the pool may
     /// still use it), or a root was published into it.
     fn retry_adopting_speculations(&self) {
-        let adopting = lock_ignoring_poison(&self.state.adopting_ahead).clone();
+        // (Held across the retry, not cloned: locked before the pool's
+        // state, never after it.)
+        let adopting = lock_ignoring_poison(&self.state.adopting_ahead);
         if adopting.is_empty() {
             return;
         }
@@ -4915,14 +4930,22 @@ impl RepositorySet {
 
     /// The serving pool's lane holds the local blocker of `canonical`
     /// ([`Self::eval_local_blocker`]) whose speculation is blocked with
-    /// attempts left: queued again now (cold-p7), so that the lane — the
+    /// attempts left, on what is ready now: queued again (cold-p7), so that the lane — the
     /// sequential pass's thread — takes the blocker once that attempt
     /// settled instead of queuing it itself and waiting for it
     /// ([`Self::wait_eval_local`]). Whether it was queued. Scheduling only:
     /// `wait_eval_local` would queue the same attempt.
     pub(crate) fn requeue_blocked_local(&self, canonical: &str) -> bool {
+        // Only once what it is blocked on is there (a group prepared, also
+        // speculatively, a root published): another attempt would block
+        // again at once, spending its attempts on the lane's polls.
         adopting_enabled()
             && !lock_ignoring_poison(&self.state.eval_local_refused).contains(canonical)
+            && self
+                .state
+                .speculation
+                .wait_settled(canonical, std::time::Duration::ZERO)
+                .is_some_and(|blocked| self.extension_sentinel_ready(&blocked))
             && self.state.speculation.requeue_blocked(canonical)
     }
 
@@ -5644,6 +5667,16 @@ impl RepositorySet {
         let ((result, obtained), held) = crate::download_warnings::collect(|| {
             UnitRoots::during(|| self.speculative_materialize(canonical))
         });
+        // How to withdraw the tree it published in the store, computed
+        // while its adoption is active (the spec key of the group
+        // preparation it used): applied whenever its output is not
+        // committed — not kept below, dropped at the demand or at the end
+        // of phase 1 — so that the coordinator executes the rule (and
+        // prints what it prints) instead of reusing the tree.
+        let withdraw = result
+            .as_ref()
+            .ok()
+            .and_then(|root| self.speculation_withdrawal(canonical, root));
         // Its transfers' warnings, unless its output is committed or it
         // published (crate::download_warnings).
         let mut held = ReleaseWarnings(Some(held));
@@ -5701,6 +5734,10 @@ impl RepositorySet {
                         "repository speculation {canonical} (adopting {foreign:?}) not kept: it printed"
                     )
                 });
+                // (Its warnings are released by `held`'s drop.)
+                if let Some(withdraw) = withdraw {
+                    withdraw();
+                }
                 return Finished::Failed;
             }
             ahead_debug(|| {
@@ -5708,13 +5745,12 @@ impl RepositorySet {
             });
             let mut obtained = obtained;
             obtained.keys.splice(0..0, adopted);
-            let withdraw = self.speculation_withdrawal(canonical, &root);
-            held.0.take();
             return Finished::Done(Box::new(Outcome {
                 root,
                 output,
                 obtained,
                 withdraw,
+                warnings: held.0.take(),
             }));
         }
         let (root, obtained) = if output.is_empty() {
@@ -5739,14 +5775,14 @@ impl RepositorySet {
         };
         let mut obtained = obtained;
         obtained.keys.splice(0..0, adopted);
-        let withdraw = self.speculation_withdrawal(canonical, &root);
-        // Its output, warnings included, is the coordinator's to write.
-        held.0.take();
+        // Its output, warnings included, is the coordinator's to write; the
+        // warnings are released if it never is.
         Finished::Done(Box::new(Outcome {
             root,
             output,
             obtained,
             withdraw,
+            warnings: held.0.take(),
         }))
     }
 
@@ -5881,8 +5917,19 @@ impl RepositorySet {
                 let attributes = &prepared.attributes[entry.declaration_index];
                 self.direct_spec_key(prepared, group, attributes).ok()?
             } else {
-                let (prepared, repository) = self.ordinary_repository(canonical).ok()?;
-                prepared.spec_key(self, repository).ok()?
+                match self.ordinary_repository(canonical) {
+                    Ok((prepared, repository)) => prepared.spec_key(self, repository).ok()?,
+                    // Its group only prepared speculatively, outside an
+                    // adoption: that preparation's key (cold-p7).
+                    Err(_) => {
+                        let (prefix, name) = canonical.rsplit_once('+')?;
+                        let id = runtime.catalog.ordinary_routes.get(prefix)?;
+                        let prepared = self.speculated_group(id)?;
+                        prepared
+                            .spec_key(self, prepared.repositories.get(name)?)
+                            .ok()?
+                    }
+                }
             };
             let workspace = crate::observed_fs::canonicalize(self.main_root()).ok()?;
             Some((spec_key, crate::repository_warm::workspace_text(&workspace)))
@@ -5992,9 +6039,7 @@ impl RepositorySet {
                 )
             });
             if !same {
-                if let Some(withdraw) = outcome.withdraw {
-                    withdraw();
-                }
+                outcome.discard();
                 return None;
             }
         }

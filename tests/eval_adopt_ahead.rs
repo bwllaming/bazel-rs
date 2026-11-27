@@ -32,8 +32,29 @@ struct Run {
     lockfile: String,
 }
 
+/// How the fixture's rules behave (review of cold-p7).
+#[derive(Clone, Copy, Default)]
+struct Variant {
+    /// `dep_repo` prints before it reads `@tool` (an adopting speculation
+    /// that printed is not kept: its tree must be withdrawn).
+    dep_prints: bool,
+    /// `dep_repo` does not read `@tool` (it uses its own group only).
+    dep_alone: bool,
+    /// `dep0` sleeps this long after reading `@tool` (still running when
+    /// `//rwt` makes the walk prepare `tools` otherwise).
+    dep_sleep: u32,
+    /// `deps` reads `input2.txt` (`touch2` rewrites it).
+    deps_reads_input: bool,
+    /// `tools` fails after printing.
+    tools_fails: bool,
+}
+
 impl Workspace {
     fn new() -> Self {
+        Self::with(Variant::default())
+    }
+
+    fn with(variant: Variant) -> Self {
         let path = crate::test_temp::root().join(format!(
             "bazel-rs-eval-adopt-ahead-{}-{}",
             std::process::id(),
@@ -47,7 +68,8 @@ impl Workspace {
 slow = use_repo_rule("//:local.bzl", "slow")
 slow(name = "slow")
 touch = use_repo_rule("//:local.bzl", "touch")
-touch(name = "touch")
+touch(name = "touch", file = "input.txt")
+touch(name = "touch2", file = "input2.txt")
 tools = use_extension("//:ext.bzl", "tools")
 use_repo(tools, "tool")
 deps = use_extension("//:ext.bzl", "deps")
@@ -55,35 +77,68 @@ use_repo(deps, "dep0", "dep1", "dep2", "dep3")
 "#,
         );
         ws.file("BUILD.bazel", "");
+        let dep_print = if variant.dep_prints {
+            "    print(\"fetching \" + rctx.attr.hint)\n"
+        } else {
+            ""
+        };
+        let dep_read = if variant.dep_alone {
+            "    tool = \"nothing\"\n".to_owned()
+        } else {
+            "    tool = rctx.read(rctx.path(Label(\"@tool//:bin.txt\"))).strip()\n".to_owned()
+        };
+        let dep_sleep = if variant.dep_sleep > 0 {
+            format!(
+                "    if rctx.attr.hint == \"dep0\":\n        rctx.execute([\"sleep\", \"{}\"])\n",
+                variant.dep_sleep
+            )
+        } else {
+            String::new()
+        };
+        let deps_read = if variant.deps_reads_input {
+            "    text = mctx.read(mctx.path(Label(\"@@//:input2.txt\"))).strip()\n"
+        } else {
+            "    text = \"v0\"\n"
+        };
+        let tools_fail = if variant.tools_fails {
+            "    fail(\"tools fails on purpose\")\n"
+        } else {
+            ""
+        };
         ws.file(
             "ext.bzl",
-            r#"def _tool_impl(rctx):
+            &r#"def _tool_impl(rctx):
     rctx.file("BUILD.bazel", "exports_files(['bin.txt'])\n")
     rctx.file("bin.txt", rctx.attr.content + "\n")
+    rctx.file("defs.bzl", "TOOL = %r\n" % rctx.attr.content)
 
 tool_repo = repository_rule(implementation = _tool_impl, attrs = {"content": attr.string()})
 
 def _tools_impl(mctx):
     text = mctx.read(mctx.path(Label("@@//:input.txt"))).strip()
     print("tools evaluated with input " + text)
-    tool_repo(name = "tool", content = "tool " + text)
+TOOLS_FAIL    tool_repo(name = "tool", content = "tool " + text)
 
 tools = module_extension(implementation = _tools_impl)
 
 def _dep_impl(rctx):
-    tool = rctx.read(rctx.path(Label("@tool//:bin.txt"))).strip()
-    rctx.file("BUILD.bazel", "filegroup(name = 'd', visibility = ['//visibility:public'])\n")
+DEP_PRINTDEP_READDEP_SLEEP    rctx.file("BUILD.bazel", "filegroup(name = 'd', visibility = ['//visibility:public'])\n")
     rctx.file("defs.bzl", "VALUE = %r\n" % (rctx.attr.hint + " uses " + tool))
 
 dep_repo = repository_rule(implementation = _dep_impl, attrs = {"hint": attr.string()})
 
 def _deps_impl(mctx):
-    print("deps evaluated")
+DEPS_READ    print("deps evaluated with input " + text)
     for i in range(4):
         dep_repo(name = "dep%d" % i, hint = "dep%d" % i)
 
 deps = module_extension(implementation = _deps_impl)
-"#,
+"#
+            .replace("TOOLS_FAIL", tools_fail)
+            .replace("DEP_PRINT", dep_print)
+            .replace("DEP_READ", &dep_read)
+            .replace("DEP_SLEEP", &dep_sleep)
+            .replace("DEPS_READ", deps_read),
         );
         // `slow` holds the sequential pass (the pool runs ahead meanwhile);
         // `touch` rewrites `tools`' recorded input before the walk demands
@@ -99,11 +154,11 @@ slow = repository_rule(implementation = _slow_impl, local = True)
 
 def _touch_impl(rctx):
     rctx.execute(["sleep", "2"])
-    rctx.execute(["sh", "-c", "printf 'v1\\n' > '%s/input.txt'" % rctx.workspace_root])
+    rctx.execute(["sh", "-c", "printf 'v1\\n' > '%s/%s'" % (rctx.workspace_root, rctx.attr.file)])
     rctx.file("BUILD.bazel", "")
     rctx.file("defs.bzl", "TOUCHED = 'touched'\n")
 
-touch = repository_rule(implementation = _touch_impl, local = True)
+touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"file": attr.string()})
 "#,
         );
         ws.file(
@@ -114,11 +169,21 @@ touch = repository_rule(implementation = _touch_impl, local = True)
             "rw/BUILD.bazel",
             "load('@touch//:defs.bzl', 'TOUCHED')\nfilegroup(name = 'rw', visibility = ['//visibility:public'])\n",
         );
+        // `touch`, then `@tool`: the walk prepares `tools` here, before any
+        // `dep` (the pool's load stops at `touch`, a local rule).
+        ws.file(
+            "rwt/BUILD.bazel",
+            "load('@touch//:defs.bzl', 'TOUCHED')\nload('@tool//:defs.bzl', 'TOOL')\nprint('rwt sees ' + TOOL)\nfilegroup(name = 'rwt', visibility = ['//visibility:public'])\n",
+        );
+        ws.file(
+            "rw2/BUILD.bazel",
+            "load('@touch2//:defs.bzl', 'TOUCHED')\nfilegroup(name = 'rw2', visibility = ['//visibility:public'])\n",
+        );
         // Phase 1 reaches the packages (the target pattern phase loads
         // only `//top`'s).
         ws.file(
             "top/BUILD.bazel",
-            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\n",
+            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw2', srcs = ['//a', '//rw2', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rwt', srcs = ['//a', '//rwt', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\n",
         );
         for i in 0..4 {
             ws.file(
@@ -143,6 +208,7 @@ touch = repository_rule(implementation = _touch_impl, local = True)
         let _ = sealed_trees::remove_tree(self.0.join("cache"));
         let _ = fs::remove_file(self.0.join("MODULE.bazel.lock"));
         self.file("input.txt", "v0\n");
+        self.file("input2.txt", "v0\n");
         let mut command = Command::new(env!("CARGO_BIN_EXE_bazel-rs"));
         command
             .arg("--ignore_all_rc_files")
@@ -180,16 +246,24 @@ touch = repository_rule(implementation = _touch_impl, local = True)
     /// thread counts, with jitter and restarts and with the adoption off:
     /// all identical. The walk's run.
     fn compare(&self, patterns: &[&str]) -> Run {
+        self.compare_in(
+            patterns,
+            &[
+                (1, None),
+                (2, None),
+                (8, None),
+                (32, None),
+                (8, Some(("BAZEL_RS_EVAL_JITTER", "300"))),
+                (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
+                (8, Some(("BAZEL_RS_EVAL_ADOPT_AHEAD", "0"))),
+            ],
+        )
+    }
+
+    /// [`Self::compare`] at the evaluator settings `settings`.
+    fn compare_in(&self, patterns: &[&str], settings: &[(usize, Option<(&str, &str)>)]) -> Run {
         let reference = self.cold(1, &[("BAZEL_RS_ANALYSIS", "walk")], patterns);
-        for (threads, extra) in [
-            (1, None),
-            (2, None),
-            (8, None),
-            (32, None),
-            (8, Some(("BAZEL_RS_EVAL_JITTER", "300"))),
-            (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
-            (8, Some(("BAZEL_RS_EVAL_ADOPT_AHEAD", "0"))),
-        ] {
+        for &(threads, extra) in settings {
             let mut env = vec![("BAZEL_RS_ANALYSIS", "eval")];
             env.extend(extra);
             let run = self.cold(threads, &env, patterns);
@@ -208,6 +282,20 @@ impl Workspace {
     /// in one of a few runs (timing-dependent on a loaded host); every run
     /// shows `reference`.
     fn adoption_seen(&self, patterns: &[&str], reference: &Run, commit: &str) -> bool {
+        self.debug_seen(patterns, reference, &|text| {
+            text.contains("kept (adopting")
+                && text.lines().any(|line| {
+                    line.contains("commit of a repository speculation adopting")
+                        && line.contains("tools")
+                        && line.contains(commit)
+                })
+        })
+    }
+
+    /// Whether the `BAZEL_RS_EVAL_AHEAD_DEBUG` log of one of a few runs
+    /// satisfies `seen` (timing-dependent on a loaded host); every run
+    /// shows `reference`.
+    fn debug_seen(&self, patterns: &[&str], reference: &Run, seen: &dyn Fn(&str) -> bool) -> bool {
         let log = self.0.join("ahead.log");
         for _ in 0..4 {
             let _ = fs::remove_file(&log);
@@ -221,14 +309,7 @@ impl Workspace {
                 patterns,
             );
             assert_eq!(&run, reference, "with the debug log");
-            let text = fs::read_to_string(&log).unwrap_or_default();
-            if text.contains("kept (adopting")
-                && text.lines().any(|line| {
-                    line.contains("commit of a repository speculation adopting")
-                        && line.contains("tools")
-                        && line.contains(commit)
-                })
-            {
+            if seen(&fs::read_to_string(&log).unwrap_or_default()) {
                 return true;
             }
         }
@@ -250,7 +331,7 @@ fn adopting_speculations_keep_the_walks_output() {
     assert_eq!(reference.code, Some(0), "{}", reference.stderr);
     for line in [
         "tools evaluated with input v0",
-        "deps evaluated",
+        "deps evaluated with input v0",
         "p3 sees dep3 uses tool v0",
     ] {
         assert!(
@@ -284,5 +365,108 @@ fn an_input_rewritten_before_the_commit_drops_adopting_outcomes() {
     assert!(
         ws.adoption_seen(&["//top:rw"], &reference, "the same preparation false"),
         "no adopting speculation was dropped"
+    );
+}
+
+/// `dep_repo` prints, then reads `@tool`: its speculations use `tools`'
+/// evaluation ahead but are not kept (their output would follow `tools'`
+/// at the commit); their trees are withdrawn, so the coordinator executes
+/// the rule and prints where the walk does (review finding 1).
+#[test]
+fn a_printing_adopting_speculation_is_withdrawn() {
+    let ws = Workspace::with(Variant {
+        dep_prints: true,
+        ..Variant::default()
+    });
+    let patterns = ["//top:top"];
+    let reference = ws.compare(&patterns);
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    assert_eq!(
+        reference.stderr.matches("fetching dep2").count(),
+        1,
+        "{}",
+        reference.stderr
+    );
+    assert!(
+        ws.debug_seen(&patterns, &reference, &|text| text
+            .contains("not kept: it printed")),
+        "no printing adopting speculation"
+    );
+}
+
+/// `dep_repo` prints and uses its own group only; `deps` reads
+/// `input2.txt` (only for its print: the repositories it declares stay the
+/// same), which `touch2` rewrites before the walk demands `deps`: the
+/// printing outcomes, held on `deps`' dropped speculative preparation, are
+/// dropped at the demand and their trees withdrawn — the same
+/// specification, so a tree left published would be reused silently — and
+/// the coordinator executes the rule and prints (review finding 2).
+#[test]
+fn a_dropped_own_group_drops_its_printing_outcomes() {
+    let ws = Workspace::with(Variant {
+        dep_prints: true,
+        dep_alone: true,
+        deps_reads_input: true,
+        ..Variant::default()
+    });
+    let reference = ws.compare(&["//top:rw2"]);
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    for line in [
+        "deps evaluated with input v1",
+        "fetching dep0",
+        "p0 sees dep0 uses nothing",
+    ] {
+        assert!(
+            reference.stderr.contains(line),
+            "{line}:\n{}",
+            reference.stderr
+        );
+    }
+}
+
+/// `dep_repo` sleeps after reading `@tool`: its speculations still run
+/// when `//rwt` (after `touch` rewrote `tools`' input) makes the walk
+/// prepare `tools` otherwise. That is no mismatch (a repository
+/// speculation fills no shared cache): the command succeeds with the
+/// walk's output (review finding 3).
+#[test]
+fn a_speculation_running_when_its_group_is_dropped_is_no_mismatch() {
+    let ws = Workspace::with(Variant {
+        dep_sleep: 20,
+        ..Variant::default()
+    });
+    // (Each run waits for `dep0`'s speculation, then executes it again.)
+    let reference = ws.compare_in(
+        &["//top:rwt"],
+        &[
+            (8, None),
+            (32, None),
+            (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
+        ],
+    );
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    for line in ["rwt sees tool v1", "p0 sees dep0 uses tool v1"] {
+        assert!(
+            reference.stderr.contains(line),
+            "{line}:\n{}",
+            reference.stderr
+        );
+    }
+}
+
+/// `tools` fails: the error, its position and the output before it are the
+/// walk's (review: a group that fails).
+#[test]
+fn a_failing_adopted_group_fails_as_in_the_walk() {
+    let ws = Workspace::with(Variant {
+        tools_fails: true,
+        ..Variant::default()
+    });
+    let reference = ws.compare(&["//top:top"]);
+    assert_ne!(reference.code, Some(0), "{}", reference.stderr);
+    assert!(
+        reference.stderr.contains("tools fails on purpose"),
+        "{}",
+        reference.stderr
     );
 }

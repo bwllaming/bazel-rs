@@ -241,6 +241,23 @@ pub(crate) struct Outcome {
     /// outcome ([`withdraw_pointer`]): the next
     /// invocation must print what this execution printed.
     pub withdraw: Option<Box<dyn FnOnce() + Send>>,
+    /// Its transfers' held download warnings (crate::download_warnings):
+    /// its output holds them when committed; released when it never is.
+    pub warnings: Option<crate::download_warnings::Held>,
+}
+
+impl Outcome {
+    /// Never committed: its publication withdrawn (the next demand
+    /// executes the rule and prints what it prints), its download
+    /// warnings released for the next cache hit of their keys.
+    pub(crate) fn discard(mut self) {
+        if let Some(withdraw) = self.withdraw.take() {
+            withdraw();
+        }
+        if let Some(warnings) = self.warnings.take() {
+            warnings.release();
+        }
+    }
 }
 
 /// How a speculation ended (the job's result, see [`Speculations::start`]).
@@ -735,10 +752,12 @@ impl Speculations {
         // demand executes the rule itself) and its publication withdrawn:
         // what it printed was never shown.
         let mut withdrawn = Vec::new();
+        let mut released = Vec::new();
         state.entries.retain(|_, entry| match entry {
             Entry::Queued { .. } | Entry::Running(_) | Entry::Blocked { .. } => false,
             Entry::Done(outcome) => {
                 withdrawn.extend(outcome.withdraw.take());
+                released.extend(outcome.warnings.take());
                 false
             }
             _ => true,
@@ -767,6 +786,10 @@ impl Speculations {
         print_dependency_waits();
         for withdraw in withdrawn {
             withdraw();
+        }
+        // Their warnings print at the next cache hit of their keys.
+        for warnings in released {
+            warnings.release();
         }
     }
 
@@ -990,6 +1013,7 @@ mod tests {
             output: output.to_vec(),
             obtained: crate::repository_demand::Obtained::default(),
             withdraw: None,
+            warnings: None,
         })
     }
 
