@@ -4695,8 +4695,17 @@ reached only at +29 s). The causes, from `BAZEL_RS_EVAL_AHEAD_DEBUG`
   slot) keeps its outcome for the coordinator (`Finished::Done`), with
   every group it used — its own included — as `EVAL_GROUP_KEY` keys first
   in its obtained roots; one that printed is not kept (its output would
-  precede those groups' in the walk's order). Every held outcome (also a
-  printing one, as before) now carries its groups.
+  precede those groups' in the walk's order) and its tree's store pointer
+  is withdrawn, so the coordinator executes the rule and prints where the
+  walk prints instead of reusing the tree. Every held outcome (also a
+  printing one, as before) now carries its groups, its withdrawal —
+  computed right after the materialization, while the adoption is active
+  (the spec key of the group preparation it used; outside an adoption
+  `speculation_withdrawal` falls back to the own group's speculative
+  preparation) — and its held download warnings; a drop (at the demand,
+  or unused when phase 1's pool stops) withdraws the tree and releases
+  the warnings for the next cache hit of their keys
+  (`Outcome::discard`), as an extension's dropped speculation does.
 - **Commit at the demand** (`commit_adopting`, where the coordinator takes
   a speculation's outcome): each group the outcome used is prepared there
   (`evaluate_ordinary_group`: the speculation's commit with its lockfile
@@ -4719,8 +4728,23 @@ reached only at +29 s). The causes, from `BAZEL_RS_EVAL_AHEAD_DEBUG`
   writes and observes is the load's) and runs again; the registry root's
   materialization retries the repository speculations blocked on it.
 - **The lane re-queues, it does not wait** (3): `lane_ready` of a local
-  blocker whose speculation is blocked with attempts left queues it again
-  (`requeue_blocked_local`) and takes the blocker once it settled.
+  blocker whose speculation is blocked with attempts left on what is
+  ready now (a group prepared, also speculatively, a root published:
+  `extension_sentinel_ready`) queues it again (`requeue_blocked_local`)
+  and takes the blocker once it settled; one blocked on what is not there
+  keeps its attempts.
+- **A repository speculation is no pool load in flight.**
+  `eval_adopt_group` counts a pool load using a group's speculative
+  preparation as in flight: the group prepared otherwise meanwhile is the
+  fail-closed mismatch, because the load may fill the shared caches (the
+  `.bzl` cache, the ignored subdirectories) after their eviction. A
+  repository rule's execution loads no `.bzl` (rules cannot `load`; its
+  definition was loaded by its group's preparation) and, on a speculation
+  that may adopt, the ignored subdirectories it computes (label paths,
+  `rctx.delete`) are not shared (`ignored_subdirectories`, as for an
+  extension's speculation). So a repository speculation is not counted:
+  a group prepared otherwise while it runs only drops its outcome at the
+  demand (`commit_adopting`), and the command succeeds as the walk does.
 - **The verdict race** (4): `Some(false)` from `finished` while the group
   is in flight again is no verdict.
 
@@ -4771,6 +4795,17 @@ checks, and anything it would have written is written there, in order.
   argument); its writes and observations are keyed to the load. Residual:
   the root counts from the lane's materialization on, which precedes the
   walk's position (as for direct module-root blockers since S2).
+- *Chained registry root: write order.* The lane materializes the root M
+  at the end of a chain R1 → R2 → … → M for the pool load L that needs
+  R1. The walk's load of L executes R1, which may print before it
+  demands R2, which may print before it demands M; M's materialization
+  writes (mirror-failure download warnings) are then interleaved after
+  those prints. Here the lane's writes for M are keyed to L and written
+  where L commits, before the output of R1 and R2's executions (written
+  where the walk demands them, by their commits). A warm M (the usual
+  case: the module-root warmer published it) writes nothing; a cold M
+  whose download hits failing mirrors moves its warnings before R1's and
+  R2's prints. Bounded to such warnings; no corpus project shows one.
 - *Unrecorded inputs* (downloads, `execute()`, the network) are read at
   the speculation's time, the residual of every speculation since
   parallel-fetch.
@@ -4781,7 +4816,12 @@ checks, and anything it would have written is written there, in order.
 
 Evidence: tests/eval_adopt_ahead.rs (walk vs eval at 1/2/8/32 threads,
 jitter, `BAZEL_RS_EVAL_RESTARTS=7`, the adoption off; the adoption
-committed; the drop when a local rule rewrites `tools`' input); the
+committed; the drop when a local rule rewrites `tools`' input; after the
+review: a rule that prints before reading the other group's repository —
+not kept, withdrawn, printed by the coordinator; a printing outcome on its
+own group's speculative preparation dropped there; a speculation still
+running when its adopted group is prepared otherwise; an adopted group
+that fails); the
 eval_*/repository programs with `BAZEL_RS_EVAL_RESTARTS=7
 BAZEL_RS_EVAL_FROZEN_PREPARES=1` and the default suite; the corpus
 measurements in docs/OSS_CORPUS.md "Findings and fixes (branch cold-p7)"
