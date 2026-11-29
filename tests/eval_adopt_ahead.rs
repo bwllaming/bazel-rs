@@ -409,7 +409,8 @@ fn a_dropped_own_group_drops_its_printing_outcomes() {
         deps_reads_input: true,
         ..Variant::default()
     });
-    let reference = ws.compare(&["//top:rw2"]);
+    let patterns = ["//top:rw2"];
+    let reference = ws.compare(&patterns);
     assert_eq!(reference.code, Some(0), "{}", reference.stderr);
     for line in [
         "deps evaluated with input v1",
@@ -422,6 +423,16 @@ fn a_dropped_own_group_drops_its_printing_outcomes() {
             reference.stderr
         );
     }
+    // The drop is exercised: an outcome held on `deps`' speculative
+    // preparation (input v0) dropped at the demand.
+    assert!(
+        ws.debug_seen(&patterns, &reference, &|text| text.lines().any(|line| {
+            line.contains("commit of a repository speculation adopting")
+                && line.contains("deps")
+                && line.contains("the same preparation false")
+        })),
+        "no outcome held on the dropped own group"
+    );
 }
 
 /// `dep_repo` sleeps after reading `@tool`: its speculations still run

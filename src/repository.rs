@@ -6017,9 +6017,12 @@ impl RepositorySet {
     /// demand prepares. The rule's execution demands such a group where
     /// it reads one of its repositories, so it is prepared here (the
     /// speculation's commit, with its lockfile checks, or the
-    /// coordinator's own preparation) before the outcome counts; it holds
-    /// no output of its own (an adopting speculation that printed is not
-    /// kept), so nothing it wrote precedes the group's output.
+    /// coordinator's own preparation) before the outcome counts. An
+    /// outcome that adopted another group holds no output of its own (an
+    /// adopting speculation that printed is not kept), so nothing it wrote
+    /// precedes that group's output; an outcome that used only its own
+    /// group's speculative preparation may hold output, which that group's
+    /// commit precedes as in the walk.
     fn commit_adopting(&self, outcome: crate::repository_speculation::Outcome) -> Option<PathBuf> {
         let groups: Vec<&str> = outcome
             .obtained

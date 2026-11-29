@@ -964,11 +964,11 @@ fn worker(shared: &Arc<Shared>, index: u64) {
                     state.counts.failed += 1;
                     Entry::Failed
                 }
-                Finished::Done(mut outcome) if cancel.load(Ordering::SeqCst) => {
+                Finished::Done(outcome) if cancel.load(Ordering::SeqCst) => {
                     state.counts.withdrawn += 1;
-                    if let Some(withdraw) = outcome.withdraw.take() {
-                        withdraw();
-                    }
+                    // Withdraws its publication and releases its held
+                    // download warnings, like the other drops.
+                    outcome.discard();
                     Entry::Failed
                 }
                 Finished::Published => {
