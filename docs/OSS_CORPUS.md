@@ -1839,6 +1839,42 @@ identical across all. rules_lint-python with the download cache pre-filled
 (non-LTO, same setup as cold-p7): before P7 38.3 / 40.4 s, main 22.1 s,
 cold-p7-fix 21.9 / 21.8 s; stdout, stderr and lockfile identical.
 
+### cold-p7-v2: the bimodal cold and the verify mismatch
+
+The 0.5.6 canary (cn-out18) measured ~/code's cold `build --nobuild
+//src/...` on P7 (main c33a3bf9, reverted since) bimodal: 127–133 s or
+258–288 s (5 of 13 runs), against 0.5.5's 153–168 s; and one
+`BAZEL_RS_SNAPSHOT=verify` after a slow cold reported a publication
+selection (`@@rules_python++config+pypi__more_itertools`) missing from the
+snapshot. Causes and fixes: docs/EVALUATOR.md "cold-p7-v2". The verify
+mismatch was a torn manifest read in the first warm run's receipt
+(pre-existing, any cold); the slow mode `go_deps` speculations stopped at
+`go_repository_cache`'s root, never queued again once it was published into
+non_module_deps' speculative preparation, then taken one after another by
+the lane — triggered by a late go SDK.
+
+| ~/code cold `build --nobuild //src/...` (fresh cache, HOME, TMPDIR; one at a time, host lock; proxy env) | c33a3bf9's scheduling (+ the receipt fix, non-LTO) | cold-p7-v2 (non-LTO) | 0.5.5 (LTO) |
+|---|---|---|---|
+| as is | 124.7 / 126.7 / 125.2 / 141.2 / 144.2 / 158.2 / **274.8** s; 136.2 s under 24 busy loops | 132.7 s; 132.6 s under 24 busy loops | — |
+| the go SDK slowed (`dl.google.com` at 1.5 MB/s through a forwarding proxy, ~47 s late) | **258.8 / 263.8 s** (planning 222 / 226 s) | 165.2 / 177.7 s (planning 128 / 139 s) | 161.2 s (planning 124 s) |
+
+Acceptance (LTO 6f81a453 against 0.5.5, rotating, same setup; the go SDK's
+download took 42–56 s in 8 of the 12 runs that day, ~15 s in cn-out18):
+
+| | runs (s) | median (planning) |
+|---|---|---|
+| cold-p7-v2 | 144.2 / 150.7 / 146.7 / 134.2 / 139.2 / 155.7 / 163.2 / 150.7 (SDK quick in the 134.2 and 139.2 s runs) | 148.7 s (112.8 s) |
+| 0.5.5 | 152.7 / 144.2 / 150.7 / 149.7 | 150.2 s (114.9 s) |
+
+No slow mode. `BAZEL_RS_SNAPSHOT=verify` after a warm run following 4 of
+the colds: verified each time. rules_lint-python with the download cache
+pre-filled (LTO, same setup as cold-p7): cold-p7-v2 22.7 / 22.6 s, 0.5.5
+42.9 / 44.1 s; stderr and lockfile identical.
+
+stderr (DEBUG and WARNING lines in order; timings, progress and PERF
+lines aside) and the lockfile (68f4e6d411e6, unchanged) identical across
+every run above.
+
 ## Recommendations
 
 From the corpus-rerun2 run (2026-11-25, the released 0.5.1):
