@@ -236,15 +236,23 @@ pub(crate) fn ahead_debug(message: impl FnOnce() -> String) {
     match ON.as_deref() {
         None => {}
         Some(value) if value == "1" => eprintln!("bazel-rs: ahead: {} {}", stamp(), message()),
-        Some(path) => {
+        Some(_) => {
             use std::io::Write as _;
-            // snapshot-unrecorded: a diagnostics log written, never read.
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(file, "bazel-rs: ahead: {} {}", stamp(), message());
+            // Opened once; each line one write (lines of concurrent threads
+            // never interleave, and the log costs no open per line: it
+            // shifted the very races it traces).
+            static FILE: std::sync::LazyLock<Option<std::fs::File>> =
+                std::sync::LazyLock::new(|| {
+                    // snapshot-unrecorded: a diagnostics log written, never read.
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(ON.as_deref()?)
+                        .ok()
+                });
+            if let Some(mut file) = FILE.as_ref() {
+                let line = format!("bazel-rs: ahead: {} {}\n", stamp(), message());
+                let _ = file.write_all(line.as_bytes());
             }
         }
     }
@@ -4768,11 +4776,28 @@ impl RepositorySet {
     /// next attempts may use the group's finished speculative preparation
     /// (evaluated ahead: [`Self::request_blocker_ahead`]), and it is queued
     /// again once that preparation finished
-    /// ([`Self::retry_adopting_speculations`]). Scheduling only: an outcome
-    /// that used another group is committed at the coordinator's demand,
-    /// after that group's commit ([`Self::commit_adopting`]).
+    /// ([`Self::retry_adopting_speculations`]). Likewise when it names a
+    /// repository of a group prepared speculatively (cold-p7-v2): only an
+    /// attempt that used that preparation (an evaluator's pool load asked
+    /// for it, `eval_local_requested`) stops there, and the root is
+    /// published into that preparation's slot, which the generic retry
+    /// ([`Self::sentinel_ready`], the coordinator's slots) never looks at —
+    /// so it is queued again when the root is published there
+    /// ([`Self::speculated_root_ready`]), not left blocked until the pool's
+    /// lane asks for it, one after another (~/code's slow cold mode: the go
+    /// SDK late, `go_repository_cache` blocked on it while ~200 `go_deps`
+    /// speculations stopped on `go_repository_cache`). Scheduling only: an
+    /// outcome that used another group is committed at the coordinator's
+    /// demand, after that group's commit ([`Self::commit_adopting`]).
     fn note_blocked_on_group(&self, canonical: &str, sentinel: &str) {
-        if !self.ahead() || !adopting_enabled() || self.speculated_group_blocker(sentinel).is_none()
+        if !self.ahead() || !adopting_enabled() {
+            return;
+        }
+        let on_group = self.speculated_group_blocker(sentinel).is_some();
+        if !on_group
+            && !sentinel_repository(sentinel)
+                .and_then(|repository| self.ordinary_group_id(repository))
+                .is_some_and(|id| self.speculated_group(id).is_some())
         {
             return;
         }
@@ -4792,11 +4817,23 @@ impl RepositorySet {
             return;
         }
         self.state.speculation.retry_named(&|name, blocked| {
-            adopting.contains(name)
-                && (self.speculated_group_blocker(blocked).is_some_and(|id| {
-                    self.speculated_group(id).is_some()
-                        && lock_ignoring_poison(&self.state.eval_adoptable).get(id) != Some(&false)
-                }) || self.speculated_root_ready(blocked))
+            if !adopting.contains(name) {
+                return false;
+            }
+            let group = self.speculated_group_blocker(blocked).is_some_and(|id| {
+                self.speculated_group(id).is_some()
+                    && lock_ignoring_poison(&self.state.eval_adoptable).get(id) != Some(&false)
+            });
+            let root = !group && self.speculated_root_ready(blocked);
+            if root {
+                ahead_debug(|| {
+                    format!(
+                        "repository speculation {name} queued again: the root it stopped at is published into its group's speculative preparation ({})",
+                        sentinel_repository(blocked).unwrap_or_default()
+                    )
+                });
+            }
+            group || root
         });
     }
 

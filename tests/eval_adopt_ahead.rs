@@ -53,6 +53,14 @@ struct Variant {
     /// `@tool`) instead of `@tool`: its speculation obtains `mid`'s root,
     /// published on `tools`' speculative preparation.
     dep_via_mid: bool,
+    /// `tool_repo` reads `@sdk`, a non-extension repository whose rule
+    /// sleeps this long (more than a speculation waits for a dependency):
+    /// `tool`'s speculation stops at `sdk`, and the `dep`s' at `tool`
+    /// (cold-p7-v2: ~/code's go SDK, `go_repository_cache`, `go_deps`).
+    sdk_sleep: u32,
+    /// `slow` (the walk's first repository) sleeps this long (2 s
+    /// otherwise): the pool runs ahead meanwhile.
+    slow_secs: u32,
 }
 
 impl Workspace {
@@ -82,7 +90,15 @@ deps = use_extension("//:ext.bzl", "deps")
 use_repo(deps, "dep0", "dep1", "dep2", "dep3", "mid", "plain")
 users = use_extension("//:ext.bzl", "users")
 use_repo(users, "u")
-"#,
+SDK"#
+                .replace(
+                    "SDK",
+                    if variant.sdk_sleep > 0 {
+                        "sdk = use_repo_rule(\"//:local.bzl\", \"sdk\")\nsdk(name = \"sdk\")\n"
+                    } else {
+                        ""
+                    },
+                ),
         );
         ws.file("BUILD.bazel", "");
         let dep_print = if variant.dep_prints {
@@ -114,10 +130,15 @@ use_repo(users, "u")
         } else {
             ""
         };
+        let tool_read = if variant.sdk_sleep > 0 {
+            "    rctx.read(rctx.path(Label(\"@sdk//:sdk.txt\")))\n"
+        } else {
+            ""
+        };
         ws.file(
             "ext.bzl",
             &r#"def _tool_impl(rctx):
-    rctx.file("BUILD.bazel", "exports_files(['bin.txt'])\n")
+TOOL_READ    rctx.file("BUILD.bazel", "exports_files(['bin.txt'])\n")
     rctx.file("bin.txt", rctx.attr.content + "\n")
     rctx.file("defs.bzl", "TOOL = %r\n" % rctx.attr.content)
 
@@ -171,6 +192,7 @@ def _users_impl(mctx):
 
 users = module_extension(implementation = _users_impl)
 "#
+            .replace("TOOL_READ", tool_read)
             .replace("TOOLS_FAIL", tools_fail)
             .replace("DEP_PRINT", dep_print)
             .replace("DEP_READ", &dep_read)
@@ -182,8 +204,8 @@ users = module_extension(implementation = _users_impl)
         // `tools`.
         ws.file(
             "local.bzl",
-            r#"def _slow_impl(rctx):
-    rctx.execute(["sleep", "2"])
+            &r#"def _slow_impl(rctx):
+    rctx.execute(["sleep", "SLOW_SECS"])
     rctx.file("BUILD.bazel", "")
     rctx.file("defs.bzl", "SLOW = 'slow'\n")
 
@@ -196,7 +218,24 @@ def _touch_impl(rctx):
     rctx.file("defs.bzl", "TOUCHED = 'touched'\n")
 
 touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"file": attr.string()})
-"#,
+
+def _sdk_impl(rctx):
+    rctx.execute(["sleep", "SDK_SLEEP"])
+    rctx.file("BUILD.bazel", "")
+    rctx.file("sdk.txt", "sdk\n")
+
+sdk = repository_rule(implementation = _sdk_impl)
+"#
+            .replace(
+                "SLOW_SECS",
+                &(if variant.slow_secs > 0 {
+                    variant.slow_secs
+                } else {
+                    2
+                })
+                .to_string(),
+            )
+            .replace("SDK_SLEEP", &variant.sdk_sleep.to_string()),
         );
         ws.file(
             "a/BUILD.bazel",
@@ -666,5 +705,39 @@ fn an_extension_that_wrote_before_a_lifted_group_is_not_kept() {
             |line| { line.contains("\"users\"]") && line.contains("wrote before true") }
         )),
         "no extension speculation that wrote before a lifted group"
+    );
+}
+
+/// `tool` reads `@sdk`, which takes longer than a speculation waits for a
+/// dependency (cold-p7-v2, ~/code's slow cold mode: the go SDK late,
+/// `go_repository_cache` stopped at it, every `go_deps` speculation the
+/// pool's lane had asked for — using `deps`' and `tools`' speculative
+/// preparations — stopped at `go_repository_cache`). A `dep` that stopped
+/// at `tool`'s root, which only `tools`' speculative preparation will hold,
+/// is queued again when `tool` is published there instead of waiting
+/// until the lane asks for it, one after another. The walk's output at
+/// every setting; the path taken at least once.
+#[test]
+fn speculations_stopped_at_a_root_of_a_speculated_group_go_on_once_it_is_published() {
+    let ws = Workspace::with(Variant {
+        sdk_sleep: 12,
+        slow_secs: 30,
+        ..Variant::default()
+    });
+    let patterns = ["//top:top"];
+    let reference = ws.compare_in(&patterns, &[(8, None)]);
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    assert!(
+        reference.stderr.contains("p3 sees dep3 uses tool v0"),
+        "{}",
+        reference.stderr
+    );
+    assert!(
+        ws.debug_seen(&patterns, &reference, &|text| text.lines().any(|line| {
+            line.contains("+deps+dep")
+                && line.contains("queued again: the root it stopped at is published")
+                && line.contains("+tools+tool")
+        })),
+        "no speculation stopped at a root of a speculated group was queued again"
     );
 }
