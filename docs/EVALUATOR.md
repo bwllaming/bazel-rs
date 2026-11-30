@@ -4826,3 +4826,61 @@ eval_*/repository programs with `BAZEL_RS_EVAL_RESTARTS=7
 BAZEL_RS_EVAL_FROZEN_PREPARES=1` and the default suite; the corpus
 measurements in docs/OSS_CORPUS.md "Findings and fixes (branch cold-p7)"
 (stdout, stderr, both lockfiles and the action dumps identical to main's).
+
+### cold-p7-fix: published adopting roots (~/code's cold regression)
+
+The canary (cn-out17) measured ~/code's cold `build --nobuild //src/...`
+at 182–318 s on main against 127–147 s before P7 (outputs identical).
+`BAZEL_RS_EVAL_ADOPT_AHEAD=0` did not help (182–190 s): the pre-P7
+eval_local path (a repository a pool load waits for, executed with its
+group's speculative preparation) adopts foreign groups too, and P7 held
+every such outcome for the coordinator's demand. On ~/code those were all
+169 go_deps `go_repository` speculations (they read non_module_deps'
+`bazel_gazelle_go_repository_cache` and `_tools`): `PERF-FETCH done=171`
+held, so the pool could load none of their packages (3,371 unit probes
+found them hidden, 106 timed out) until the walk reached them at +133 s.
+Before P7 they were published — with the foreign group never committed
+before them: a root computed on a group preparation that an input change
+later replaced counted silently (stale).
+
+Now:
+
+- **Published with its groups.** A repository speculation that used a
+  group other than its own publishes its root when it printed nothing and
+  every such group is still only speculated or committed as that very
+  preparation (`groups_still_speculated`); the foreign groups go first
+  among the slot's obtained keys (`EVAL_GROUP_KEY`). Otherwise it is held
+  or withdrawn as before (`commit_adopting`).
+- **The groups commit where the root counts** (`count_root`, at every
+  count on the coordinator: the root's demand — a filled slot's demand
+  marks it first, so not only when it begins to count — and a load
+  unit's commit): `commit_eval_group`, i.e. the speculation's commit with
+  its lockfile checks or the coordinator's own preparation, which must be
+  that very preparation; otherwise the command fails closed naming the
+  input that changed (`check_eval_group`, the contract of a pool load
+  that used a group's speculative preparation). `UnitRoots::note` lifts a
+  published root's groups into the unit that obtained it, so a pool
+  load's commit (or an extension speculation's, or a probe's publication)
+  commits them with its own groups, before its output.
+- **Soundness.** The group is prepared where the walk's execution of the
+  rule demands it (the root's first count is its demand, or the commit of
+  the load that obtained it, which the walk's load demands at that
+  point); a root used before then is valid only if that preparation is the
+  very one — checked, fail closed. What changes against the reviewed
+  cold-p7: an input of the foreign group rewritten during the command
+  after the root was published (a local rule, a concurrent edit) fails the
+  command closed ("rerun the command") instead of the held outcome being
+  dropped and the walk's output shown — the existing contract for pool
+  uses of speculative preparations (tests/extension_speculation.rs
+  `an_input_rewritten_in_phase_one_after_the_pools_use_fails_the_command`).
+  A speculation still running when the group is prepared otherwise is held
+  (no failure, finding 3 of the review stands). Residual: several foreign
+  groups of one unit commit in id order, not first-use order (output
+  order only when two of them print at their commit).
+
+tests/eval_adopt_ahead.rs: `adopting_speculations_keep_the_walks_output`
+asserts publication; `an_input_rewritten_before_the_commit_drops_or_fails_closed`
+accepts the walk's output or the closed failure (never another output, no
+internal error); `a_speculation_running_when_its_group_is_dropped_is_no_mismatch`
+keeps every adopting speculation running at the drop (walk-identical).
+Measured: docs/OSS_CORPUS.md "cold-p7-fix".
