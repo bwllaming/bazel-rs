@@ -636,6 +636,16 @@ fn a_printing_speculation_with_a_lifted_group_is_not_kept() {
     let fetching = reference.stderr.find("fetching dep0").unwrap();
     let tools = reference.stderr.find("tools evaluated").unwrap();
     assert!(fetching < tools, "{}", reference.stderr);
+    assert!(
+        ws.debug_seen(&["//top:top"], &reference, &|text| text.lines().any(
+            |line| {
+                line.contains("+deps+dep")
+                    && line.contains("tools")
+                    && line.contains("not kept: it printed")
+            }
+        )),
+        "no printing speculation with a lifted group"
+    );
 }
 
 /// The extension `users` prints, then reads `@dep0`, published on `tools`'
@@ -651,4 +661,10 @@ fn an_extension_that_wrote_before_a_lifted_group_is_not_kept() {
     let users = reference.stderr.find("users evaluated").unwrap();
     let tools = reference.stderr.find("tools evaluated").unwrap();
     assert!(users < tools, "{}", reference.stderr);
+    assert!(
+        ws.debug_seen(&["//top:uu"], &reference, &|text| text.lines().any(
+            |line| { line.contains("\"users\"]") && line.contains("wrote before true") }
+        )),
+        "no extension speculation that wrote before a lifted group"
+    );
 }
