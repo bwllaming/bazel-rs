@@ -5863,6 +5863,17 @@ impl RepositorySet {
             Ok(root) => root,
         };
         let output = crate::repository_speculation::take_output();
+        // Only an outcome that printed is ever withdrawn: the withdrawal
+        // exists so that the next invocation prints what this execution
+        // printed (its download warnings are part of its output). A silent
+        // one — above all one that merely reused a publication that was
+        // there before it — keeps its pointer: dropped unused at the end of
+        // phase 1 because a reuse-only probe of another load published the
+        // slot first (and recorded the pointer's read for the analysis
+        // snapshot), withdrawing it deleted a pointer the build had used,
+        // so the next invocation missed its snapshot on "READ
+        // …/direct/specs/<spec>: No such file" (~/code canary cn-out18).
+        let withdraw = withdraw.filter(|_| !output.is_empty());
         if !foreign.is_empty() {
             // Its output would precede the adopted groups' in the
             // sequential order (where its rule demanded them is not known),
@@ -5936,6 +5947,23 @@ impl RepositorySet {
             }));
         }
         let (root, obtained) = if output.is_empty() {
+            // `BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST=<canonical>`: a
+            // reuse-only probe of another load publishes the slot just
+            // before this speculation does (the window between the probe's
+            // last check that no speculation runs and its publication):
+            // the probe's value counts, this outcome is never taken.
+            if std::env::var_os("BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST")
+                .is_some_and(|name| name == canonical)
+            {
+                eprintln!("bazel-rs: debug: a probe published @@{canonical} first");
+                let _ = slot.publish_speculated(
+                    root.clone(),
+                    crate::repository_demand::Obtained {
+                        keys: obtained.keys.clone(),
+                        observations: obtained.observations.clone(),
+                    },
+                );
+            }
             match slot.publish_speculated(root, obtained) {
                 Ok(()) => {
                     ahead_debug(|| {
@@ -5949,7 +5977,9 @@ impl RepositorySet {
                     self.retry_adopting_speculations();
                     return Finished::Published;
                 }
-                // The coordinator evaluates the slot: it takes the outcome.
+                // The coordinator evaluates the slot: it takes the outcome
+                // (or a probe published the slot first: never taken, and
+                // nothing withdrawn, as it printed nothing).
                 Err(kept) => kept,
             }
         } else {

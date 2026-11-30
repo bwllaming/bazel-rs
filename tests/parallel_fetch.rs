@@ -753,3 +753,98 @@ fn query_fetches_the_repositories_of_every_select_branch_ahead() {
         );
     }
 }
+
+/// A speculation that printed nothing keeps its store pointer even when its
+/// outcome is never committed: here a reuse-only probe of another load
+/// publishes the repository's slot just before the speculation does
+/// (`BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST`, the window between the probe's
+/// last check that no speculation runs and its publication). The probe's
+/// value counts — the analysis snapshot records the pointer's read — and the
+/// speculation's outcome is dropped at the end of phase 1. Before, the drop
+/// withdrew the pointer (it only exists for outcomes that printed), so the
+/// next build missed its snapshot on `READ <cache>/repositories/direct/specs/
+/// <spec>: No such file or directory` and executed the rule again (~/code
+/// canary cn-out18: the hit after the first warm run).
+#[test]
+fn a_silent_speculation_a_probe_beat_keeps_its_pointer() {
+    let ws = Workspace::new();
+    let names = ["x1", "x2", "x3", "x4", "x5", "x6"];
+    let mut module =
+        String::from("module(name = 'main')\nquiet = use_repo_rule('//:defs.bzl', 'quiet')\n");
+    let mut srcs = Vec::new();
+    for name in names {
+        module.push_str(&format!("quiet(name = '{name}')\n"));
+        srcs.push(format!("'@{name}//:t'"));
+    }
+    ws.file("MODULE.bazel", &module);
+    ws.file(
+        "defs.bzl",
+        "def _quiet(rctx):\n    rctx.file('BUILD.bazel', \"filegroup(name = 't', srcs = ['data'], visibility = ['//visibility:public'])\\n\")\n    rctx.file('data', rctx.name + '\\n')\n\nquiet = repository_rule(implementation = _quiet)\n",
+    );
+    ws.file(
+        "BUILD.bazel",
+        &format!("filegroup(name = 'all', srcs = [{}])\n", srcs.join(", ")),
+    );
+    let specs = ws.path().join("cache/repositories/direct/specs");
+    let pointers = || {
+        let mut names: Vec<String> = fs::read_dir(&specs)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    };
+    let build = |extra: &[(&str, &str)]| {
+        let mut command = ws.command(8, 0, &["build", "//:all"]);
+        command
+            .env("BAZEL_RS_TIMING", "1")
+            .env("BAZEL_RS_SNAPSHOT_EXPLAIN", "1")
+            .env_remove("BAZEL_RS_SNAPSHOT")
+            .env_remove("BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST");
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        stderr(&output)
+    };
+    // Cold: every repository executes (most of them speculatively), the
+    // snapshot is saved.
+    let _ = sealed_trees::remove_tree(ws.path().join("cache"));
+    let cold = build(&[]);
+    assert!(cold.contains("bazel-rs-snapshot: saved"), "{cold}");
+    let published = pointers();
+    assert_eq!(published.len(), names.len(), "{published:?}");
+    // Warm without the snapshot (the speculations reuse the publications),
+    // a probe publishing x3's slot first — until the speculation of x3 ran
+    // to its publication (the coordinator may demand x3 before it starts).
+    let mut raced = false;
+    for _ in 0..10 {
+        let warm = build(&[
+            ("BAZEL_RS_SNAPSHOT", "off"),
+            ("BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST", "+quiet+x3"),
+        ]);
+        assert_eq!(pointers(), published, "{warm}");
+        assert!(
+            warm.lines()
+                .filter(|line| line.starts_with("PERF-FETCH "))
+                .all(|line| line.ends_with(" withdrawn=0")),
+            "{warm}"
+        );
+        if warm.contains("a probe published @@+quiet+x3 first") {
+            raced = true;
+            break;
+        }
+    }
+    assert!(raced, "the speculation of x3 never reached its publication");
+    // The snapshot the cold build saved still holds: a hit, nothing
+    // executed.
+    let next = build(&[]);
+    assert!(
+        next.contains("bazel-rs-snapshot: hit"),
+        "the pointers the snapshot read are there: {next}"
+    );
+    assert!(!next.contains("executed roots=1"), "{next}");
+}

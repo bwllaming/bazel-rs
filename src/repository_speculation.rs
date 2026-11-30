@@ -239,7 +239,10 @@ pub(crate) struct Outcome {
     pub obtained: crate::repository_demand::Obtained,
     /// Undo the publication when the coordinator never commits this
     /// outcome ([`withdraw_pointer`]): the next
-    /// invocation must print what this execution printed.
+    /// invocation must print what this execution printed. Only an outcome
+    /// that printed carries one (a silent one's pointer — perhaps one it
+    /// merely reused, which a probe's publication of the slot may have
+    /// used — stays).
     pub withdraw: Option<Box<dyn FnOnce() + Send>>,
     /// Its transfers' held download warnings (crate::download_warnings):
     /// its output holds them when committed; released when it never is.
