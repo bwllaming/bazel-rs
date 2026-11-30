@@ -4874,13 +4874,52 @@ Now:
   uses of speculative preparations (tests/extension_speculation.rs
   `an_input_rewritten_in_phase_one_after_the_pools_use_fails_the_command`).
   A speculation still running when the group is prepared otherwise is held
-  (no failure, finding 3 of the review stands). Residual: several foreign
-  groups of one unit commit in id order, not first-use order (output
-  order only when two of them print at their commit).
+  (no failure). Residual: several foreign groups of one unit commit in id
+  order, not first-use order (output order only when two of them print at
+  their commit).
+- **The accepted exception (lead decision, review of cold-p7-fix).** A
+  root published on group G′'s speculative preparation counts only with
+  G′ committed as that very preparation. When a recorded input of G′
+  changes during the command after the publication (a local repository
+  rule rewriting it, a concurrent edit), the coordinator prepares G′ anew
+  and the root's count fails the command closed with "a recorded input of
+  the module extension <G′> (<the input>) changed during the command after
+  the analysis had used the extension's result; rerun the command" (exit
+  code of a failed build; output written before the failure may show the
+  stale root's effects, the command's result is the failure). The walk,
+  which evaluates G′ only at its demand, succeeds there with the new
+  input: this is timing-dependent (the publication must precede the
+  rewrite), the same contract pool loads using a group's speculative
+  preparation have had since cold-eval (genuine's evaluation order is
+  unspecified there too). In particular finding 3's original scenario of
+  the cold-p7 review (every `dep` sleeping after reading `@tool`, `//rwt`
+  after `//a`: `//top:rwt_all`) now shows the walk's output or this
+  failure depending on timing; the narrowed scenario (`//top:rwt`, every
+  `dep` still running at the drop) keeps the walk's output.
+- **Check and publish under one lock.** `groups_still_speculated` and
+  `publish_speculated` run under the `eval_group_flight` lock; a group the
+  coordinator prepared otherwise before is seen (its slot, or `dropped`).
+  A closed failure from that race remains possible only when the
+  coordinator fills the group's slot in the instant between the check and
+  the publication (the slot is filled before `dropped` is recorded, outside
+  that lock).
+- **Lifted groups are foreign groups** (review of cold-p7-fix): a
+  repository speculation's foreign groups include the group keys lifted
+  from published roots it obtained, so one that printed is not kept (their
+  commit would precede its output); an extension's speculative preparation
+  lifting groups after a held write is not kept either (`ADOPTED.1`, as
+  for a group it adopts itself). When the coordinator evaluates the slot
+  meanwhile, only the keys spliced in front come off again. `count_root`
+  skips a group whose slot already holds that very preparation.
 
 tests/eval_adopt_ahead.rs: `adopting_speculations_keep_the_walks_output`
 asserts publication; `an_input_rewritten_before_the_commit_drops_or_fails_closed`
 accepts the walk's output or the closed failure (never another output, no
-internal error); `a_speculation_running_when_its_group_is_dropped_is_no_mismatch`
-keeps every adopting speculation running at the drop (walk-identical).
+internal error) and asserts the closed path is taken at least once;
+`a_speculation_running_when_its_group_is_dropped_is_no_mismatch` keeps
+every adopting speculation running at the drop (walk-identical);
+`the_original_running_scenario_shows_the_walks_output_or_fails_closed`
+(`//top:rwt_all`); `a_dropped_group_that_then_fails_never_succeeds`;
+`a_printing_speculation_with_a_lifted_group_is_not_kept`;
+`an_extension_that_wrote_before_a_lifted_group_is_not_kept`.
 Measured: docs/OSS_CORPUS.md "cold-p7-fix".
