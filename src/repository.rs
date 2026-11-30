@@ -135,10 +135,20 @@ impl UnitRoots {
                 // The groups a speculation published it on (cold-p7,
                 // `count_root`): committed with the unit's own groups,
                 // before the roots and where the unit's output is written.
+                let mut lifted = false;
                 for key in slot.obtained() {
                     if key.starts_with(EVAL_GROUP_KEY) {
                         roots.insert(key.clone());
+                        lifted = true;
                     }
+                }
+                // On an extension's speculative preparation: its commit
+                // commits those groups before it writes its output, so a
+                // write held already (preceding them in the walk's order)
+                // makes the outcome unusable, as for a group it adopts
+                // itself (`adopt_speculated_group`).
+                if lifted && crate::extension_speculation::active() {
+                    ADOPTED.with(|adopted| adopted.borrow_mut().1 |= crate::ui::deferred_pending());
                 }
                 roots.insert(canonical.to_owned());
             }
@@ -3590,7 +3600,16 @@ impl RepositorySet {
                 .iter()
                 .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
             {
-                self.commit_eval_group(id);
+                // Committed as that very preparation already: nothing to do.
+                let committed = runtime
+                    .ordinary
+                    .get(id)
+                    .and_then(DemandSlot::ready)
+                    .zip(self.speculated_group(id))
+                    .is_some_and(|(prepared, used)| Arc::ptr_eq(prepared, used));
+                if !committed {
+                    self.commit_eval_group(id);
+                }
             }
         }
         runtime.mark_sequential(slot);
@@ -4710,11 +4729,10 @@ impl RepositorySet {
     /// repository speculation that used them may publish (cold-p7,
     /// [`Self::count_root`]). One prepared otherwise, or dropped, holds its
     /// outcome instead (dropped at the demand, `commit_adopting`).
-    fn groups_still_speculated(&self, keys: &[String]) -> bool {
+    fn groups_still_speculated(&self, flight: &GroupFlight, keys: &[String]) -> bool {
         let Ok(runtime) = self.direct_runtime() else {
             return false;
         };
-        let flight = lock_ignoring_poison(&self.state.eval_group_flight);
         keys.iter()
             .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
             .all(|id| {
@@ -5757,10 +5775,20 @@ impl RepositorySet {
         // (a recorded input changed) drops the outcome.
         let adopted: Vec<String> = adoption.map(EvalAdoption::finish).unwrap_or_default();
         let own = self.ordinary_group_id(canonical);
-        let foreign: Vec<&String> = adopted
-            .iter()
-            .filter(|key| key.strip_prefix(EVAL_GROUP_KEY) != own)
-            .collect();
+        // Other groups it used: adopted here, or lifted from a published
+        // root it obtained (`UnitRoots::note`: already among its obtained
+        // keys). Either way their commit precedes its output.
+        let mut foreign: Vec<String> = Vec::new();
+        for key in adopted.iter().chain(
+            obtained
+                .keys
+                .iter()
+                .filter(|key| key.starts_with(EVAL_GROUP_KEY)),
+        ) {
+            if key.strip_prefix(EVAL_GROUP_KEY) != own && !foreign.contains(key) {
+                foreign.push(key.clone());
+            }
+        }
         let order_dependent = crate::repository_demand::take_order_dependent();
         if eval_requested && order_dependent && result.is_err() {
             lock_ignoring_poison(&self.state.eval_local_refused).insert(canonical.to_owned());
@@ -5811,12 +5839,26 @@ impl RepositorySet {
             // keys: the root counts only once the coordinator committed
             // them, the very preparations (`count_root`) — unless one was
             // prepared otherwise already (held: dropped at the demand).
-            let foreign: Vec<String> = foreign.into_iter().cloned().collect();
-            let obtained = if self.groups_still_speculated(&foreign) {
+            // The keys it adopted itself go first (the lifted ones are
+            // among its obtained keys already); taken off again if the
+            // coordinator evaluates the slot meanwhile (it takes the
+            // outcome, which lists them anew below).
+            let spliced: Vec<String> = foreign
+                .iter()
+                .filter(|key| !obtained.keys.contains(key))
+                .cloned()
+                .collect();
+            // The groups' check and the publication under the flight lock:
+            // a group the coordinator prepared otherwise before is seen
+            // (its slot, or `dropped`), one it prepares at this very moment
+            // only after — that root's count then fails closed.
+            let flight = lock_ignoring_poison(&self.state.eval_group_flight);
+            let (kept, obtained) = if self.groups_still_speculated(&flight, &foreign) {
                 let mut obtained = obtained;
-                obtained.keys.splice(0..0, foreign.iter().cloned());
+                obtained.keys.splice(0..0, spliced.iter().cloned());
                 match slot.publish_speculated(root, obtained) {
                     Ok(()) => {
+                        drop(flight);
                         ahead_debug(|| {
                             format!(
                                 "repository speculation {canonical} published (adopting {foreign:?})"
@@ -5827,14 +5869,15 @@ impl RepositorySet {
                         return Finished::Published;
                     }
                     Err((kept, mut obtained)) => {
-                        obtained.keys.retain(|key| !key.starts_with(EVAL_GROUP_KEY));
-                        root = kept;
-                        obtained
+                        obtained.keys.drain(0..spliced.len());
+                        (kept, obtained)
                     }
                 }
             } else {
-                obtained
+                (root, obtained)
             };
+            drop(flight);
+            root = kept;
             ahead_debug(|| {
                 format!("repository speculation {canonical} kept (adopting {foreign:?})")
             });
