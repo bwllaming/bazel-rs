@@ -4923,3 +4923,90 @@ every adopting speculation running at the drop (walk-identical);
 `a_printing_speculation_with_a_lifted_group_is_not_kept`;
 `an_extension_that_wrote_before_a_lifted_group_is_not_kept`.
 Measured: docs/OSS_CORPUS.md "cold-p7-fix".
+
+### cold-p7-v2: the bimodal cold, and a receipt left out of a snapshot
+
+P7 (with cold-p7-fix) was reverted on main (1d7b2912) after the 0.5.6
+canary (cn-out18): ~/code's cold `build --nobuild //src/...` was bimodal —
+127–133 s (planning 88–97 s; 0.5.5: 153–168 s) or 258–288 s (planning
+194–239 s) in 5 of 13 runs — and one `BAZEL_RS_SNAPSHOT=verify` reported
+"publication selections differ from the snapshot's: publication selection
+`@@rules_python++config+pypi__more_itertools`". Branch `cold-p7-v2` (the
+reverted commits plus the two fixes below).
+
+**The verify mismatch is not P7's** (repository_store, pre-existing in
+0.5.5). The set-aside snapshot (decoded: INPUTS) holds the `SelectionRead`
+observation of the repository's specification pointer and its REPO record
+(tree `03b434ab…`), but no receipt: `record_publication` ran and
+`selection_receipt` answered `None`. Its only timing-dependent step read the
+tree's manifest with `read_stable`, which a rename over the path tears
+("changed while reading"). The snapshot was saved by the first warm run
+after the cold one; a fresh tree's files are younger than the racy margin
+when its manifest is written, so they carry no stat fingerprints and every
+warm probe of the tree refreshes them (`refresh_manifest`: a refreshed copy
+renamed over the manifest). Several probes of one tree run at once
+(nested probes, a speculation and a probe), and the one whose value the
+slot kept had read the manifest torn — no receipt in its observations. The
+verify's full analysis (trees carried, no refresh) recorded the receipt.
+The warm probe itself was fixed for the same tear before
+(`probes_read_manifests_that_are_renamed_over_meanwhile`); the receipt, the
+slot class and the hit's tree checks still used `read_stable`. Now every
+manifest read that only looks at a published manifest uses `read_manifest`
+(`read_published`: the opened file, complete whatever is renamed over its
+path; a republication's brief absence waited for). Test
+`receipts_read_manifests_that_are_renamed_over_meanwhile` (a thread renaming
+identical manifest bytes over the path while 2,000 receipts and slot classes
+are computed): before 853 and 739 of 2,000 missed, now none. Independent
+of the cold mode: it can hit the first warm run after any cold one, with or
+without P7.
+
+**The slow mode** (`BAZEL_RS_EVAL_AHEAD_DEBUG` of a slow ~/code cold, p3:
+274.8 s, planning 236 s; 8 fast colds 125–158 s): the go SDK
+(`rules_go++go_sdk+main___download_0_linux_amd64`) was published at 87.5 s
+instead of ~39 s (the download, here with a concurrent compile on the
+host). `go_repository_cache`'s speculation (non_module_deps, on its group's
+speculative preparation) stopped at the SDK at 53.4 s, and ~170 `go_deps`
+speculations that the pool's lane had asked for (`eval_local_requested`:
+they use `go_deps`' and non_module_deps' speculative preparations from
+their first attempt, never stopping at a group's preparation) stopped at
+`go_repository_cache`'s root — the 171 "running" waits on it, ~7 s each,
+never served. When the SDK and then `go_repository_cache` were published
+(87.5 s, into non_module_deps' speculative preparation), nothing queued
+those `go_deps` again: `retry_adopting_speculations` retries only
+speculations noted by `note_blocked_on_group`, which noted a stop at a
+*group's preparation* only, and the generic retry (`sentinel_ready`) looks
+at the coordinator's slots, which the group (prepared only speculatively)
+had none of. So each waited until the lane asked for it: 223 published one
+after another, ~0.5 s apart, from 96 s to ~200 s. In the fast mode the
+`go_deps` speculations were asked for before that (by the generic request:
+no adoption), stopped at `go_deps`' preparation, were noted, and later
+waited on `go_repository_cache`/`_tools` while those ran (served). Which
+request comes first, and whether the SDK is there when the `go_deps` run,
+is timing.
+
+Fix (`note_blocked_on_group`): a speculation that stopped at a root of a
+group that is prepared speculatively — only an attempt that used that
+preparation can, and the root will be published into it — is noted too, so
+`retry_adopting_speculations` queues it again once that root is published
+there (`speculated_root_ready`), as it did for a stop at the group's
+preparation. Scheduling only: what such an attempt computes and how its
+outcome counts is unchanged (cold-p7, cold-p7-fix), and the attempt that
+stopped there already used the speculative preparation (it was asked for
+by the lane), so being noted changes no attempt's adoption, only when it
+is queued again. Test
+`speculations_stopped_at_a_root_of_a_speculated_group_go_on_once_it_is_published`
+(`tool` sleeps 12 s, more than a dependency wait; `//p*` load `@gate`
+first, so the lane asks for the `dep`s once the groups are prepared ahead
+and their first attempts stop at `tool`'s root): in a run where two or
+more `dep`s stopped there, all but the one the lane may hold are queued
+again by `tool`'s publication and every such `dep` is published by its
+speculation within 8 s of `tool` (3 s of work each, side by side). Red on
+the earlier code (none of the stopped `dep`s queued again; in one run the
+lane got two of three published 3 and 6 s after `tool`, one after the
+other, and the walk executed the third). The walk's output either way.
+
+The ahead-debug log opens its file once and writes each line with one
+`write` (it opened the file per line, which shifted the races it traced,
+and interleaved concurrent lines).
+
+Measured: docs/OSS_CORPUS.md "cold-p7-v2".
