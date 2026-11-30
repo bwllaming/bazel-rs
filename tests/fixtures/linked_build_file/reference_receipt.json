@@ -1,0 +1,58 @@
+{
+ "bazel": "9.3.1",
+ "elf_sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+ "steps": [
+  {
+   "command": "build",
+   "edit": false,
+   "exit": 0,
+   "flags": [],
+   "name": "build",
+   "outputs": {
+    "k8-fastbuild/bin/show.txt": "external/+new_local_repository+r/a.txt\na\n"
+   },
+   "stdout": "",
+   "targets": [
+    "//:show"
+   ]
+  },
+  {
+   "command": "query",
+   "edit": false,
+   "exit": 0,
+   "flags": [],
+   "name": "query",
+   "outputs": {},
+   "stdout": "@r//:files\n",
+   "targets": [
+    "@r//:all"
+   ]
+  },
+  {
+   "command": "build",
+   "edit": true,
+   "exit": 0,
+   "flags": [],
+   "name": "build_edited",
+   "outputs": {
+    "k8-fastbuild/bin/show.txt": "external/+new_local_repository+r/a.txt\na\nexternal/+new_local_repository+r/b.txt\nb\n"
+   },
+   "stdout": "",
+   "targets": [
+    "//:show"
+   ]
+  },
+  {
+   "command": "query",
+   "edit": false,
+   "exit": 0,
+   "flags": [],
+   "name": "query_edited",
+   "outputs": {},
+   "stdout": "@r//:added\n@r//:files\n",
+   "targets": [
+    "@r//:all"
+   ]
+  }
+ ]
+}

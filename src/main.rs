@@ -740,6 +740,8 @@ fn run() -> Result<(), String> {
     )?;
     // print()'s DEBUG lines name main-repository `.bzl` files by path.
     bazel_rs::debug_print::set_workspace(&root);
+    // A repository's BUILD file may link into the main repository (B89).
+    bazel_rs::workspace::set_main_root(&root);
     // ... and other repositories' files below `<output_base>/external`.
     bazel_rs::debug_print::set_output_base(&bazel_rs::worktree::output_base_for(&cache, &root));
     // --attempt_to_print_relative_paths (LocationPrinter, crate::location_printer).

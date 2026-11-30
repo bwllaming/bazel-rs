@@ -1,0 +1,6 @@
+genrule(
+    name = "show",
+    srcs = ["@r//:files"],
+    outs = ["show.txt"],
+    cmd = "for f in $(SRCS); do echo $$f; cat $$f; done > $@",
+)

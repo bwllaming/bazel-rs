@@ -1,0 +1,11 @@
+module(name = "main")
+
+new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
+
+# The repository's BUILD.bazel is a link to //pkg:r.BUILD in this
+# repository (local.bzl: rctx.symlink(rctx.attr.build_file, "BUILD.bazel")).
+new_local_repository(
+    name = "r",
+    build_file = "//pkg:r.BUILD",
+    path = "third_party/r",
+)

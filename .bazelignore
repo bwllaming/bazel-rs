@@ -126,6 +126,7 @@ tests/fixtures/java_runtime_classpath/workspace
 tests/fixtures/java_transition_options/workspace
 tests/fixtures/label_list_files/workspace
 tests/fixtures/label_passthrough/workspace
+tests/fixtures/linked_build_file/workspace
 tests/fixtures/load_declarations
 tests/fixtures/loading
 tests/fixtures/lockfile_extensions/workspace

@@ -322,6 +322,40 @@ pub(crate) fn in_sibling_store_tree(root: &Path, resolved: &Path) -> bool {
     })
 }
 
+/// The main repository's directory, canonical (set once by the CLI,
+/// [`set_main_root`]).
+static MAIN_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Record the main repository's directory (once, by the CLI; canonical, as
+/// [`workspace_root`] returns it): a repository's BUILD file may link into
+/// it ([`in_main_repository`]).
+pub fn set_main_root(root: &Path) {
+    let _ = MAIN_ROOT.set(root.to_path_buf());
+}
+
+/// Whether `resolved` — where a BUILD file of the published store tree
+/// `root` leads — is a file of the main repository outside the repository
+/// store (B89): bazel_tools' `new_local_repository(build_file =
+/// "//pkg:x.BUILD")` links its BUILD.bazel to a main-repository file
+/// (local.bzl: `rctx.symlink(rctx.attr.build_file, "BUILD.bazel")`), and
+/// Bazel reads a BUILD file through any symlink. The package's READ of the
+/// BUILD file follows the link: it records the main-repository file's bytes
+/// (and the link's LSTAT), and the analysis snapshot validates an
+/// observation at or below a link of a verified tree whatever the tree
+/// (crate::snapshot::validate's `per_tree_summary`), so an edit of the file
+/// loads the package again while the tree, the link, stays the same.
+fn in_main_repository(root: &Path, resolved: &Path) -> bool {
+    let Some(main) = MAIN_ROOT.get() else {
+        return false;
+    };
+    resolved.starts_with(main) && root.ancestors().skip(1).any(|store| {
+        crate::repository_store::store_tree_of(store, root).is_some_and(|tree| tree.root == root)
+                // Never into the cache (by default inside the workspace):
+                // stages, trash, outputs.
+                && store.parent().is_some_and(|cache| !resolved.starts_with(cache))
+    })
+}
+
 fn find_build_file(root: &Path, directory: &Path) -> Result<Option<PathBuf>, String> {
     for name in ["BUILD.bazel", "BUILD"] {
         let path = directory.join(name);
@@ -330,7 +364,10 @@ fn find_build_file(root: &Path, directory: &Path) -> Result<Option<PathBuf>, Str
         }
         let resolved = observed_fs::canonicalize(&path)
             .map_err(|e| format!("cannot resolve build file {}: {e}", path.display()))?;
-        if !resolved.starts_with(root) && !in_sibling_store_tree(root, &resolved) {
+        if !resolved.starts_with(root)
+            && !in_sibling_store_tree(root, &resolved)
+            && !in_main_repository(root, &resolved)
+        {
             return Err(format!(
                 "build file {} resolves outside workspace {}",
                 path.display(),
