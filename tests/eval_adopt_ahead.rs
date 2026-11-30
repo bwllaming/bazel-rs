@@ -773,7 +773,10 @@ fn speculations_stopped_at_a_root_of_a_speculated_group_go_on_once_it_is_publish
     };
     let mut arose = 0;
     let log = ws.0.join("ahead.log");
-    for _ in 0..4 {
+    for _ in 0..6 {
+        if arose == 2 {
+            break;
+        }
         let _ = fs::remove_file(&log);
         let run = ws.cold(
             8,
@@ -813,19 +816,26 @@ fn speculations_stopped_at_a_root_of_a_speculated_group_go_on_once_it_is_publish
         if stopped.is_empty() {
             continue;
         }
-        arose += 1;
-        // Queued again by `tool`'s publication (one the lane happened to
-        // queue first is not): before, nothing queued such a `dep`.
-        assert!(
-            stopped.iter().any(|dep| {
+        // Queued again by `tool`'s publication — all but the one the
+        // lane may hold and queue itself: before, nothing queued such a
+        // `dep`, and the lane took them one after another.
+        let queued = stopped
+            .iter()
+            .filter(|dep| {
                 first(
                     &entries,
                     &[&format!("speculation {dep} queued again"), "+tools+tool"],
                 )
                 .is_some_and(|at| at >= tool)
-            }),
-            "none of {stopped:?}, stopped at `tool`'s root, was queued again when `tool` was published:\n{text}"
-        );
+            })
+            .count();
+        if stopped.len() >= 2 {
+            arose += 1;
+            assert!(
+                queued + 1 >= stopped.len(),
+                "{queued} of {stopped:?}, stopped at `tool`'s root, queued again when `tool` was published:\n{text}"
+            );
+        }
         for dep in &stopped {
             let published = first(&entries, &[&format!("speculation {dep} published")]);
             assert!(
@@ -834,5 +844,8 @@ fn speculations_stopped_at_a_root_of_a_speculated_group_go_on_once_it_is_publish
             );
         }
     }
-    assert!(arose > 0, "no `dep` stopped at `tool`'s root in four runs");
+    assert!(
+        arose > 0,
+        "in no run of six did two `dep`s stop at `tool`'s root"
+    );
 }
