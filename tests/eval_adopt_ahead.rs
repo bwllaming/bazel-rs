@@ -47,6 +47,12 @@ struct Variant {
     deps_reads_input: bool,
     /// `tools` fails after printing.
     tools_fails: bool,
+    /// `tools` fails after printing when its input is `v1` (`touch`).
+    tools_fails_on_v1: bool,
+    /// `dep_repo` reads `@mid` (a repository of its own group that reads
+    /// `@tool`) instead of `@tool`: its speculation obtains `mid`'s root,
+    /// published on `tools`' speculative preparation.
+    dep_via_mid: bool,
 }
 
 impl Workspace {
@@ -73,7 +79,9 @@ touch(name = "touch2", file = "input2.txt")
 tools = use_extension("//:ext.bzl", "tools")
 use_repo(tools, "tool")
 deps = use_extension("//:ext.bzl", "deps")
-use_repo(deps, "dep0", "dep1", "dep2", "dep3")
+use_repo(deps, "dep0", "dep1", "dep2", "dep3", "mid", "plain")
+users = use_extension("//:ext.bzl", "users")
+use_repo(users, "u")
 "#,
         );
         ws.file("BUILD.bazel", "");
@@ -84,6 +92,8 @@ use_repo(deps, "dep0", "dep1", "dep2", "dep3")
         };
         let dep_read = if variant.dep_alone {
             "    tool = \"nothing\"\n".to_owned()
+        } else if variant.dep_via_mid {
+            "    tool = rctx.read(rctx.path(Label(\"@mid//:bin.txt\"))).strip()\n".to_owned()
         } else {
             "    tool = rctx.read(rctx.path(Label(\"@tool//:bin.txt\"))).strip()\n".to_owned()
         };
@@ -99,6 +109,8 @@ use_repo(deps, "dep0", "dep1", "dep2", "dep3")
         };
         let tools_fail = if variant.tools_fails {
             "    fail(\"tools fails on purpose\")\n"
+        } else if variant.tools_fails_on_v1 {
+            "    if text == \"v1\":\n        fail(\"tools fails on purpose\")\n"
         } else {
             ""
         };
@@ -124,12 +136,40 @@ DEP_PRINTDEP_READDEP_SLEEP    rctx.file("BUILD.bazel", "filegroup(name = 'd', vi
 
 dep_repo = repository_rule(implementation = _dep_impl, attrs = {"hint": attr.string()})
 
+def _mid_impl(rctx):
+    tool = rctx.read(rctx.path(Label("@tool//:bin.txt"))).strip()
+    rctx.file("BUILD.bazel", "exports_files(['bin.txt'])\n")
+    rctx.file("bin.txt", "mid of " + tool + "\n")
+
+mid_repo = repository_rule(implementation = _mid_impl)
+
+def _plain_impl(rctx):
+    rctx.file("BUILD.bazel", "filegroup(name = 'plain', visibility = ['//visibility:public'])\n")
+    rctx.file("defs.bzl", "PLAIN = 'plain'\n")
+
+plain_repo = repository_rule(implementation = _plain_impl)
+
 def _deps_impl(mctx):
 DEPS_READ    print("deps evaluated with input " + text)
     for i in range(4):
         dep_repo(name = "dep%d" % i, hint = "dep%d" % i)
+    mid_repo(name = "mid")
+    plain_repo(name = "plain")
 
 deps = module_extension(implementation = _deps_impl)
+
+def _u_impl(rctx):
+    rctx.file("BUILD.bazel", "")
+    rctx.file("defs.bzl", "U = %r\n" % rctx.attr.text)
+
+u_repo = repository_rule(implementation = _u_impl, attrs = {"text": attr.string()})
+
+def _users_impl(mctx):
+    print("users evaluated")
+    text = mctx.read(mctx.path(Label("@dep0//:defs.bzl"))).strip()
+    u_repo(name = "u", text = text)
+
+users = module_extension(implementation = _users_impl)
 "#
             .replace("TOOLS_FAIL", tools_fail)
             .replace("DEP_PRINT", dep_print)
@@ -173,6 +213,14 @@ touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"fi
             "load('@touch//:defs.bzl', 'TOUCHED')\nload('@tool//:defs.bzl', 'TOOL')\nprint('rwt sees ' + TOOL)\nfilegroup(name = 'rwt', visibility = ['//visibility:public'])\n",
         );
         ws.file(
+            "pl/BUILD.bazel",
+            "load('@plain//:defs.bzl', 'PLAIN')\nfilegroup(name = 'pl', visibility = ['//visibility:public'])\n",
+        );
+        ws.file(
+            "u/BUILD.bazel",
+            "load('@u//:defs.bzl', 'U')\nprint('u sees ' + U)\nfilegroup(name = 'u', visibility = ['//visibility:public'])\n",
+        );
+        ws.file(
             "rw2/BUILD.bazel",
             "load('@touch2//:defs.bzl', 'TOUCHED')\nfilegroup(name = 'rw2', visibility = ['//visibility:public'])\n",
         );
@@ -180,7 +228,7 @@ touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"fi
         // only `//top`'s).
         ws.file(
             "top/BUILD.bazel",
-            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw2', srcs = ['//a', '//rw2', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rwt', srcs = ['//rwt', '//p0:p'])\n",
+            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw2', srcs = ['//a', '//rw2', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rwt', srcs = ['//rwt', '//p0:p'])\nfilegroup(name = 'rwt_all', srcs = ['//a', '//rwt', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'uu', srcs = ['//pl', '//a', '//u', '//p0:p'])\n",
         );
         for i in 0..4 {
             ws.file(
@@ -383,7 +431,7 @@ fn adopting_speculations_keep_the_walks_output() {
 #[test]
 fn an_input_rewritten_before_the_commit_drops_or_fails_closed() {
     let ws = Workspace::new();
-    let (reference, _closed) = ws.compare_or_closed(
+    let (reference, closed) = ws.compare_or_closed(
         &["//top:rw"],
         &[
             (1, None),
@@ -403,6 +451,9 @@ fn an_input_rewritten_before_the_commit_drops_or_fails_closed() {
             reference.stderr
         );
     }
+    // The deps publish at ~2 s, `touch` rewrites the input at ~8 s: the
+    // closed path is taken (at least once).
+    assert!(closed > 0, "no run failed closed");
 }
 
 /// `dep_repo` prints, then reads `@tool`: its speculations use `tools`'
@@ -515,4 +566,89 @@ fn a_failing_adopted_group_fails_as_in_the_walk() {
         "{}",
         reference.stderr
     );
+}
+
+/// The original scenario of review finding 3 (cold-p7): every `dep`
+/// sleeps after reading `@tool` and `//rwt` follows `//a`, so whether a
+/// `dep` publishes before the walk prepares `tools` anew depends on
+/// timing. A `dep` still running then is held (the walk's output); one
+/// published before fails the command closed where its root counts
+/// (cold-p7-fix: the accepted exception, as for pool loads). Never
+/// another output.
+#[test]
+fn the_original_running_scenario_shows_the_walks_output_or_fails_closed() {
+    let ws = Workspace::with(Variant {
+        dep_sleep: 15,
+        ..Variant::default()
+    });
+    let (reference, _closed) = ws.compare_or_closed(
+        &["//top:rwt_all"],
+        &[(8, None), (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7")))],
+    );
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    assert!(
+        reference.stderr.contains("p0 sees dep0 uses tool v1"),
+        "{}",
+        reference.stderr
+    );
+}
+
+/// `touch` rewrites `tools`' input to the value it fails on: the walk fails
+/// at `tools`; a `dep` published on `tools`' evaluation ahead (input v0)
+/// fails closed where it counts, or the coordinator's evaluation fails as
+/// the walk's. Never success (with a stale `tools`).
+#[test]
+fn a_dropped_group_that_then_fails_never_succeeds() {
+    let ws = Workspace::with(Variant {
+        tools_fails_on_v1: true,
+        ..Variant::default()
+    });
+    let (reference, _closed) = ws.compare_or_closed(
+        &["//top:rw"],
+        &[
+            (2, None),
+            (8, None),
+            (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
+        ],
+    );
+    assert_ne!(reference.code, Some(0), "{}", reference.stderr);
+    assert!(
+        reference.stderr.contains("tools fails on purpose"),
+        "{}",
+        reference.stderr
+    );
+}
+
+/// `dep_repo` prints, then reads `@mid`, which reads `@tool`: `mid` is
+/// published on `tools`' speculative preparation and a `dep`'s speculation
+/// obtains it (its groups lifted). A printing `dep` is not kept — `tools`'
+/// commit would precede its output — so the walk's order shows (`fetching
+/// dep0` before `tools evaluated`; review of cold-p7-fix, finding 1).
+#[test]
+fn a_printing_speculation_with_a_lifted_group_is_not_kept() {
+    let ws = Workspace::with(Variant {
+        dep_prints: true,
+        dep_via_mid: true,
+        ..Variant::default()
+    });
+    let reference = ws.compare(&["//top:top"]);
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    let fetching = reference.stderr.find("fetching dep0").unwrap();
+    let tools = reference.stderr.find("tools evaluated").unwrap();
+    assert!(fetching < tools, "{}", reference.stderr);
+}
+
+/// The extension `users` prints, then reads `@dep0`, published on `tools`'
+/// speculative preparation: its evaluation ahead (the pool's `//u` waits for
+/// it) obtains `dep0` with `tools` lifted after a held write, so it is not
+/// kept (`tools`' commit would precede `users evaluated`), and the walk's
+/// order shows (review of cold-p7-fix, finding 2).
+#[test]
+fn an_extension_that_wrote_before_a_lifted_group_is_not_kept() {
+    let ws = Workspace::new();
+    let reference = ws.compare(&["//top:uu"]);
+    assert_eq!(reference.code, Some(0), "{}", reference.stderr);
+    let users = reference.stderr.find("users evaluated").unwrap();
+    let tools = reference.stderr.find("tools evaluated").unwrap();
+    assert!(users < tools, "{}", reference.stderr);
 }
