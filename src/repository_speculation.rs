@@ -241,6 +241,23 @@ pub(crate) struct Outcome {
     /// outcome ([`withdraw_pointer`]): the next
     /// invocation must print what this execution printed.
     pub withdraw: Option<Box<dyn FnOnce() + Send>>,
+    /// Its transfers' held download warnings (crate::download_warnings):
+    /// its output holds them when committed; released when it never is.
+    pub warnings: Option<crate::download_warnings::Held>,
+}
+
+impl Outcome {
+    /// Never committed: its publication withdrawn (the next demand
+    /// executes the rule and prints what it prints), its download
+    /// warnings released for the next cache hit of their keys.
+    pub(crate) fn discard(mut self) {
+        if let Some(withdraw) = self.withdraw.take() {
+            withdraw();
+        }
+        if let Some(warnings) = self.warnings.take() {
+            warnings.release();
+        }
+    }
 }
 
 /// How a speculation ended (the job's result, see [`Speculations::start`]).
@@ -476,17 +493,18 @@ impl Speculations {
     /// attempts left): a speculation waiting for it as a dependency asks,
     /// what blocked it may be there now (or it may now use a group's
     /// speculative preparation: crate::repository's `request_eval_local`).
-    pub(crate) fn requeue_blocked(&self, canonical: &str) {
+    /// Whether it was queued.
+    pub(crate) fn requeue_blocked(&self, canonical: &str) -> bool {
         {
             let mut state = lock(&self.shared.state);
             if state.width == 0 {
-                return;
+                return false;
             }
             let Some(Entry::Blocked { attempts, .. }) = state.entries.get(canonical) else {
-                return;
+                return false;
             };
             if *attempts >= MAX_ATTEMPTS {
-                return;
+                return false;
             }
             let attempts = *attempts;
             state.counts.retried += 1;
@@ -497,6 +515,7 @@ impl Speculations {
         }
         self.grow();
         self.shared.changed.notify_all();
+        true
     }
 
     /// Whether the speculation of `canonical` is queued or runs (the
@@ -656,6 +675,11 @@ impl Speculations {
     /// Queue again every blocked speculation whose blocking demand `ready`
     /// reports satisfied.
     pub(crate) fn retry(&self, ready: &dyn Fn(&str) -> bool) {
+        self.retry_named(&|_, error| ready(error));
+    }
+
+    /// [`Self::retry`] with the speculation's name: `ready(name, error)`.
+    pub(crate) fn retry_named(&self, ready: &dyn Fn(&str, &str) -> bool) {
         let mut changed = false;
         {
             let mut state = lock(&self.shared.state);
@@ -667,7 +691,7 @@ impl Speculations {
                 .iter()
                 .filter_map(|(name, entry)| match entry {
                     Entry::Blocked { error, attempts }
-                        if *attempts < MAX_ATTEMPTS && ready(error) =>
+                        if *attempts < MAX_ATTEMPTS && ready(name, error) =>
                     {
                         Some(name.clone())
                     }
@@ -728,10 +752,12 @@ impl Speculations {
         // demand executes the rule itself) and its publication withdrawn:
         // what it printed was never shown.
         let mut withdrawn = Vec::new();
+        let mut released = Vec::new();
         state.entries.retain(|_, entry| match entry {
             Entry::Queued { .. } | Entry::Running(_) | Entry::Blocked { .. } => false,
             Entry::Done(outcome) => {
                 withdrawn.extend(outcome.withdraw.take());
+                released.extend(outcome.warnings.take());
                 false
             }
             _ => true,
@@ -760,6 +786,10 @@ impl Speculations {
         print_dependency_waits();
         for withdraw in withdrawn {
             withdraw();
+        }
+        // Their warnings print at the next cache hit of their keys.
+        for warnings in released {
+            warnings.release();
         }
     }
 
@@ -934,11 +964,11 @@ fn worker(shared: &Arc<Shared>, index: u64) {
                     state.counts.failed += 1;
                     Entry::Failed
                 }
-                Finished::Done(mut outcome) if cancel.load(Ordering::SeqCst) => {
+                Finished::Done(outcome) if cancel.load(Ordering::SeqCst) => {
                     state.counts.withdrawn += 1;
-                    if let Some(withdraw) = outcome.withdraw.take() {
-                        withdraw();
-                    }
+                    // Withdraws its publication and releases its held
+                    // download warnings, like the other drops.
+                    outcome.discard();
                     Entry::Failed
                 }
                 Finished::Published => {
@@ -983,6 +1013,7 @@ mod tests {
             output: output.to_vec(),
             obtained: crate::repository_demand::Obtained::default(),
             withdraw: None,
+            warnings: None,
         })
     }
 

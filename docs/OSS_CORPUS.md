@@ -190,7 +190,7 @@ all 64 projects (59,464 labels; rules_py's query answers too).
 
 | project | verdict | cold nobuild g / rs (s) | warm nobuild g-batch / g-server / rs (s) | build g / rs (s) | peak RSS cold g / rs (MB) | outputs (common, only g, only rs, hash diff) | tests g / rs | open differences |
 |---|---|---|---|---|---|---|---|---|
-| abseil-cpp | **OK** | 14.4 / 10.3 | 3.8 / 0.2 / 0.2 | 74.5 / 72.5 | 1089 / 481 | 2767, 0, 0, 0 | PASSED:252 / same |  |
+| abseil-cpp | **OK** | 14.4 / 10.3 (cold-p7: 14.8 / 11.0) | 3.8 / 0.2 / 0.2 | 74.5 / 72.5 | 1089 / 481 | 2767, 0, 0, 0 | PASSED:252 / same |  |
 | diff.bzl | **OK** | 21.5 / 15.4 | 3.4 / 0.3 / 0.2 | 11.8 / 11.3 | 1181 / 340 | 308, 0, 0, 0 | PASSED:6 / same |  |
 | examples-bzlmod-01 | **OK** | 11.9 / 6.6 | 3.1 / 0.1 / 0.1 | 5.8 / 2.6 | 627 / 239 | 187, 0, 0, 0 | — |  |
 | examples-bzlmod-05 | **OK** | 8.3 / 3.1 | 2.5 / 0.1 / 0.1 | 2.6 / 0.1 | 321 / 79 | 1, 0, 0, 0 | — |  |
@@ -201,7 +201,7 @@ all 64 projects (59,464 labels; rules_py's query answers too).
 | highway | **OK** | 11.6 / 6.8 | 3.2 / 0.2 / 0.2 | 181.4 / 178.3 | 605 / 257 | 1053, 0, 0, 0 | PASSED:138 / same |  |
 | limdor-cpp | **OK** | 11.0 / 6.3 | 2.6 / 0.1 / 0.2 | 3.2 / 0.6 | 722 / 250 | 18, 0, 0, 0 | PASSED:1 / same |  |
 | limdor-rust | **OK** | 27.9 / 20.0 | 3.1 / 0.2 / 0.2 | 4.9 / 1.8 | 910 / 479 | 91, 0, 0, 0 | PASSED:1 / same |  |
-| openroad | **OK**¹ | 75.9 / 106.0 | 9.6 / 0.8 / 1.4 | `//:openroad` 674.5 / 1010.2 (openroad-cpu: 672.6 / 694.8) | 3330 / 4748 | `//:openroad` 19201, 0, 0, 0 (all hashed) | — |  |
+| openroad | **OK**¹ | 75.9 / 106.0 (cold-p7: 74.6 / 104.6) | 9.6 / 0.8 / 1.4 | `//:openroad` 674.5 / 1010.2 (openroad-cpu: 672.6 / 694.8) | 3330 / 4748 | `//:openroad` 19201, 0, 0, 0 (all hashed) | — |  |
 | rules-template | **OK** | 25.7 / 21.2 | 3.8 / 0.2 / 0.2 | 29.0 / 24.5 | 1293 / 380 | 446, 0, 0, 0 | PASSED:2 / same |  |
 | rules_go-basic_gazelle | **OK** | 25.2 / 42.8 | 3.9 / 0.3 / 0.2 | 32.5 / 32.7 | 1242 / 392 | 117, 0, 0, 0 | PASSED:1 / same |  |
 | rules_python-pip_parse | **OK** | 30.1 / 28.9 | 3.8 / 0.4 / 0.2 | 6.0 / 1.2 | 1632 / 757 | 56, 0, 0, 0 | PASSED:2 / same |  |
@@ -420,7 +420,7 @@ included: grpc's 11,419 labels, B66 fixed).
 | examples-bzlmod-03 | BOTH-FAIL² | 8.9† / 3.7† | 2.4† / 0.2† / 0.1† | 2.7† / 0.1† | 337 / 84 | 2, 0, 0, 0 | — |  |
 | grpc | BOTH-FAIL³ | 42.3 / 47.5 | 5.2 / 0.3 / 0.2 | 307.1 / 318.0 | 1767 / 1143 | 9360, 0, 0, 0 | — |  |
 | rules_foreign_cc-examples | DIFF⁴ | 18.7 / 13.2 | 4.5 / 0.3 / 0.2 | 19.9 / 20.2 | 1430 / 717 | 345, 0, 0, 17 | PASSED:23 / same | C4 |
-| rules_lint-python | DIFF⁵ | 28.4 / 51.7 | 4.2 / 0.3 / 0.2 | 25.9† / 24.0† | 1612 / 782 | 311, 1, 0, 1 | FAILED:2 FAILED TO BUILD:1 PASSED:41 / same | C4, C5 |
+| rules_lint-python | DIFF⁵ | 28.4 / 51.7 (cold-p7: 32.2 / 33.9) | 4.2 / 0.3 / 0.2 | 25.9† / 24.0† | 1612 / 782 | 311, 1, 0, 1 | FAILED:2 FAILED TO BUILD:1 PASSED:41 / same | C4, C5 |
 | rules_nodejs-smoke | DIFF⁶ | 14.5 / 9.9 | 3.3 / 0.4 / 0.2 | 3.4 / 1.8 | 1350 / 585 | 54, 0, 0, 1 | PASSED:10 / same | C4 |
 | rules_rust-sys | DIFF⁶ | 25.3 / 21.5 | 9.2 / 0.3 / 6.6 | 35.5 / 35.4 | 1370 / 399 | 815, 0, 0, 3 | PASSED:1 / same | C4 |
 | rules_scala-scala3 | DIFF⁷ | 19.1 / 13.9 | 3.6 / 0.2 / 0.2 | 12.5† / 11.5† | 804 / 348 | 10, 2, 0, 0 | — | C5 |
@@ -1299,7 +1299,7 @@ path-mapping it runs every phase, its results row).
 
 | project | load | cold g / rs (s) | × | warm g-batch / g-server / rs (s) | × vs server | build g / rs (s) | × | test g / rs (s) | × | peak RSS cold g / rs (MB) | × |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| abseil-cpp | 16–40 | 14.4 / 10.3 | 1.40 | 3.8 / 0.2 / 0.2 | 1.00 | 74.5 / 72.5 | 1.03 | 33.4 / 59.3 | 0.56 | 1089 / 481 | 2.3 |
+| abseil-cpp | 16–40 | 14.4 / 10.3 (cold-p7: 14.8 / 11.0) | 1.40 (1.35) | 3.8 / 0.2 / 0.2 | 1.00 | 74.5 / 72.5 | 1.03 | 33.4 / 59.3 | 0.56 | 1089 / 481 | 2.3 |
 | diff.bzl | 10–12 | 21.5 / 15.4 | 1.39 | 3.4 / 0.3 / 0.2 | 1.20 | 11.8 / 11.3 | 1.04 | 3.8 / 0.9 | 4.24 | 1181 / 340 | 3.5 |
 | examples-bzlmod-01 | 9–11 | 11.9 / 6.6 | 1.81 | 3.1 / 0.1 / 0.1 | 1.00 | 5.8 / 2.6 | 2.23 | 3.4† / 0.3† | 9.60 | 627 / 239 | 2.6 |
 | examples-bzlmod-05 | 16–17 | 8.3 / 3.1 | 2.68 | 2.5 / 0.1 / 0.1 | 3.00 | 2.6 / 0.1 | 25.60 | 2.4† / 0.1† | 24.10 | 321 / 79 | 4.0 |
@@ -1310,7 +1310,7 @@ path-mapping it runs every phase, its results row).
 | highway | 14–52 | 11.6 / 6.8 | 1.71 | 3.2 / 0.2 / 0.2 | 1.00 | 181.4 / 178.3 | 1.02 | 776.1 / 765.5 | 1.01 | 605 / 257 | 2.4 |
 | limdor-cpp | 9–17 | 11.0 / 6.3 | 1.74 | 2.6 / 0.1 / 0.2 | 0.75 | 3.2 / 0.6 | 5.27 | 3.0 / 0.8 | 4.01 | 722 / 250 | 2.9 |
 | limdor-rust | 8–10 | 27.9 / 20.0 | 1.39 | 3.1 / 0.2 / 0.2 | 1.25 | 4.9 / 1.8 | 2.77 | 3.5 / 0.8 | 4.68 | 910 / 479 | 1.9 |
-| openroad (`//:openroad`) | 9–35 | 75.9 / 106.0 | 0.72 | 9.6 / 0.8 / 1.4 | 0.57 | 674.5 / 1010.2 (openroad-cpu: 672.6 / 694.8) | 0.67 (0.97) | — / — | — | 3330 / 4748 | 0.7 |
+| openroad (`//:openroad`) | 9–35 | 75.9 / 106.0 (cold-p7: 74.6 / 104.6) | 0.72 (0.71) | 9.6 / 0.8 / 1.4 | 0.57 | 674.5 / 1010.2 (openroad-cpu: 672.6 / 694.8) | 0.67 (0.97) | — / — | — | 3330 / 4748 | 0.7 |
 | rules-template | 16–26 | 25.7 / 21.2 | 1.21 | 3.8 / 0.2 / 0.2 | 1.25 | 29.0 / 24.5 | 1.18 | 4.2 / 0.9 | 4.64 | 1293 / 380 | 3.4 |
 | rules_go-basic_gazelle | 20–41 | 25.2 / 42.8 | 0.59 | 3.9 / 0.3 / 0.2 | 1.50 | 32.5 / 32.7 | 0.99 | 4.3 / 0.9 | 4.74 | 1242 / 392 | 3.2 |
 | rules_python-pip_parse | 14–20 | 30.1 / 28.9 | 1.04 | 3.8 / 0.4 / 0.2 | 1.60 | 6.0 / 1.2 | 4.81 | 5.0 / 2.4 | 2.11 | 1632 / 757 | 2.2 |
@@ -1354,7 +1354,7 @@ path-mapping it runs every phase, its results row).
 | examples-bzlmod-03 | 16–18 | 8.9† / 3.7† | 2.39 | 2.4† / 0.2† / 0.1† | 2.00 | 2.7† / 0.1† | 18.07 | 2.7† / 0.1† | 17.73 | 337 / 84 | 4.0 |
 | grpc | 18–33 | 42.3 / 47.5 | 0.89 | 5.2 / 0.3 / 0.2 | 1.20 | 307.1 / 318.0 | 0.97 | — / — | — | 1767 / 1143 | 1.5 |
 | rules_foreign_cc-examples | 18–32 | 18.7 / 13.2 | 1.41 | 4.5 / 0.3 / 0.2 | 1.50 | 19.9 / 20.2 | 0.99 | 4.7 / 1.7 | 2.81 | 1430 / 717 | 2.0 |
-| rules_lint-python | 16–35 | 28.4 / 51.7 | 0.55 | 4.2 / 0.3 / 0.2 | 1.20 | 25.9† / 24.0† | 1.08 | 5.0† / 2.5† | 1.99 | 1612 / 782 | 2.1 |
+| rules_lint-python | 16–35 | 28.4 / 51.7 (cold-p7: 32.2 / 33.9) | 0.55 (0.95) | 4.2 / 0.3 / 0.2 | 1.20 | 25.9† / 24.0† | 1.08 | 5.0† / 2.5† | 1.99 | 1612 / 782 | 2.1 |
 | rules_nodejs-smoke | 14–28 | 14.5 / 9.9 | 1.46 | 3.3 / 0.4 / 0.2 | 2.00 | 3.4 / 1.8 | 1.95 | 3.3 / 0.8 | 4.07 | 1350 / 585 | 2.3 |
 | rules_rust-sys | 14–24 | 25.3 / 21.5 | 1.18 | 9.2 / 0.3 / 6.6 | 0.05 | 35.5 / 35.4 | 1.00 | 9.5 / 7.5 | 1.26 | 1370 / 399 | 3.4 |
 | rules_scala-scala3 | 15–21 | 19.1 / 13.9 | 1.38 | 3.6 / 0.2 / 0.2 | 1.25 | 12.5† / 11.5† | 1.09 | 4.8† / 2.7† | 1.78 | 804 / 348 | 2.3 |
@@ -1753,7 +1753,91 @@ genuine's 672.3 and 713.8 s.
   loads "left by the pool" because their repository is unfetched and its
   extension group not prepared: the repositories-ahead speculation of
   cold-eval does not cover them. Next step: request such a repository (and
-  its group) ahead the moment the pool leaves the load.
+  its group) ahead the moment the pool leaves the load. Done on cold-p7
+  (below): rules_lint-python 1.05×, OpenROAD unchanged in kind.
+
+### Findings and fixes (branch cold-p7)
+
+Non-LTO release builds of main (8e07b14b, 0.5.4) and the branch, genuine
+9.3.1 `--batch --host_jvm_args=-Xmx6g`, one run at a time under the host
+lock, `build --nobuild --keep_going --jobs=8 --disk_cache= --remote_cache=
+//...` (`--jobs=8`: the memory-tight cap; nothing executes), every run in
+a fresh cache / output root **and** a fresh HOME and TMPDIR. "Pre-filled":
+the download cache only (bazel-rs `repositories/{download_ids,downloads}`,
+genuine `--repository_cache` holding only `content_addressable`, never the
+repo contents cache). Load is the host's (other tenants), the median over
+the run.
+
+| | load | genuine | main | cold-p7 |
+|---|---|---|---|---|
+| rules_lint-python, pre-filled | 10–28 | 24.4 / 24.4 s | 42.5 / 36.2 s | **21.5 / 25.9 s** |
+| rules_lint-python, fully cold | 15–26 | 32.2 s | 45.5 s | **33.9 s** |
+| OpenROAD, pre-filled | 8–27 | 30.6 / 33.4 s | 67.9 / 62.4 s | 60.1 / 60.0 s |
+| OpenROAD, fully cold | 14–23 | 74.6 s | 112.5 s | 104.6 s |
+| abseil-cpp, pre-filled | 7–9 | 14.7 / 13.0 s | 9.1 / 8.8 s | 9.0 / 9.3 s |
+| abseil-cpp, fully cold | 7 | 14.8 s | 11.0 s | 11.0 s |
+
+CPU and peak RSS are unchanged (rules_lint-python 143 / 143 CPU-s, 768–819
+/ 709–728 MB; OpenROAD 276–327 / 283–324 CPU-s, 4.8 / 4.8 GB). stdout,
+stderr (but elapsed times and the memory-usage warning), `MODULE.bazel.lock`
+and the action dumps (`BAZEL_RS_DUMP_ACTIONS=1`: rules_lint-python `//...`,
+abseil-cpp `//...` 2,313 actions, OpenROAD `//:openroad` 13,460 actions —
+`//...`'s dump exceeds the 10 GB limit on both) identical between main and
+the branch, cold and pre-filled.
+
+- **What it was** (docs/EVALUATOR.md "cold-p7"): `pip`'s evaluation ahead
+  was never kept (a memo hit on a module of a repository of the only
+  speculatively prepared `python` group raised a swallowed sentinel);
+  gazelle's `errorformat` chain (`go_deps` → `non_module_deps`' go
+  repository cache and tools → a file of the registry module `gazelle+`)
+  stopped at the first group its speculation needed and was executed by
+  the sequential pass at +27 s (8.8 + 9.4 s); the lane, on the sequential
+  pass's thread, re-queued blocked wheel speculations and waited for each;
+  a race cached `pip` as never adoptable.
+- **Fixed**: extensions adopt a speculated group on a memo hit as on a
+  load; a repository speculation blocked on a group's preparation uses
+  that group's speculative preparation (waiting for it as for a
+  dependency), its outcome then held for the coordinator's demand, which
+  prepares those groups first and keeps the outcome only when they are
+  the very preparations (`commit_adopting`); the lane materializes a
+  registry root at the end of a chain of blocked speculations for the
+  pool load that needs it; the lane re-queues instead of waiting; the
+  verdict race. `errorformat` on the sequential pass (pre-filled,
+  `BAZEL_RS_EVAL_TIMELINE`): 9.4 s → 0.6 s, its chain now starting at
+  +8–10 s on the speculation workers.
+- **What remains on OpenROAD** (pre-filled, 60 s against genuine's 31–33
+  s, `BAZEL_RS_EVAL_TIMELINE`): module resolution and the pattern phase
+  13.1 s (select.loaded), phase 1 32.8 s — the `llvm` extension parked on
+  the lane at its start (8.6 s), the CT1 chains waiting on nodes (13.6 s
+  of sequential self time), kepler-formal's `boost_headers` local rule
+  (4.7 s) — and the deferred pass-2 walks after phase 1 (12.4 s,
+  `plan.eval_graph_dropped` → `plan.eval_walks_done`). Loads left by the
+  pool are down to 1.1 s. Genuine's pre-filled 31 s also means OpenROAD's
+  fully cold gap (75 against 105 s) is mostly not the network.
+
+### cold-p7-fix: ~/code's cold regression
+
+The canary of main 6d0da1f4 measured ~/code's cold `build --nobuild
+//src/...` (private clone of `use-bazel-rs` 7e85fe44, fresh cache, HOME and
+TMPDIR, lockfile present, storagebox overrides) 182–318 s against 127–147
+s before P7, outputs identical. Cause (docs/EVALUATOR.md "cold-p7-fix"):
+P7 held every repository speculation that used a group other than its own
+— all 169 go_deps `go_repository` speculations, which read
+non_module_deps' go repository cache and tools — so the pool could load
+none of their packages until the walk reached them; the switch
+`BAZEL_RS_EVAL_ADOPT_AHEAD=0` did not help. Fix: such roots are published
+again, their groups committed where the root counts (fail closed if a
+recorded input changed in between).
+
+| ~/code cold `build --nobuild //src/...` (one at a time, host lock) | before P7 (15fbb99d) | main (6d0da1f4) | cold-p7-fix |
+|---|---|---|---|
+| LTO binaries (the canary's) | 126.7 / 129.6 s | 185.7 / 182.2 s (`ADOPT_AHEAD=0`: 189.7 / 182.7 s) | — |
+| non-LTO release builds | 139.7 / 128.7 / 132.1 / 137.7 s | 183.7 / 326.3 s | 131.6 / 127.1 / 127.1 / 125.2 / 122.6 / 126.1 s |
+
+stdout, stderr (but timings) and the lockfile (68f4e6d411e6, unchanged)
+identical across all. rules_lint-python with the download cache pre-filled
+(non-LTO, same setup as cold-p7): before P7 38.3 / 40.4 s, main 22.1 s,
+cold-p7-fix 21.9 / 21.8 s; stdout, stderr and lockfile identical.
 
 ## Recommendations
 
@@ -1775,8 +1859,10 @@ From the corpus-rerun2 run (2026-11-25, the released 0.5.1):
 4. Not investigated yet: bazel-remote's stamped digest, rules_kotlin's
    KSP srcjar, aspect-bazel-examples' `test_container`.
 5. Performance: OpenROAD `//:openroad` (1.5× genuine's wall and 1.34× its
-   CPU time in this run; 1.03× and 1.01× since openroad-cpu) and cold analysis (P7) and peak RSS (4.7 against
-   3.3 GB); rules_lint-python's cold run (1.8× genuine in two runs); no
+   CPU time in this run; 1.03× and 1.01× since openroad-cpu) and cold analysis (P7: 1.4× fully cold,
+   1.9× with the download cache pre-filled since cold-p7 — the llvm extension, the CT1 chains and
+   pass 2) and peak RSS (4.7 against
+   3.3 GB); rules_lint-python's cold run (1.8× genuine in two runs; 1.05× since cold-p7); no
    analysis snapshot under `--lockfile_mode=off` (rules_zig,
    rules_rust-sys).
 6. Rerun the corpus after each fix: `oss_corpus.py run --only <project>`.
