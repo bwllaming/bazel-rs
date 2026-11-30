@@ -132,6 +132,14 @@ impl UnitRoots {
             if let Some(roots) = roots.borrow_mut().as_mut()
                 && !roots.contains(canonical)
             {
+                // The groups a speculation published it on (cold-p7,
+                // `count_root`): committed with the unit's own groups,
+                // before the roots and where the unit's output is written.
+                for key in slot.obtained() {
+                    if key.starts_with(EVAL_GROUP_KEY) {
+                        roots.insert(key.clone());
+                    }
+                }
                 roots.insert(canonical.to_owned());
             }
         });
@@ -3571,29 +3579,17 @@ impl RepositorySet {
     /// closed naming the input that changed ([`Self::check_eval_group`]),
     /// as for a pool load that used a group's speculative preparation.
     fn count_root(&self, runtime: &DirectRuntime, slot: &DemandSlot<PathBuf>) {
-        if slot.ready().is_some() && slot.sequential().is_none() {
-            let mut groups: Vec<String> = Vec::new();
-            let mut pending: std::collections::VecDeque<&str> =
-                slot.obtained().iter().map(String::as_str).collect();
-            let mut seen = BTreeSet::new();
-            while let Some(key) = pending.pop_front() {
-                if !seen.insert(key) {
-                    continue;
-                }
-                if let Some(id) = key.strip_prefix(EVAL_GROUP_KEY) {
-                    if !groups.iter().any(|group| group == id) {
-                        groups.push(id.to_owned());
-                    }
-                    continue;
-                }
-                if let Some(obtained) = runtime.root_slot(key)
-                    && obtained.ready().is_some()
-                    && obtained.sequential().is_none()
-                {
-                    pending.extend(obtained.obtained().iter().map(String::as_str));
-                }
-            }
-            for id in &groups {
+        // Every time, not only when it begins to count: a demand of a
+        // filled slot marks it before its caller gets here
+        // (`DemandSlot::note_demanded`); the commits are idempotent. The
+        // keys are direct: a probe or speculation that obtained a root
+        // published so noted its groups among its own (`UnitRoots::note`).
+        if slot.ready().is_some() {
+            for id in slot
+                .obtained()
+                .iter()
+                .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
+            {
                 self.commit_eval_group(id);
             }
         }

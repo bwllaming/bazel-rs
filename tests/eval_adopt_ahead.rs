@@ -150,7 +150,7 @@ deps = module_extension(implementation = _deps_impl)
 slow = repository_rule(implementation = _slow_impl, local = True)
 
 def _touch_impl(rctx):
-    rctx.execute(["sleep", "2"])
+    rctx.execute(["sleep", "6"])
     rctx.execute(["sh", "-c", "printf 'v1\\n' > '%s/%s'" % (rctx.workspace_root, rctx.attr.file)])
     rctx.file("BUILD.bazel", "")
     rctx.file("defs.bzl", "TOUCHED = 'touched'\n")
@@ -180,7 +180,7 @@ touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"fi
         // only `//top`'s).
         ws.file(
             "top/BUILD.bazel",
-            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw2', srcs = ['//a', '//rw2', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rwt', srcs = ['//a', '//rwt', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\n",
+            "filegroup(name = 'top', srcs = ['//a', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw', srcs = ['//a', '//rw', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rw2', srcs = ['//a', '//rw2', '//p0:p', '//p1:p', '//p2:p', '//p3:p'])\nfilegroup(name = 'rwt', srcs = ['//rwt', '//p0:p'])\n",
         );
         for i in 0..4 {
             ws.file(
@@ -481,10 +481,11 @@ fn a_dropped_own_group_drops_its_printing_outcomes() {
 #[test]
 fn a_speculation_running_when_its_group_is_dropped_is_no_mismatch() {
     let ws = Workspace::with(Variant {
-        dep_sleep: 15,
+        dep_sleep: 20,
         ..Variant::default()
     });
-    // (Each run waits for the speculations, then executes them again.)
+    // (`touch` runs 6 s, `dep0`'s speculation adopts `tools` at ~2 s and
+    // runs 20 s more; each run waits for it, then executes it again.)
     let reference = ws.compare_in(
         &["//top:rwt"],
         &[(8, None), (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7")))],
