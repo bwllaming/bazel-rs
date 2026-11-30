@@ -81,14 +81,6 @@ fn cpu_us() -> u64 {
     (ticks(11) + ticks(12)) * 10_000
 }
 
-/// How long ago the timeline started (phase 1's start), when it is on.
-pub(crate) fn elapsed() -> Option<Duration> {
-    if !on() {
-        return None;
-    }
-    state().start.map(|start| start.elapsed())
-}
-
 /// Start the timeline (phase 1's start) and the CPU sampler.
 pub(crate) fn start() {
     if !on() {

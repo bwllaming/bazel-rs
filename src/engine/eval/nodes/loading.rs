@@ -220,13 +220,10 @@ pub(crate) fn lane_ready(shared: &EvalShared, blocker: &str) -> bool {
     if let Some(group) = blocker.strip_prefix(EXTENSION_BLOCKER) {
         return !shared.repositories.extension_speculation_in_flight(group);
     }
-    if let Some(canonical) = blocker.strip_prefix(LOCAL_BLOCKER) {
-        // (A blocked one is queued again here rather than by the lane's
-        // wait: cold-p7.)
-        return !shared.repositories.speculation_in_flight(canonical)
-            && !shared.repositories.requeue_blocked_local(canonical);
-    }
-    if let Some(canonical) = blocker.strip_prefix(FETCH_BLOCKER) {
+    if let Some(canonical) = blocker
+        .strip_prefix(LOCAL_BLOCKER)
+        .or_else(|| blocker.strip_prefix(FETCH_BLOCKER))
+    {
         return !shared.repositories.speculation_in_flight(canonical);
     }
     // A registry module's root the warmer publishes now: materialized
@@ -495,28 +492,6 @@ pub(crate) fn package_body(
                         .push(blocker.to_owned());
                     return Err(Missing::Repo(blocker.to_owned()));
                 }
-                // What it waits for is requested ahead once more (cold-p7).
-                if let Some(error) = sentinel {
-                    repositories.request_left_ahead(error);
-                }
-                // The chain of blocked speculations it needs ends at a
-                // registry module root: the lane materializes it for this
-                // load, as above (cold-p7), and the load runs again.
-                if let Some(blocker) =
-                    sentinel.and_then(|error| repositories.chained_module_root_blocker(error))
-                {
-                    lock(&shared.loading.pending_blockers)
-                        .entry(id.clone())
-                        .or_default()
-                        .push(blocker.clone());
-                    return Err(Missing::Repo(blocker));
-                }
-                crate::repository::ahead_debug(|| {
-                    format!(
-                        "pool load of {id:?} left to the sequential pass: {}",
-                        sentinel.map(String::as_str).unwrap_or_default()
-                    )
-                });
                 super::super::timeline::note_inline(cx.current().0, || {
                     let error = sentinel.map(String::as_str).unwrap_or_default();
                     format!(

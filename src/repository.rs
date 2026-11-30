@@ -132,24 +132,6 @@ impl UnitRoots {
             if let Some(roots) = roots.borrow_mut().as_mut()
                 && !roots.contains(canonical)
             {
-                // The groups a speculation published it on (cold-p7,
-                // `count_root`): committed with the unit's own groups,
-                // before the roots and where the unit's output is written.
-                let mut lifted = false;
-                for key in slot.obtained() {
-                    if key.starts_with(EVAL_GROUP_KEY) {
-                        roots.insert(key.clone());
-                        lifted = true;
-                    }
-                }
-                // On an extension's speculative preparation: its commit
-                // commits those groups before it writes its output, so a
-                // write held already (preceding them in the walk's order)
-                // makes the outcome unusable, as for a group it adopts
-                // itself (`adopt_speculated_group`).
-                if lifted && crate::extension_speculation::active() {
-                    ADOPTED.with(|adopted| adopted.borrow_mut().1 |= crate::ui::deferred_pending());
-                }
                 roots.insert(canonical.to_owned());
             }
         });
@@ -216,26 +198,15 @@ pub(crate) const EVAL_GROUP_KEY: &str = "\u{1}prepare:ordinary:";
 /// `BAZEL_RS_EVAL_AHEAD_DEBUG`: what the evaluator's pool and the
 /// speculations ahead of the sequential pass decide (cold-eval P4a/P4b), on
 /// stderr (`1`) or appended to the file it names.
-pub(crate) fn ahead_debug(message: impl FnOnce() -> String) {
+fn ahead_debug(message: impl FnOnce() -> String) {
     // `1`: stderr; anything else: a file the lines are appended to.
     static ON: std::sync::LazyLock<Option<std::ffi::OsString>> = std::sync::LazyLock::new(|| {
         // snapshot-unrecorded: a diagnostics switch; it changes nothing the build computes.
         std::env::var_os("BAZEL_RS_EVAL_AHEAD_DEBUG")
     });
-    // Milliseconds since the first line (correlates the lines with each
-    // other and, with BAZEL_RS_EVAL_TIMELINE, with the timeline's marks).
-    static START: std::sync::LazyLock<std::time::Instant> =
-        std::sync::LazyLock::new(std::time::Instant::now);
-    let stamp = || {
-        let process = START.elapsed().as_millis();
-        match crate::eval_timeline::elapsed() {
-            Some(phase1) => format!("[{process} ms, phase 1 +{} ms]", phase1.as_millis()),
-            None => format!("[{process} ms]"),
-        }
-    };
     match ON.as_deref() {
         None => {}
-        Some(value) if value == "1" => eprintln!("bazel-rs: ahead: {} {}", stamp(), message()),
+        Some(value) if value == "1" => eprintln!("bazel-rs: ahead: {}", message()),
         Some(path) => {
             use std::io::Write as _;
             // snapshot-unrecorded: a diagnostics log written, never read.
@@ -244,7 +215,7 @@ pub(crate) fn ahead_debug(message: impl FnOnce() -> String) {
                 .append(true)
                 .open(path)
             {
-                let _ = writeln!(file, "bazel-rs: ahead: {} {}", stamp(), message());
+                let _ = writeln!(file, "bazel-rs: ahead: {}", message());
             }
         }
     }
@@ -616,14 +587,6 @@ struct RepositoryState {
     /// the lane ([`RepositorySet::eval_local_blocker`] looks at
     /// `eval_local` only).
     eval_local_ahead: std::sync::Mutex<BTreeSet<String>>,
-    /// Non-local repositories whose speculation was blocked on an
-    /// extension group's preparation while the evaluator's phase 1 ran on
-    /// its pool (cold-p7, [`RepositorySet::note_blocked_on_group`]): their
-    /// next attempts may use the finished speculative preparation of
-    /// another group (adopted groups keep the outcome for the coordinator's
-    /// demand, which commits those groups first: `commit_adopting`), and
-    /// they are queued again once that group's speculation finished.
-    adopting_ahead: std::sync::Mutex<BTreeSet<String>>,
     /// Those whose speculative execution called `execute()` (left to the
     /// sequential pass, never queued again).
     eval_local_refused: std::sync::Mutex<BTreeSet<String>>,
@@ -857,35 +820,6 @@ impl Drop for ReleaseWarnings {
     }
 }
 
-thread_local! {
-    /// This thread runs the speculation of a repository that may use
-    /// another group's speculative preparation
-    /// ([`RepositorySet::note_blocked_on_group`]).
-    static ADOPTING_SPECULATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Restores [`ADOPTING_SPECULATION`].
-struct AdoptingSpeculation(bool);
-
-impl Drop for AdoptingSpeculation {
-    fn drop(&mut self) {
-        ADOPTING_SPECULATION.with(|flag| flag.set(self.0));
-    }
-}
-
-/// `BAZEL_RS_EVAL_ADOPT_AHEAD` (on; `0` off, cold-p7): a repository
-/// speculation blocked on an extension group's preparation while phase 1
-/// runs on its pool uses that group's speculative preparation
-/// ([`RepositorySet::note_blocked_on_group`]), waiting for it as for a
-/// dependency.
-fn adopting_enabled() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        // snapshot-unrecorded: a scheduling switch; what the coordinator commits is the same either way.
-        std::env::var_os("BAZEL_RS_EVAL_ADOPT_AHEAD").is_none_or(|value| value != "0")
-    });
-    *ON
-}
-
 /// Whether this thread runs a repository speculation or evaluates a module
 /// extension ahead: a dependency it finds unfetched is waited for a little
 /// ([`RepositorySet::published_after_requested_speculation`]).
@@ -967,6 +901,18 @@ impl DirectRuntime {
                 crate::observed_fs::replay_some(obtained.observations());
             }
             pending.extend(obtained.obtained().iter().map(String::as_str));
+        }
+    }
+
+    /// `slot`, the root of `canonical`, was just obtained on this thread:
+    /// on a loading worker (no-demand mode) its unit records it for the
+    /// commit ([`UnitRoots`]); on the coordinator it counts at once,
+    /// with what its publishing probe obtained.
+    fn note_obtained(&self, canonical: &str, slot: &DemandSlot<PathBuf>) {
+        if crate::repository_demand::no_demand_active() {
+            UnitRoots::note(canonical, slot);
+        } else {
+            self.mark_sequential(slot);
         }
     }
 }
@@ -1684,7 +1630,6 @@ impl RepositorySet {
                 eval_used: Default::default(),
                 eval_local: Default::default(),
                 eval_local_ahead: Default::default(),
-                adopting_ahead: Default::default(),
                 eval_local_refused: Default::default(),
                 extension_speculation_armed: Default::default(),
             }),
@@ -2085,14 +2030,8 @@ impl RepositorySet {
         crate::repository_demand::restore_order_dependent(order_dependent || order);
         // A speculative extension preparation may read a root its commit
         // drops (another group's speculative preparation it used): what it
-        // computed is never shared; nor what a repository speculation that
-        // may use speculative preparations computed (cold-p7: it is no
-        // load in flight for them, `eval_adopt_group`).
-        if crate::extension_speculation::active()
-            || (crate::repository_speculation::active() && eval_adopting())
-            || raised
-            || order
-        {
+        // computed is never shared.
+        if crate::extension_speculation::active() || raised || order {
             return computed;
         }
         self.state
@@ -3555,64 +3494,9 @@ impl RepositorySet {
         };
         for name in names {
             if let Some(slot) = runtime.root_slot(name) {
-                self.count_root(runtime, slot);
+                runtime.mark_sequential(slot);
             }
         }
-    }
-
-    /// `slot`, the root of `canonical`, was just obtained on this thread:
-    /// on a loading worker (no-demand mode) its unit records it for the
-    /// commit ([`UnitRoots`]); on the coordinator it counts at once, with
-    /// what its publishing probe obtained ([`Self::count_root`]).
-    fn note_root_obtained(
-        &self,
-        runtime: &DirectRuntime,
-        canonical: &str,
-        slot: &DemandSlot<PathBuf>,
-    ) {
-        if crate::repository_demand::no_demand_active() {
-            UnitRoots::note(canonical, slot);
-        } else {
-            self.count_root(runtime, slot);
-        }
-    }
-
-    /// The sequential engine obtains `slot`'s root now (on the
-    /// coordinator): it counts ([`DirectRuntime::mark_sequential`]), after
-    /// the extension groups the speculation that published it — or one
-    /// whose publication it, transitively, obtained — used speculatively
-    /// other than their own (cold-p7: `EVAL_GROUP_KEY` keys among the
-    /// obtained ones) are committed here, where the rule's sequential
-    /// execution demands them: the speculation's commit, with its lockfile
-    /// checks, or the coordinator's own preparation, which must be the very
-    /// preparation the root was computed with — otherwise the command fails
-    /// closed naming the input that changed ([`Self::check_eval_group`]),
-    /// as for a pool load that used a group's speculative preparation.
-    fn count_root(&self, runtime: &DirectRuntime, slot: &DemandSlot<PathBuf>) {
-        // Every time, not only when it begins to count: a demand of a
-        // filled slot marks it before its caller gets here
-        // (`DemandSlot::note_demanded`); the commits are idempotent. The
-        // keys are direct: a probe or speculation that obtained a root
-        // published so noted its groups among its own (`UnitRoots::note`).
-        if slot.ready().is_some() {
-            for id in slot
-                .obtained()
-                .iter()
-                .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
-            {
-                // Committed as that very preparation already: nothing to do.
-                let committed = runtime
-                    .ordinary
-                    .get(id)
-                    .and_then(DemandSlot::ready)
-                    .zip(self.speculated_group(id))
-                    .is_some_and(|(prepared, used)| Arc::ptr_eq(prepared, used));
-                if !committed {
-                    self.commit_eval_group(id);
-                }
-            }
-        }
-        runtime.mark_sequential(slot);
     }
 
     /// A worker-fillable, invocation-wide memo served a value whose miss
@@ -3642,10 +3526,7 @@ impl RepositorySet {
             // speculatively (its commit prepares the group first).
             let (prefix, generated) = repository.rsplit_once('+')?;
             let id = runtime.catalog.ordinary_routes.get(prefix)?;
-            // (An extension's speculative preparation uses it as it uses
-            // the group for a load: `adopt_speculated_group`, its commit
-            // checking that very preparation — cold-p7.)
-            if let Some(prepared) = self.adopt_speculated_group(id) {
+            if let Some(prepared) = self.eval_adopt_group(id) {
                 return prepared
                     .repositories
                     .get(generated)
@@ -3661,7 +3542,7 @@ impl RepositorySet {
         if slot.ready().is_none() || slot.sequential().is_some() {
             return;
         }
-        self.note_root_obtained(runtime, repository, slot);
+        runtime.note_obtained(repository, slot);
     }
 
     /// A memo hit served a module of `repository`, a repository of the
@@ -4319,11 +4200,6 @@ impl RepositorySet {
         let adoptable = match verdict {
             Some(adoptable) => adoptable,
             None => {
-                // A repository speculation that may use another group's
-                // preparation (cold-p7) waits for it as for a dependency.
-                if crate::repository_speculation::active() && self.adopting_wait_allowed() {
-                    self.wait_for_group_ahead(id);
-                }
                 let finished = self
                     .state
                     .extension_speculation
@@ -4345,25 +4221,7 @@ impl RepositorySet {
                         EVAL_ADOPTIONS[1].fetch_add(1, Ordering::Relaxed);
                         return None;
                     }
-                    // Queued again since (another load requested its
-                    // evaluation ahead between the two looks above): no
-                    // verdict yet — a `false` here would be final (cold-p7).
-                    Some(false) if self.state.extension_speculation.in_flight(id) => {
-                        EVAL_ADOPTIONS[1].fetch_add(1, Ordering::Relaxed);
-                        return None;
-                    }
-                    Some(done) => {
-                        if !done {
-                            ahead_debug(|| {
-                                format!(
-                                    "group {id} not adoptable: its speculation finished without an outcome (ineligible {}, ahead {})",
-                                    self.state.extension_speculation.ineligible(id),
-                                    self.ahead()
-                                )
-                            });
-                        }
-                        done && self.eval_adoption_check(id, 0)
-                    }
+                    Some(done) => done && self.eval_adoption_check(id, 0),
                 };
                 *lock_ignoring_poison(&self.state.eval_adoptable)
                     .entry(id.to_owned())
@@ -4383,21 +4241,14 @@ impl RepositorySet {
                 EVAL_ADOPTIONS[1].fetch_add(1, Ordering::Relaxed);
                 return None;
             }
-            // A repository speculation is no load in flight (cold-p7): it
-            // fills no shared cache from the preparation (the `.bzl` cache
-            // is the loads'; its ignored subdirectories are never shared,
-            // `ignored_subdirectories`), and an outcome it holds is checked
-            // against the group's commit (`commit_adopting`) — a group
-            // prepared otherwise while it runs only drops its outcome.
-            let counted = crate::repository_speculation::active()
-                || EVAL_FLIGHT.with(|own| {
-                    let mut own = own.borrow_mut();
-                    if own.iter().any(|(group, _)| group == id) {
-                        return true;
-                    }
-                    own.push((id.to_owned(), Arc::clone(&self.state.eval_group_flight)));
-                    false
-                });
+            let counted = EVAL_FLIGHT.with(|own| {
+                let mut own = own.borrow_mut();
+                if own.iter().any(|(group, _)| group == id) {
+                    return true;
+                }
+                own.push((id.to_owned(), Arc::clone(&self.state.eval_group_flight)));
+                false
+            });
             if !counted {
                 *flight.inflight.entry(id.to_owned()).or_default() += 1;
             }
@@ -4672,209 +4523,6 @@ impl RepositorySet {
         self.state.speculation.request_again(canonical);
     }
 
-    /// Whether the speculation of `canonical` may use the finished
-    /// speculative preparation of another extension group
-    /// ([`Self::note_blocked_on_group`]).
-    fn adopting(&self, canonical: &str) -> bool {
-        lock_ignoring_poison(&self.state.adopting_ahead).contains(canonical)
-    }
-
-    /// Whether this repository speculation's thread uses another group's
-    /// speculative preparation for a speculation blocked on a group before
-    /// (cold-p7): it waits for that preparation.
-    fn adopting_wait_allowed(&self) -> bool {
-        self.ahead() && adopting_enabled() && ADOPTING_SPECULATION.with(std::cell::Cell::get)
-    }
-
-    /// On a repository speculation's thread ([`Self::adopting_wait_allowed`]):
-    /// the speculative preparation of the group `id` is requested
-    /// (evaluated ahead when it may be) and waited for at most
-    /// [`DEPENDENCY_WAIT`] while it is queued, runs or is blocked, the
-    /// speculation's worker parked meanwhile; a speculation that cannot
-    /// park does not wait.
-    fn wait_for_group_ahead(&self, id: &str) {
-        self.request_eval_group(id);
-        let deadline = std::time::Instant::now() + DEPENDENCY_WAIT;
-        let started = std::time::Instant::now();
-        let finished = self.state.speculation.parked(|| {
-            loop {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                let pool = &self.state.extension_speculation;
-                if pool
-                    .finished_waiting(id, left.min(DEPENDENCY_POLL), true)
-                    .is_some()
-                {
-                    break true;
-                }
-                // Blocked: what it waits for is requested ahead by its job;
-                // retried once that is ready.
-                if left <= DEPENDENCY_POLL
-                    || crate::repository_speculation::cancelled()
-                    || (pool.blocked_on(id).is_none() && !pool.in_flight(id))
-                {
-                    break false;
-                }
-            }
-        });
-        ahead_debug(|| {
-            format!(
-                "repository speculation waited {} ms for the group {id}: finished {finished:?}",
-                started.elapsed().as_millis()
-            )
-        });
-    }
-
-    /// Whether each group (`EVAL_GROUP_KEY` keys) is still only prepared
-    /// speculatively, or was committed as that very preparation: a
-    /// repository speculation that used them may publish (cold-p7,
-    /// [`Self::count_root`]). One prepared otherwise, or dropped, holds its
-    /// outcome instead (dropped at the demand, `commit_adopting`).
-    fn groups_still_speculated(&self, flight: &GroupFlight, keys: &[String]) -> bool {
-        let Ok(runtime) = self.direct_runtime() else {
-            return false;
-        };
-        keys.iter()
-            .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
-            .all(|id| {
-                let Some(used) = self.speculated_group(id) else {
-                    return false;
-                };
-                !flight.dropped.contains(id)
-                    && runtime
-                        .ordinary
-                        .get(id)
-                        .and_then(DemandSlot::ready)
-                        .is_none_or(|prepared| Arc::ptr_eq(prepared, used))
-            })
-    }
-
-    /// The ordinary extension group that generates `canonical`, if any.
-    fn ordinary_group_id(&self, canonical: &str) -> Option<&str> {
-        let runtime = self.direct_runtime().ok()?;
-        if runtime.catalog.repositories.contains_key(canonical) {
-            return None;
-        }
-        let (prefix, _) = canonical.rsplit_once('+')?;
-        runtime
-            .catalog
-            .ordinary_routes
-            .get(prefix)
-            .map(String::as_str)
-    }
-
-    /// The speculation of `canonical` was blocked on `sentinel` while the
-    /// evaluator's phase 1 runs on its pool (cold-p7, docs/EVALUATOR.md
-    /// "cold-p7"): when that names an extension group's preparation, its
-    /// next attempts may use the group's finished speculative preparation
-    /// (evaluated ahead: [`Self::request_blocker_ahead`]), and it is queued
-    /// again once that preparation finished
-    /// ([`Self::retry_adopting_speculations`]). Scheduling only: an outcome
-    /// that used another group is committed at the coordinator's demand,
-    /// after that group's commit ([`Self::commit_adopting`]).
-    fn note_blocked_on_group(&self, canonical: &str, sentinel: &str) {
-        if !self.ahead() || !adopting_enabled() || self.speculated_group_blocker(sentinel).is_none()
-        {
-            return;
-        }
-        lock_ignoring_poison(&self.state.adopting_ahead).insert(canonical.to_owned());
-    }
-
-    /// Queue again the blocked repository speculations that may use the
-    /// speculative preparation of another group
-    /// ([`Self::note_blocked_on_group`]) whose blocker is ready for them now:
-    /// that group's speculative preparation finished (and the pool may
-    /// still use it), or a root was published into it.
-    fn retry_adopting_speculations(&self) {
-        // (Held across the retry, not cloned: locked before the pool's
-        // state, never after it.)
-        let adopting = lock_ignoring_poison(&self.state.adopting_ahead);
-        if adopting.is_empty() {
-            return;
-        }
-        self.state.speculation.retry_named(&|name, blocked| {
-            adopting.contains(name)
-                && (self.speculated_group_blocker(blocked).is_some_and(|id| {
-                    self.speculated_group(id).is_some()
-                        && lock_ignoring_poison(&self.state.eval_adoptable).get(id) != Some(&false)
-                }) || self.speculated_root_ready(blocked))
-        });
-    }
-
-    /// The registry module root at the end of the chain of blocked
-    /// repository speculations a pool load's `sentinel` starts (cold-p7):
-    /// the load needs a repository whose speculation is blocked on another
-    /// repository's, … whose speculation is blocked on an unmaterialized
-    /// registry module root. The pool's lane materializes that root for
-    /// the load as it materializes one the load or a local repository it
-    /// waits for needs directly (`lane_root`; what it writes and observes
-    /// is the load's), and the speculations go on. `None` otherwise.
-    pub(crate) fn chained_module_root_blocker(&self, sentinel: &str) -> Option<String> {
-        if !self.ahead() || !adopting_enabled() {
-            return None;
-        }
-        let mut current = sentinel_repository(sentinel)?.to_owned();
-        let mut seen = BTreeSet::new();
-        // (A chain the sequential engine reports as a cycle ends here.)
-        while seen.insert(current.clone()) && seen.len() <= 8 {
-            let blocked = self
-                .state
-                .speculation
-                .wait_settled(&current, std::time::Duration::ZERO)?;
-            if let Some(next) = sentinel_repository(&blocked) {
-                current = next.to_owned();
-                continue;
-            }
-            let start = blocked.find(crate::repository_demand::NEEDS_REPOSITORY)?;
-            let name = blocked[start + crate::repository_demand::NEEDS_REPOSITORY.len()..]
-                .strip_prefix(": repository @@")?
-                .split_once(" is unfetched")?
-                .0;
-            let blocker = format!(
-                "{}: repository @@{name}",
-                crate::repository_demand::NEEDS_REPOSITORY
-            );
-            let materialized = self.sentinel_ready(&format!("{blocker} is unfetched"));
-            ahead_debug(|| {
-                format!(
-                    "a pool load left on {current}'s chain ends at the registry root {name} (materialized {materialized})"
-                )
-            });
-            return (!materialized).then_some(blocker);
-        }
-        None
-    }
-
-    /// A load of the evaluator's pool is left to the sequential pass on
-    /// `sentinel` (cold-p7): what it waits for is requested ahead once
-    /// more — an extension group's evaluation ahead, or, for a repository
-    /// whose speculation is blocked on a group's preparation, that group's,
-    /// the speculation then using it ([`Self::note_blocked_on_group`]).
-    /// Scheduling only; the load itself still runs in the sequential pass.
-    pub(crate) fn request_left_ahead(&self, sentinel: &str) {
-        if !self.ahead() || !adopting_enabled() {
-            return;
-        }
-        if let Some(id) = self.speculated_group_blocker(sentinel) {
-            self.request_eval_group(id);
-            return;
-        }
-        let Some(canonical) = sentinel_repository(sentinel) else {
-            return;
-        };
-        let Some(blocked) = self
-            .state
-            .speculation
-            .wait_settled(canonical, std::time::Duration::ZERO)
-        else {
-            return;
-        };
-        if let Some(id) = self.speculated_group_blocker(&blocked) {
-            self.note_blocked_on_group(canonical, &blocked);
-            self.request_eval_group(id);
-            self.retry_adopting_speculations();
-        }
-    }
-
     /// The pool's lane, ahead of [`Self::wait_eval_group`]: the speculative
     /// preparation of the group `id` a queued blocker waits for.
     pub(crate) fn request_eval_group(&self, id: &str) {
@@ -5011,27 +4659,6 @@ impl RepositorySet {
     /// is not).
     pub(crate) fn speculation_in_flight(&self, canonical: &str) -> bool {
         self.state.speculation.in_flight(canonical)
-    }
-
-    /// The serving pool's lane holds the local blocker of `canonical`
-    /// ([`Self::eval_local_blocker`]) whose speculation is blocked with
-    /// attempts left, on what is ready now: queued again (cold-p7), so that the lane — the
-    /// sequential pass's thread — takes the blocker once that attempt
-    /// settled instead of queuing it itself and waiting for it
-    /// ([`Self::wait_eval_local`]). Whether it was queued. Scheduling only:
-    /// `wait_eval_local` would queue the same attempt.
-    pub(crate) fn requeue_blocked_local(&self, canonical: &str) -> bool {
-        // Only once what it is blocked on is there (a group prepared, also
-        // speculatively, a root published): another attempt would block
-        // again at once, spending its attempts on the lane's polls.
-        adopting_enabled()
-            && !lock_ignoring_poison(&self.state.eval_local_refused).contains(canonical)
-            && self
-                .state
-                .speculation
-                .wait_settled(canonical, std::time::Duration::ZERO)
-                .is_some_and(|blocked| self.extension_sentinel_ready(&blocked))
-            && self.state.speculation.requeue_blocked(canonical)
     }
 
     /// Whether the speculative preparation of the group `id` a pool load
@@ -5329,7 +4956,6 @@ impl RepositorySet {
         };
         // A sentinel some lookup swallowed may have shaped the result, and
         // writes before a group it used would precede that group's commit.
-        let has_lock = lock.is_some();
         let (Some(lock), false, false, true) = (
             lock,
             order_dependent,
@@ -5338,10 +4964,7 @@ impl RepositorySet {
         ) else {
             ahead_debug(|| {
                 format!(
-                    "extension speculation {id} (evaluable {evaluable}) not kept: order-dependent {order_dependent}, wrote before {wrote_before}, lock {has_lock}, swallowed sentinel {:?}",
-                    (crate::repository_demand::sentinels_raised() != sentinels)
-                        .then(crate::repository_demand::last_sentinel)
-                        .flatten()
+                    "extension speculation {id} (evaluable {evaluable}) not kept: order-dependent {order_dependent}, wrote before {wrote_before}"
                 )
             });
             return Finished::Failed;
@@ -5364,7 +4987,6 @@ impl RepositorySet {
         }
         self.retry_extension_speculations();
         self.request_after_group(id);
-        self.retry_adopting_speculations();
         Finished::Done(Box::new(ExtensionOutcome {
             warnings: held.0.take().unwrap_or_default(),
             prepared: Some(prepared),
@@ -5702,7 +5324,6 @@ impl RepositorySet {
             .speculation
             .retry(&|blocked| self.sentinel_ready(blocked));
         self.retry_extension_speculations();
-        self.retry_adopting_speculations();
     }
 
     /// One speculation of `canonical` on a fetch worker
@@ -5717,14 +5338,10 @@ impl RepositorySet {
         // A repository an evaluator's pool load waits for may use the
         // finished speculative preparation of its extension group, as the
         // load does (crate::repository's `EvalAdoption`; the load's commit
-        // prepares the group before the root counts). One blocked before on
-        // a group's preparation while phase 1 runs on its pool may use that
-        // group's (cold-p7): such an outcome is never published, the
-        // coordinator's demand commits the groups first (`commit_adopting`).
-        let adopting = self.adopting(canonical);
-        let _adopting =
-            AdoptingSpeculation(ADOPTING_SPECULATION.with(|flag| flag.replace(adopting)));
-        let adoption = (self.eval_local_requested(canonical) || adopting).then(EvalAdoption::start);
+        // prepares the group before the root counts).
+        let adoption = self
+            .eval_local_requested(canonical)
+            .then(EvalAdoption::start);
         let slot = match self.speculation_slot(canonical) {
             // The coordinator evaluates it now (a local rule it executes
             // itself unless it takes this speculation: never both).
@@ -5743,7 +5360,6 @@ impl RepositorySet {
                         adoption.is_some()
                     )
                 });
-                self.note_blocked_on_group(canonical, &error);
                 self.request_blocker_ahead(&error);
                 return Finished::Blocked(error);
             }
@@ -5752,48 +5368,16 @@ impl RepositorySet {
         let ((result, obtained), held) = crate::download_warnings::collect(|| {
             UnitRoots::during(|| self.speculative_materialize(canonical))
         });
-        // How to withdraw the tree it published in the store, computed
-        // while its adoption is active (the spec key of the group
-        // preparation it used): applied whenever its output is not
-        // committed — not kept below, dropped at the demand or at the end
-        // of phase 1 — so that the coordinator executes the rule (and
-        // prints what it prints) instead of reusing the tree.
-        let withdraw = result
-            .as_ref()
-            .ok()
-            .and_then(|root| self.speculation_withdrawal(canonical, root));
         // Its transfers' warnings, unless its output is committed or it
         // published (crate::download_warnings).
         let mut held = ReleaseWarnings(Some(held));
         let eval_requested = adoption.is_some();
-        // The groups it used speculatively other than its own (whose
-        // speculative preparation holds its root slot): committed by the
-        // coordinator's demand before the root counts.
-        // Every group it used speculatively (its own included) is checked
-        // by the coordinator's commit of an outcome it holds (the very
-        // preparation, `commit_adopting`): a group prepared otherwise there
-        // (a recorded input changed) drops the outcome.
-        let adopted: Vec<String> = adoption.map(EvalAdoption::finish).unwrap_or_default();
-        let own = self.ordinary_group_id(canonical);
-        // Other groups it used: adopted here, or lifted from a published
-        // root it obtained (`UnitRoots::note`: already among its obtained
-        // keys). Either way their commit precedes its output.
-        let mut foreign: Vec<String> = Vec::new();
-        for key in adopted.iter().chain(
-            obtained
-                .keys
-                .iter()
-                .filter(|key| key.starts_with(EVAL_GROUP_KEY)),
-        ) {
-            if key.strip_prefix(EVAL_GROUP_KEY) != own && !foreign.contains(key) {
-                foreign.push(key.clone());
-            }
-        }
+        drop(adoption);
         let order_dependent = crate::repository_demand::take_order_dependent();
         if eval_requested && order_dependent && result.is_err() {
             lock_ignoring_poison(&self.state.eval_local_refused).insert(canonical.to_owned());
         }
-        let mut root = match result {
+        let root = match result {
             Err(error) if crate::repository_demand::is_needs_repository(&error) => {
                 ahead_debug(|| {
                     format!(
@@ -5803,7 +5387,6 @@ impl RepositorySet {
                 if order_dependent {
                     return Finished::Failed;
                 }
-                self.note_blocked_on_group(canonical, &error);
                 self.request_blocker_ahead(&error);
                 self.request_label_attributes_ahead(canonical);
                 return Finished::Blocked(error);
@@ -5819,78 +5402,6 @@ impl RepositorySet {
             Ok(root) => root,
         };
         let output = crate::repository_speculation::take_output();
-        if !foreign.is_empty() {
-            // Its output would precede the adopted groups' in the
-            // sequential order (where its rule demanded them is not known),
-            // but their commit writes theirs first: not kept.
-            if !output.is_empty() {
-                ahead_debug(|| {
-                    format!(
-                        "repository speculation {canonical} (adopting {foreign:?}) not kept: it printed"
-                    )
-                });
-                // (Its warnings are released by `held`'s drop.)
-                if let Some(withdraw) = withdraw {
-                    withdraw();
-                }
-                return Finished::Failed;
-            }
-            // Published with the groups it used first among its obtained
-            // keys: the root counts only once the coordinator committed
-            // them, the very preparations (`count_root`) — unless one was
-            // prepared otherwise already (held: dropped at the demand).
-            // The keys it adopted itself go first (the lifted ones are
-            // among its obtained keys already); taken off again if the
-            // coordinator evaluates the slot meanwhile (it takes the
-            // outcome, which lists them anew below).
-            let spliced: Vec<String> = foreign
-                .iter()
-                .filter(|key| !obtained.keys.contains(key))
-                .cloned()
-                .collect();
-            // The groups' check and the publication under the flight lock:
-            // a group the coordinator prepared otherwise before is seen
-            // (its slot, or `dropped`), one it prepares at this very moment
-            // only after — that root's count then fails closed.
-            let flight = lock_ignoring_poison(&self.state.eval_group_flight);
-            let (kept, obtained) = if self.groups_still_speculated(&flight, &foreign) {
-                let mut obtained = obtained;
-                obtained.keys.splice(0..0, spliced.iter().cloned());
-                match slot.publish_speculated(root, obtained) {
-                    Ok(()) => {
-                        drop(flight);
-                        ahead_debug(|| {
-                            format!(
-                                "repository speculation {canonical} published (adopting {foreign:?})"
-                            )
-                        });
-                        held.0.take();
-                        self.retry_adopting_speculations();
-                        return Finished::Published;
-                    }
-                    Err((kept, mut obtained)) => {
-                        obtained.keys.drain(0..spliced.len());
-                        (kept, obtained)
-                    }
-                }
-            } else {
-                (root, obtained)
-            };
-            drop(flight);
-            root = kept;
-            ahead_debug(|| {
-                format!("repository speculation {canonical} kept (adopting {foreign:?})")
-            });
-            let mut obtained = obtained;
-            obtained.keys.splice(0..0, adopted);
-            return Finished::Done(Box::new(Outcome {
-                root,
-                output,
-                obtained,
-                withdraw,
-                warnings: held.0.take(),
-            }));
-        }
         let (root, obtained) = if output.is_empty() {
             match slot.publish_speculated(root, obtained) {
                 Ok(()) => {
@@ -5900,9 +5411,6 @@ impl RepositorySet {
                         )
                     });
                     held.0.take();
-                    // Into a group's speculative preparation, perhaps:
-                    // speculations blocked on it may go on.
-                    self.retry_adopting_speculations();
                     return Finished::Published;
                 }
                 // The coordinator evaluates the slot: it takes the outcome.
@@ -5911,16 +5419,14 @@ impl RepositorySet {
         } else {
             (root, obtained)
         };
-        let mut obtained = obtained;
-        obtained.keys.splice(0..0, adopted);
-        // Its output, warnings included, is the coordinator's to write; the
-        // warnings are released if it never is.
+        let withdraw = self.speculation_withdrawal(canonical, &root);
+        // Its output, warnings included, is the coordinator's to write.
+        held.0.take();
         Finished::Done(Box::new(Outcome {
             root,
             output,
             obtained,
             withdraw,
-            warnings: held.0.take(),
         }))
     }
 
@@ -6055,19 +5561,8 @@ impl RepositorySet {
                 let attributes = &prepared.attributes[entry.declaration_index];
                 self.direct_spec_key(prepared, group, attributes).ok()?
             } else {
-                match self.ordinary_repository(canonical) {
-                    Ok((prepared, repository)) => prepared.spec_key(self, repository).ok()?,
-                    // Its group only prepared speculatively, outside an
-                    // adoption: that preparation's key (cold-p7).
-                    Err(_) => {
-                        let (prefix, name) = canonical.rsplit_once('+')?;
-                        let id = runtime.catalog.ordinary_routes.get(prefix)?;
-                        let prepared = self.speculated_group(id)?;
-                        prepared
-                            .spec_key(self, prepared.repositories.get(name)?)
-                            .ok()?
-                    }
-                }
+                let (prepared, repository) = self.ordinary_repository(canonical).ok()?;
+                prepared.spec_key(self, repository).ok()?
             };
             let workspace = crate::observed_fs::canonicalize(self.main_root()).ok()?;
             Some((spec_key, crate::repository_warm::workspace_text(&workspace)))
@@ -6147,46 +5642,6 @@ impl RepositorySet {
         Ok(EvalLocalGuard(EVAL_LOCAL.with(|local| local.replace(true))))
     }
 
-    /// The coordinator demands a repository whose speculation's outcome it
-    /// took: committed ([`Self::commit_speculation`]) — or `None`, the
-    /// outcome dropped and the rule executed by the coordinator, when it
-    /// used the speculative preparation of another extension group
-    /// (cold-p7, [`Self::note_blocked_on_group`]) that is not the one this
-    /// demand prepares. The rule's execution demands such a group where
-    /// it reads one of its repositories, so it is prepared here (the
-    /// speculation's commit, with its lockfile checks, or the
-    /// coordinator's own preparation) before the outcome counts. An
-    /// outcome that adopted another group holds no output of its own (an
-    /// adopting speculation that printed is not kept), so nothing it wrote
-    /// precedes that group's output; an outcome that used only its own
-    /// group's speculative preparation may hold output, which that group's
-    /// commit precedes as in the walk.
-    fn commit_adopting(&self, outcome: crate::repository_speculation::Outcome) -> Option<PathBuf> {
-        let groups: Vec<&str> = outcome
-            .obtained
-            .keys
-            .iter()
-            .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
-            .collect();
-        for id in groups {
-            let prepared = self.evaluate_ordinary_group(id).ok();
-            let same = prepared.is_some_and(|prepared| {
-                self.speculated_group(id)
-                    .is_some_and(|used| std::ptr::eq(prepared, &**used))
-            });
-            ahead_debug(|| {
-                format!(
-                    "commit of a repository speculation adopting {id}: the same preparation {same}"
-                )
-            });
-            if !same {
-                outcome.discard();
-                return None;
-            }
-        }
-        Some(self.commit_speculation(outcome))
-    }
-
     /// The coordinator demands a repository a speculation executed: what
     /// the execution observed reaches the analysis snapshot's recording,
     /// the roots it obtained count, and what it printed is written — where
@@ -6255,7 +5710,6 @@ impl RepositorySet {
         mut roots: Vec<(String, PathBuf)>,
         path: &Path,
     ) -> Option<(String, PathBuf)> {
-        let mut adopted = Vec::new();
         if let Some(Ok(runtime)) = self.state.direct.get() {
             let mut pending: Vec<String> = UNIT_ROOTS
                 .with(|obtained| obtained.borrow().clone())
@@ -6272,14 +5726,6 @@ impl RepositorySet {
                 {
                     roots.push((name, root.clone()));
                     pending.extend(slot.obtained().iter().cloned());
-                } else if let Some(slot) = self.adopted_root_slot(runtime, &name)
-                    && let Some(root) = slot.ready()
-                {
-                    // A repository of a group this thread uses
-                    // speculatively (cold-p7): its commit commits the group
-                    // first, so the root counts where this outcome does.
-                    adopted.push((name, root.clone()));
-                    pending.extend(slot.obtained().iter().cloned());
                 }
             }
         }
@@ -6287,8 +5733,6 @@ impl RepositorySet {
         // read from warm trees count too — its commit demands them first,
         // in first-use order, and keeps it only when they are those trees.
         let mut materialized_roots = self.materialized_roots();
-        roots.extend(adopted.iter().cloned());
-        materialized_roots.extend(adopted);
         if EVALUATING_AHEAD.with(std::cell::Cell::get) {
             let used = SPECULATIVE_ROOTS.with(|used| used.borrow().clone());
             roots.extend(used.iter().cloned());
@@ -6301,43 +5745,6 @@ impl RepositorySet {
             crate::repository_demand::note_order_dependent();
         }
         speculative
-    }
-
-    /// The root slot of `canonical` in the speculative preparation of its
-    /// extension group when the work on this thread uses that preparation
-    /// (adopted by an evaluator's pool load or a repository speculation,
-    /// [`EvalAdoption`]; by an extension's speculative preparation,
-    /// [`Self::adopt_speculated_group`]) and the coordinator has not
-    /// prepared the group: the commit of that work commits the group first.
-    fn adopted_root_slot<'r>(
-        &'r self,
-        runtime: &'r DirectRuntime,
-        canonical: &str,
-    ) -> Option<&'r DemandSlot<PathBuf>> {
-        let (prefix, generated) = canonical.rsplit_once('+')?;
-        let id = runtime.catalog.ordinary_routes.get(prefix)?;
-        if runtime
-            .ordinary
-            .get(id)
-            .and_then(DemandSlot::ready)
-            .is_some()
-        {
-            return None;
-        }
-        let used = EVAL_GROUPS.with(|groups| {
-            groups
-                .borrow()
-                .as_ref()
-                .is_some_and(|groups| groups.iter().any(|group| group == id))
-        }) || ADOPTED
-            .with(|adopted| adopted.borrow().0.iter().any(|(group, _)| group == id));
-        if !used {
-            return None;
-        }
-        self.speculated_group(id)?
-            .repositories
-            .get(generated)
-            .map(|repository| &repository.root)
     }
 
     /// [`Self::friendly_repository`] over `roots`.
@@ -6908,13 +6315,6 @@ impl RepositorySet {
                 });
                 if unmaterialized && root.is_ok() {
                     self.retry_extension_speculations();
-                    // Repository speculations blocked on it too (cold-p7: a
-                    // chain the pool's lane materializes it for).
-                    if !crate::repository_demand::no_demand_active() {
-                        self.state
-                            .speculation
-                            .retry(&|blocked| self.sentinel_ready(blocked));
-                    }
                 }
                 root
             }
@@ -7276,7 +6676,7 @@ impl RepositorySet {
             crate::repository_demand::NEEDS_REPOSITORY,
             self.state.runtime_id
         ));
-        let _ = self.state.speculation.requeue_blocked(canonical);
+        self.state.speculation.requeue_blocked(canonical);
         // The next free worker runs it (workers waiting for it would hold
         // the pool while it sits behind the queue).
         self.state.speculation.prioritize(canonical);
@@ -7442,15 +6842,14 @@ impl RepositorySet {
                 // sequential engine executes the rule.
                 if (!prepared.definition.local || self.eval_local_requested(canonical))
                     && let Some(outcome) = self.state.speculation.take(canonical)
-                    && let Some(root) = self.commit_adopting(*outcome)
                 {
-                    return Ok(root);
+                    return Ok(self.commit_speculation(*outcome));
                 }
                 self.materialize_direct(canonical, entry, prepared)
             },
         )
         .inspect(|_| {
-            self.note_root_obtained(runtime, canonical, slot);
+            runtime.note_obtained(canonical, slot);
             self.retry_root_blocked();
         })
         .map(PathBuf::as_path)
@@ -8437,15 +7836,14 @@ impl RepositorySet {
                     // the sequential engine executes the rule.
                     if (!repository.definition.local || self.eval_local_requested(canonical))
                         && let Some(outcome) = self.state.speculation.take(canonical)
-                        && let Some(root) = self.commit_adopting(*outcome)
                     {
-                        return Ok(root);
+                        return Ok(self.commit_speculation(*outcome));
                     }
                     self.materialize_ordinary(prepared, repository)
                 },
             )
             .inspect(|_| {
-                self.note_root_obtained(runtime, canonical, &repository.root);
+                runtime.note_obtained(canonical, &repository.root);
                 self.retry_root_blocked();
             })
             .map(PathBuf::as_path)
