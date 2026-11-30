@@ -1142,7 +1142,7 @@ where
     let direct = cache.join("direct");
     let probe = |identity: &str, scope: &Scope| -> Option<Manifest> {
         let path = direct.join("manifests").join(format!("{identity}.json"));
-        let manifest = parse_manifest(&read_stable(&path).ok()?)?;
+        let manifest = parse_manifest(&read_manifest(&path).ok()?)?;
         let recorded = manifest.recorded.as_deref()?;
         // Historical selection never inherits legacy/unknown probe rules.
         if !matches!(recorded_version(recorded), Some(2 | 3))
@@ -1202,7 +1202,7 @@ pub(crate) fn selection_receipt(
     use crate::repository_publication::{Receipt, Scope};
     let tree =
         store_tree_of(cache, root).filter(|tree| tree.kind == "direct" && tree.root == root)?;
-    let manifest = parse_manifest(&read_stable(&tree.manifest).ok()?)?;
+    let manifest = parse_manifest(&read_manifest(&tree.manifest).ok()?)?;
     if manifest.identity != tree.id || manifest.spec.as_deref() != Some(spec) {
         return None;
     }
@@ -1254,7 +1254,7 @@ pub fn slot_class(
     }
     let tree =
         store_tree_of(store, root).filter(|tree| tree.kind == "direct" && tree.root == root)?;
-    let manifest = parse_manifest(&read_stable(&tree.manifest).ok()?)?;
+    let manifest = parse_manifest(&read_manifest(&tree.manifest).ok()?)?;
     if manifest.identity != tree.id {
         return None;
     }
@@ -1831,7 +1831,7 @@ pub(crate) fn unsealed_modes(store: &Path, identity: &str) -> Option<BTreeMap<St
     let path = store
         .join("direct/manifests")
         .join(format!("{identity}.json"));
-    let manifest = parse_manifest(&read_stable(&path).ok()?)?;
+    let manifest = parse_manifest(&read_manifest(&path).ok()?)?;
     (manifest.identity == identity).then(|| {
         manifest
             .files
@@ -2865,6 +2865,21 @@ fn read_stable(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// A published manifest, read by a check that only looks at it (a
+/// selection receipt, a slot class, a hit's tree check): any probe of the
+/// same tree may rename a refreshed copy over it meanwhile
+/// ([`refresh_manifest`]; the first warm run after a cold one refreshes
+/// most trees' fingerprints, which a fresh tree's files are too young to
+/// carry). [`read_stable`] is torn by such a rename and would answer
+/// "unreadable" — timing-dependent: a selection receipt left out of the
+/// analysis snapshot's recording (`BAZEL_RS_SNAPSHOT=verify` "publication
+/// selections differ") — so it is read like the warm probe reads it
+/// ([`read_published`]: the opened file, complete whatever is renamed over
+/// its path; a republication's brief absence waited for).
+fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
+    read_published(path, true)
+}
+
 /// How often [`read_published`] reads a file that is being replaced.
 const PUBLISHED_READ_ATTEMPTS: u32 = 8;
 
@@ -3495,7 +3510,7 @@ pub fn verify_published_tree(tree: &PublishedTree) -> Result<(), String> {
 pub fn check_published_tree(tree: &PublishedTree) -> Result<(), TreeMismatch> {
     let manifest_error =
         |message: String| TreeMismatch::manifest(&tree.manifest, &tree.root, message);
-    let bytes = read_stable(&tree.manifest).map_err(manifest_error)?;
+    let bytes = read_manifest(&tree.manifest).map_err(manifest_error)?;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| manifest_error(format!("cannot parse {}: {e}", tree.manifest.display())))?;
     let expected = manifest_content(tree.kind, &manifest).ok_or_else(|| {
@@ -3910,7 +3925,7 @@ pub fn verify_as_reused(tree: &PublishedTree) -> Result<(), TreeMismatch> {
 /// the analysis snapshot validated those): its manifest names this
 /// publication and the tree verifies against it.
 fn verify_direct_publication(tree: &PublishedTree) -> Result<bool, String> {
-    let bytes = read_stable(&tree.manifest)
+    let bytes = read_manifest(&tree.manifest)
         .map_err(|error| format!("cannot read {}: {error}", tree.manifest.display()))?;
     let Some(manifest) = parse_manifest(&bytes) else {
         return Ok(false);
@@ -3952,7 +3967,7 @@ pub fn verify_local_publication(
             )
         })?;
     let manifest_error = |message: String| TreeMismatch::manifest(&manifest_path, root, message);
-    let bytes = read_stable(&manifest_path).map_err(|error| {
+    let bytes = read_manifest(&manifest_path).map_err(|error| {
         manifest_error(format!("cannot read {}: {error}", manifest_path.display()))
     })?;
     let manifest = parse_manifest(&bytes).ok_or_else(|| {
@@ -6872,6 +6887,82 @@ mod tests {
         assert_eq!(
             misses, 0,
             "{misses} of 2,000 probes missed ({renames} renames)"
+        );
+    }
+
+    /// The checks that only read a published manifest — the selection
+    /// receipt of a reused tree, its slot class — are not torn either when
+    /// another probe of the tree renames a refreshed manifest over it
+    /// ([`read_manifest`]). Before, ~/code's first warm run after a cold
+    /// one left a reused repository's receipt out of the snapshot now and
+    /// then (`BAZEL_RS_SNAPSHOT=verify`: "publication selections differ …
+    /// @@rules_python++config+pypi__more_itertools"): its tree's files were
+    /// too young for fingerprints at publication, so every warm probe of it
+    /// refreshed the manifest, and the probe whose value the slot kept had
+    /// read it torn.
+    #[test]
+    fn receipts_read_manifests_that_are_renamed_over_meanwhile() {
+        use crate::repository_publication::Origin;
+        let temp = temp();
+        let cache = temp.path().join("store");
+        let workspace = crate::repository_warm::workspace_text(temp.path());
+        let spec = "e".repeat(64);
+        let recorded = br#"{"version":2}"#.to_vec();
+        let (root, _) = materialize_lazy_in(
+            &cache,
+            "r",
+            &spec,
+            Some(&workspace),
+            || Ok(b"recipe".to_vec()),
+            |_, bytes| Ok(bytes == recorded.as_slice()),
+            |stage| {
+                fs::write(stage.join("data"), b"output").unwrap();
+                Ok(Executed {
+                    inputs: b"inputs".to_vec(),
+                    recorded: recorded.clone(),
+                    resolved: Vec::new(),
+                    reproducible: false,
+                })
+            },
+        )
+        .unwrap();
+        let expected = selection_receipt(&cache, "r", Origin::ExtensionV3, &spec, &root).unwrap();
+        let tree = store_tree_of(&cache, &root).unwrap();
+        let bytes = fs::read(&tree.manifest).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let renamer = {
+            let (stop, path, bytes) = (stop.clone(), tree.manifest.clone(), bytes.clone());
+            std::thread::spawn(move || {
+                let mut renames = 0u64;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut stage =
+                        tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+                    stage.write_all(&bytes).unwrap();
+                    stage.persist(&path).unwrap();
+                    renames += 1;
+                }
+                renames
+            })
+        };
+        let mut misses = (0, 0);
+        for attempt in 0..2000 {
+            if selection_receipt(&cache, "r", Origin::ExtensionV3, &spec, &root).as_ref()
+                != Some(&expected)
+            {
+                misses.0 += 1;
+            }
+            // A new name each time: a slot class is noted once known.
+            if slot_class(&cache, &format!("r{attempt}"), &root).is_none() {
+                misses.1 += 1;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let renames = renamer.join().unwrap();
+        assert!(renames > 0);
+        assert_eq!(
+            misses,
+            (0, 0),
+            "receipts and slot classes missed of 2,000 each ({renames} renames)"
         );
     }
 
