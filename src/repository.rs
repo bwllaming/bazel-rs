@@ -951,18 +951,6 @@ impl DirectRuntime {
             pending.extend(obtained.obtained().iter().map(String::as_str));
         }
     }
-
-    /// `slot`, the root of `canonical`, was just obtained on this thread:
-    /// on a loading worker (no-demand mode) its unit records it for the
-    /// commit ([`UnitRoots`]); on the coordinator it counts at once,
-    /// with what its publishing probe obtained.
-    fn note_obtained(&self, canonical: &str, slot: &DemandSlot<PathBuf>) {
-        if crate::repository_demand::no_demand_active() {
-            UnitRoots::note(canonical, slot);
-        } else {
-            self.mark_sequential(slot);
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -3549,9 +3537,67 @@ impl RepositorySet {
         };
         for name in names {
             if let Some(slot) = runtime.root_slot(name) {
-                runtime.mark_sequential(slot);
+                self.count_root(runtime, slot);
             }
         }
+    }
+
+    /// `slot`, the root of `canonical`, was just obtained on this thread:
+    /// on a loading worker (no-demand mode) its unit records it for the
+    /// commit ([`UnitRoots`]); on the coordinator it counts at once, with
+    /// what its publishing probe obtained ([`Self::count_root`]).
+    fn note_root_obtained(
+        &self,
+        runtime: &DirectRuntime,
+        canonical: &str,
+        slot: &DemandSlot<PathBuf>,
+    ) {
+        if crate::repository_demand::no_demand_active() {
+            UnitRoots::note(canonical, slot);
+        } else {
+            self.count_root(runtime, slot);
+        }
+    }
+
+    /// The sequential engine obtains `slot`'s root now (on the
+    /// coordinator): it counts ([`DirectRuntime::mark_sequential`]), after
+    /// the extension groups the speculation that published it — or one
+    /// whose publication it, transitively, obtained — used speculatively
+    /// other than their own (cold-p7: `EVAL_GROUP_KEY` keys among the
+    /// obtained ones) are committed here, where the rule's sequential
+    /// execution demands them: the speculation's commit, with its lockfile
+    /// checks, or the coordinator's own preparation, which must be the very
+    /// preparation the root was computed with — otherwise the command fails
+    /// closed naming the input that changed ([`Self::check_eval_group`]),
+    /// as for a pool load that used a group's speculative preparation.
+    fn count_root(&self, runtime: &DirectRuntime, slot: &DemandSlot<PathBuf>) {
+        if slot.ready().is_some() && slot.sequential().is_none() {
+            let mut groups: Vec<String> = Vec::new();
+            let mut pending: std::collections::VecDeque<&str> =
+                slot.obtained().iter().map(String::as_str).collect();
+            let mut seen = BTreeSet::new();
+            while let Some(key) = pending.pop_front() {
+                if !seen.insert(key) {
+                    continue;
+                }
+                if let Some(id) = key.strip_prefix(EVAL_GROUP_KEY) {
+                    if !groups.iter().any(|group| group == id) {
+                        groups.push(id.to_owned());
+                    }
+                    continue;
+                }
+                if let Some(obtained) = runtime.root_slot(key)
+                    && obtained.ready().is_some()
+                    && obtained.sequential().is_none()
+                {
+                    pending.extend(obtained.obtained().iter().map(String::as_str));
+                }
+            }
+            for id in &groups {
+                self.commit_eval_group(id);
+            }
+        }
+        runtime.mark_sequential(slot);
     }
 
     /// A worker-fillable, invocation-wide memo served a value whose miss
@@ -3600,7 +3646,7 @@ impl RepositorySet {
         if slot.ready().is_none() || slot.sequential().is_some() {
             return;
         }
-        runtime.note_obtained(repository, slot);
+        self.note_root_obtained(runtime, repository, slot);
     }
 
     /// A memo hit served a module of `repository`, a repository of the
@@ -4663,6 +4709,31 @@ impl RepositorySet {
         });
     }
 
+    /// Whether each group (`EVAL_GROUP_KEY` keys) is still only prepared
+    /// speculatively, or was committed as that very preparation: a
+    /// repository speculation that used them may publish (cold-p7,
+    /// [`Self::count_root`]). One prepared otherwise, or dropped, holds its
+    /// outcome instead (dropped at the demand, `commit_adopting`).
+    fn groups_still_speculated(&self, keys: &[String]) -> bool {
+        let Ok(runtime) = self.direct_runtime() else {
+            return false;
+        };
+        let flight = lock_ignoring_poison(&self.state.eval_group_flight);
+        keys.iter()
+            .filter_map(|key| key.strip_prefix(EVAL_GROUP_KEY))
+            .all(|id| {
+                let Some(used) = self.speculated_group(id) else {
+                    return false;
+                };
+                !flight.dropped.contains(id)
+                    && runtime
+                        .ordinary
+                        .get(id)
+                        .and_then(DemandSlot::ready)
+                        .is_none_or(|prepared| Arc::ptr_eq(prepared, used))
+            })
+    }
+
     /// The ordinary extension group that generates `canonical`, if any.
     fn ordinary_group_id(&self, canonical: &str) -> Option<&str> {
         let runtime = self.direct_runtime().ok()?;
@@ -5698,7 +5769,7 @@ impl RepositorySet {
         if eval_requested && order_dependent && result.is_err() {
             lock_ignoring_poison(&self.state.eval_local_refused).insert(canonical.to_owned());
         }
-        let root = match result {
+        let mut root = match result {
             Err(error) if crate::repository_demand::is_needs_repository(&error) => {
                 ahead_debug(|| {
                     format!(
@@ -5740,6 +5811,34 @@ impl RepositorySet {
                 }
                 return Finished::Failed;
             }
+            // Published with the groups it used first among its obtained
+            // keys: the root counts only once the coordinator committed
+            // them, the very preparations (`count_root`) — unless one was
+            // prepared otherwise already (held: dropped at the demand).
+            let foreign: Vec<String> = foreign.into_iter().cloned().collect();
+            let obtained = if self.groups_still_speculated(&foreign) {
+                let mut obtained = obtained;
+                obtained.keys.splice(0..0, foreign.iter().cloned());
+                match slot.publish_speculated(root, obtained) {
+                    Ok(()) => {
+                        ahead_debug(|| {
+                            format!(
+                                "repository speculation {canonical} published (adopting {foreign:?})"
+                            )
+                        });
+                        held.0.take();
+                        self.retry_adopting_speculations();
+                        return Finished::Published;
+                    }
+                    Err((kept, mut obtained)) => {
+                        obtained.keys.retain(|key| !key.starts_with(EVAL_GROUP_KEY));
+                        root = kept;
+                        obtained
+                    }
+                }
+            } else {
+                obtained
+            };
             ahead_debug(|| {
                 format!("repository speculation {canonical} kept (adopting {foreign:?})")
             });
@@ -7312,7 +7411,7 @@ impl RepositorySet {
             },
         )
         .inspect(|_| {
-            runtime.note_obtained(canonical, slot);
+            self.note_root_obtained(runtime, canonical, slot);
             self.retry_root_blocked();
         })
         .map(PathBuf::as_path)
@@ -8307,7 +8406,7 @@ impl RepositorySet {
                 },
             )
             .inspect(|_| {
-                runtime.note_obtained(canonical, &repository.root);
+                self.note_root_obtained(runtime, canonical, &repository.root);
                 self.retry_root_blocked();
             })
             .map(PathBuf::as_path)

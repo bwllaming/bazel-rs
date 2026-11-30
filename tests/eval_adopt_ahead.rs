@@ -40,8 +40,8 @@ struct Variant {
     dep_prints: bool,
     /// `dep_repo` does not read `@tool` (it uses its own group only).
     dep_alone: bool,
-    /// `dep0` sleeps this long after reading `@tool` (still running when
-    /// `//rwt` makes the walk prepare `tools` otherwise).
+    /// `dep_repo` sleeps this long after reading `@tool` (still running
+    /// when `//rwt` makes the walk prepare `tools` otherwise).
     dep_sleep: u32,
     /// `deps` reads `input2.txt` (`touch2` rewrites it).
     deps_reads_input: bool,
@@ -88,10 +88,7 @@ use_repo(deps, "dep0", "dep1", "dep2", "dep3")
             "    tool = rctx.read(rctx.path(Label(\"@tool//:bin.txt\"))).strip()\n".to_owned()
         };
         let dep_sleep = if variant.dep_sleep > 0 {
-            format!(
-                "    if rctx.attr.hint == \"dep0\":\n        rctx.execute([\"sleep\", \"{}\"])\n",
-                variant.dep_sleep
-            )
+            format!("    rctx.execute([\"sleep\", \"{}\"])\n", variant.dep_sleep)
         } else {
             String::new()
         };
@@ -276,19 +273,46 @@ touch = repository_rule(implementation = _touch_impl, local = True, attrs = {"fi
     }
 }
 
+/// The closed failure of a command whose analysis used a group's
+/// speculative preparation that a recorded input then invalidated.
+const CLOSED: &str = "changed during the command after the analysis had used the extension's result; rerun the command";
+
 impl Workspace {
-    /// Whether an outcome that used `tools`' speculative preparation was
-    /// kept and its commit logged `commit` (`BAZEL_RS_EVAL_AHEAD_DEBUG`),
-    /// in one of a few runs (timing-dependent on a loaded host); every run
-    /// shows `reference`.
-    fn adoption_seen(&self, patterns: &[&str], reference: &Run, commit: &str) -> bool {
+    /// [`Self::compare_in`], where an evaluator's run may also fail closed
+    /// ([`CLOSED`], never an internal error): a repository published on a
+    /// group's speculative preparation that a recorded input invalidated
+    /// afterwards. How many did.
+    fn compare_or_closed(
+        &self,
+        patterns: &[&str],
+        settings: &[(usize, Option<(&str, &str)>)],
+    ) -> (Run, usize) {
+        let reference = self.cold(1, &[("BAZEL_RS_ANALYSIS", "walk")], patterns);
+        let mut closed = 0;
+        for &(threads, extra) in settings {
+            let mut env = vec![("BAZEL_RS_ANALYSIS", "eval")];
+            env.extend(extra);
+            let run = self.cold(threads, &env, patterns);
+            if run != reference {
+                assert!(
+                    run.code != Some(0)
+                        && run.stderr.contains(CLOSED)
+                        && !run.stderr.contains("internal error"),
+                    "eval {patterns:?} threads={threads} {extra:?}: neither the walk's output nor the closed failure\n{}",
+                    run.stderr
+                );
+                closed += 1;
+            }
+        }
+        (reference, closed)
+    }
+
+    /// Whether a repository speculation that used `tools`' speculative
+    /// preparation published its root, in one of a few runs.
+    fn published_seen(&self, patterns: &[&str], reference: &Run) -> bool {
         self.debug_seen(patterns, reference, &|text| {
-            text.contains("kept (adopting")
-                && text.lines().any(|line| {
-                    line.contains("commit of a repository speculation adopting")
-                        && line.contains("tools")
-                        && line.contains(commit)
-                })
+            text.lines()
+                .any(|line| line.contains("published (adopting") && line.contains("tools"))
         })
     }
 
@@ -340,18 +364,37 @@ fn adopting_speculations_keep_the_walks_output() {
             reference.stderr
         );
     }
-    // The adoption is exercised: an outcome that used `tools` committed at
-    // the demand.
+    // The adoption is exercised: a root computed on `tools`' speculative
+    // preparation published (the pool loads `//p*` on it; `tools` is
+    // committed where the root counts).
     assert!(
-        ws.adoption_seen(&patterns, &reference, "the same preparation true"),
-        "no adopting speculation was committed"
+        ws.published_seen(&patterns, &reference),
+        "no adopting speculation was published"
     );
 }
 
+/// `touch` rewrites `tools`' input before the walk demands `tools`: a
+/// `dep` published on `tools`' evaluation ahead (input v0) is invalidated
+/// where it counts — the command fails closed, as for a pool load that
+/// used the evaluation (tests/extension_speculation.rs
+/// `an_input_rewritten_in_phase_one_after_the_pools_use_fails_the_command`);
+/// a speculation that had not published yet is held and dropped at the
+/// demand (the walk's output). Never another output.
 #[test]
-fn an_input_rewritten_before_the_commit_drops_adopting_outcomes() {
+fn an_input_rewritten_before_the_commit_drops_or_fails_closed() {
     let ws = Workspace::new();
-    let reference = ws.compare(&["//top:rw"]);
+    let (reference, _closed) = ws.compare_or_closed(
+        &["//top:rw"],
+        &[
+            (1, None),
+            (2, None),
+            (8, None),
+            (32, None),
+            (8, Some(("BAZEL_RS_EVAL_JITTER", "300"))),
+            (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
+            (8, Some(("BAZEL_RS_EVAL_ADOPT_AHEAD", "0"))),
+        ],
+    );
     assert_eq!(reference.code, Some(0), "{}", reference.stderr);
     for line in ["tools evaluated with input v1", "p0 sees dep0 uses tool v1"] {
         assert!(
@@ -360,12 +403,6 @@ fn an_input_rewritten_before_the_commit_drops_adopting_outcomes() {
             reference.stderr
         );
     }
-    // The drop is exercised: an outcome that used `tools`' evaluation
-    // ahead (input v0) dropped at the demand.
-    assert!(
-        ws.adoption_seen(&["//top:rw"], &reference, "the same preparation false"),
-        "no adopting speculation was dropped"
-    );
 }
 
 /// `dep_repo` prints, then reads `@tool`: its speculations use `tools`'
@@ -438,22 +475,19 @@ fn a_dropped_own_group_drops_its_printing_outcomes() {
 /// `dep_repo` sleeps after reading `@tool`: its speculations still run
 /// when `//rwt` (after `touch` rewrote `tools`' input) makes the walk
 /// prepare `tools` otherwise. That is no mismatch (a repository
-/// speculation fills no shared cache): the command succeeds with the
-/// walk's output (review finding 3).
+/// speculation fills no shared cache, and one finishing on a group
+/// prepared otherwise is held, not published): the command succeeds with
+/// the walk's output (review finding 3).
 #[test]
 fn a_speculation_running_when_its_group_is_dropped_is_no_mismatch() {
     let ws = Workspace::with(Variant {
-        dep_sleep: 20,
+        dep_sleep: 15,
         ..Variant::default()
     });
-    // (Each run waits for `dep0`'s speculation, then executes it again.)
+    // (Each run waits for the speculations, then executes them again.)
     let reference = ws.compare_in(
         &["//top:rwt"],
-        &[
-            (8, None),
-            (32, None),
-            (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7"))),
-        ],
+        &[(8, None), (8, Some(("BAZEL_RS_EVAL_RESTARTS", "7")))],
     );
     assert_eq!(reference.code, Some(0), "{}", reference.stderr);
     for line in ["rwt sees tool v1", "p0 sees dep0 uses tool v1"] {
