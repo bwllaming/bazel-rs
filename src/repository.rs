@@ -4789,11 +4789,18 @@ impl RepositorySet {
     /// speculations stopped on `go_repository_cache`). Scheduling only: an
     /// outcome that used another group is committed at the coordinator's
     /// demand, after that group's commit ([`Self::commit_adopting`]).
-    fn note_blocked_on_group(&self, canonical: &str, sentinel: &str) {
+    fn note_blocked_on_group(&self, canonical: &str, sentinel: &str, adopted: bool) {
         if !self.ahead() || !adopting_enabled() {
             return;
         }
         let on_group = self.speculated_group_blocker(sentinel).is_some();
+        // A stop at a root counts only for an attempt that adopted: one
+        // that did not stopped at the coordinator's slot of a group it may
+        // have prepared otherwise (the speculative preparation outlives the
+        // commit), so recording it would turn on adoption for it (review).
+        if !on_group && !adopted {
+            return;
+        }
         if !on_group
             && !sentinel_repository(sentinel)
                 .and_then(|repository| self.ordinary_group_id(repository))
@@ -4906,7 +4913,7 @@ impl RepositorySet {
             return;
         };
         if let Some(id) = self.speculated_group_blocker(&blocked) {
-            self.note_blocked_on_group(canonical, &blocked);
+            self.note_blocked_on_group(canonical, &blocked, false);
             self.request_eval_group(id);
             self.retry_adopting_speculations();
         }
@@ -5780,7 +5787,7 @@ impl RepositorySet {
                         adoption.is_some()
                     )
                 });
-                self.note_blocked_on_group(canonical, &error);
+                self.note_blocked_on_group(canonical, &error, adoption.is_some());
                 self.request_blocker_ahead(&error);
                 return Finished::Blocked(error);
             }
@@ -5840,7 +5847,7 @@ impl RepositorySet {
                 if order_dependent {
                     return Finished::Failed;
                 }
-                self.note_blocked_on_group(canonical, &error);
+                self.note_blocked_on_group(canonical, &error, eval_requested);
                 self.request_blocker_ahead(&error);
                 self.request_label_attributes_ahead(canonical);
                 return Finished::Blocked(error);
