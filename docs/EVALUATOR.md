@@ -4960,8 +4960,9 @@ are computed): before 853 and 739 of 2,000 missed, now none. Independent
 of the cold mode: it can hit the first warm run after any cold one, with or
 without P7.
 
-**The slow mode** (`BAZEL_RS_EVAL_AHEAD_DEBUG` of a slow ~/code cold, p3:
-274.8 s, planning 236 s; 8 fast colds 125–158 s): the go SDK
+**The slow mode** (`BAZEL_RS_EVAL_AHEAD_DEBUG` of a slow ~/code cold: 274.8
+s, planning 236 s, the only slow one of 9 colds with c33a3bf9's scheduling
+(and the receipt fix), the others 125–158 s): the go SDK
 (`rules_go++go_sdk+main___download_0_linux_amd64`) was published at 87.5 s
 instead of ~39 s (the download, here with a concurrent compile on the
 host). `go_repository_cache`'s speculation (non_module_deps, on its group's
@@ -4982,7 +4983,11 @@ after another, ~0.5 s apart, from 96 s to ~200 s. In the fast mode the
 no adoption), stopped at `go_deps`' preparation, were noted, and later
 waited on `go_repository_cache`/`_tools` while those ran (served). Which
 request comes first, and whether the SDK is there when the `go_deps` run,
-is timing.
+is timing. Reproduced at will by slowing the SDK's download (a
+forwarding proxy in front of the host's, `dl.google.com` at 1.5 MB/s, the
+SDK ~47 s late): colds with c33a3bf9's scheduling took 258.8 and 263.8 s
+(planning 222 / 226 s, "running" waits served 57 of 227 and 55 of 222),
+0.5.5's 161.2 s; with the fix 165.2 and 177.7 s (the SDK itself late).
 
 Fix (`note_blocked_on_group`): a speculation that stopped at a root of a
 group that is prepared speculatively — only an attempt that used that
