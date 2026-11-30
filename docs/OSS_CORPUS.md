@@ -1815,6 +1815,30 @@ the branch, cold and pre-filled.
   pool are down to 1.1 s. Genuine's pre-filled 31 s also means OpenROAD's
   fully cold gap (75 against 105 s) is mostly not the network.
 
+### cold-p7-fix: ~/code's cold regression
+
+The canary of main 6d0da1f4 measured ~/code's cold `build --nobuild
+//src/...` (private clone of `use-bazel-rs` 7e85fe44, fresh cache, HOME and
+TMPDIR, lockfile present, storagebox overrides) 182–318 s against 127–147
+s before P7, outputs identical. Cause (docs/EVALUATOR.md "cold-p7-fix"):
+P7 held every repository speculation that used a group other than its own
+— all 169 go_deps `go_repository` speculations, which read
+non_module_deps' go repository cache and tools — so the pool could load
+none of their packages until the walk reached them; the switch
+`BAZEL_RS_EVAL_ADOPT_AHEAD=0` did not help. Fix: such roots are published
+again, their groups committed where the root counts (fail closed if a
+recorded input changed in between).
+
+| ~/code cold `build --nobuild //src/...` (one at a time, host lock) | before P7 (15fbb99d) | main (6d0da1f4) | cold-p7-fix |
+|---|---|---|---|
+| LTO binaries (the canary's) | 126.7 / 129.6 s | 185.7 / 182.2 s (`ADOPT_AHEAD=0`: 189.7 / 182.7 s) | — |
+| non-LTO release builds | 139.7 / 128.7 / 132.1 / 137.7 s | 183.7 / 326.3 s | 131.6 / 127.1 / 127.1 / 125.2 / 122.6 / 126.1 s |
+
+stdout, stderr (but timings) and the lockfile (68f4e6d411e6, unchanged)
+identical across all. rules_lint-python with the download cache pre-filled
+(non-LTO, same setup as cold-p7): before P7 38.3 / 40.4 s, main 22.1 s,
+cold-p7-fix 21.9 / 21.8 s; stdout, stderr and lockfile identical.
+
 ## Recommendations
 
 From the corpus-rerun2 run (2026-11-25, the released 0.5.1):
