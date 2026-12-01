@@ -93,6 +93,64 @@ mustSandbox), and a failed remote execution does not fall back to local
 execution. The JSON execution log shows the mapped argv and staged inputs
 and the action's own output paths, like genuine's.
 
+## Native Java actions
+
+The Java actions `java_common.compile` registers natively (crate::java_actions)
+always carry `supports-path-mapping` (JavaCompilationHelper.getExecutionInfo,
+JavaHeaderCompileAction, ResourceJarActionBuilder), so in a `strip`
+configuration they are mapped unless a rule tag rules it out (`local`, or
+`no-sandbox` with `no-remote`) or their inputs collide. Genuine captures:
+tests/fixtures/java_action_parity (`genuine/strip.txt`, aquery) and
+tests/fixtures/java_path_mapping (builds with a stand-in JDK).
+
+- **Command lines** (CustomCommandLine with the StrippingPathMapper):
+  artifacts and paths (`--output`, `--sources`, the classpath, the
+  bootclasspath, `--processorpath`, `--system`, the executable and the tool
+  jar) get the `cfg` segment; the strings of the Iterable after
+  `--javacopts`, and JavaResourceJar's `exec path[:resource path]` strings
+  after `--resources`, are stripped heuristically (StrippingPathMapper
+  .getMapFn's Java special case: a javacopt naming `bazel-out/k8-fastbuild/...`
+  becomes `bazel-out/cfg/...`); every other string (labels, processor
+  classes, jvm flags) stays. Parameter files: at mapped paths
+  (`bazel-out/cfg/bin/pkg/libx.jar-0.params`) with mapped contents.
+- **What analysis shows**: Turbine (the direct-classpath header compilation)
+  and JavaResourceJar are SpawnActions: their aquery command line and
+  `Target.actions` argv are mapped (when nothing collides by path).
+  Javac and JavacTurbine are JavaCompileActions, whose `getArguments` has no
+  mapper: unmapped. Every key ends with PathMappers.addToFingerprint (the
+  GUID and the empty additional artifacts) when the effective mode is STRIP
+  (`crate::aquery::Meta::path_mapping_key`); CustomCommandLine
+  .addToFingerprint ignores the mode, so nothing else changes.
+- **Execution**: Turbine and JavaResourceJar run as mapped spawns like
+  Starlark ones. A Javac/JavacTurbine compilation computes its reduced
+  classpath from the dependencies' (unmapped) `.jdeps` as before, then each
+  attempt (reduced, fallback) is a mapped spawn (JavaCompileAction
+  .getReducedSpawn/getFullSpawn with PathMappers.create): mapped flags,
+  classpath and `--deps_artifacts`, parameter files at mapped paths, inputs
+  staged at and outputs produced at mapped paths; standalone cannot run it
+  (genuine's "requires sandboxing due to path mapping" error), a worker
+  runs it sandboxed.
+- **The `.jdeps` unmapping** (JavaCompileAction.createFullOutputDeps): after
+  a mapped spawn, every dependency path is replaced by the exec path of the
+  action's generated input (or additional artifact) that maps to it — the
+  first one when inputs of several configurations collide with equal
+  contents; a path below `bazel-out` that is neither fails ("Missing
+  original path for mapped path"). The message is rewritten field by field
+  (genuine re-serializes it: the same bytes for the canonical messages
+  JavaBuilder and Turbine write; crate::java_deps::rewrite). Turbine always
+  unmaps (afterExecute); Javac and JavacTurbine only with a reduced
+  classpath (`--experimental_java_classpath=bazel` or
+  `bazel_no_fallback`: genuine's full-classpath modes leave the mapped
+  `.jdeps` alone). A direct-classpath Turbine whose classpath is the header
+  direct jars also unmaps over the full classpath (its additional artifacts
+  for path mapping, which take part in the collision check). The unmapping
+  happens after the spawn cache stored the spawn's own (mapped) bytes, so
+  another configuration's cache hit unmaps them to its own paths; a cache
+  hit's `.jdeps` is always downloaded for it (Build without the Bytes).
+- **Keys**: the native action cache frames the mapped launcher, the mapped
+  compiler flags and the `.jdeps` to unmap in the mapped block; the
+  attempts' REAPI actions are the mapped spawns' (equal to genuine's).
+
 ## Keys
 
 - **Remote and disk cache**: the REAPI Action of the mapped spawn (its
@@ -128,28 +186,27 @@ are the configuration (its identity covers both options) and this command's
 
 ## Not modelled (explicit)
 
-- Every native process action of a `strip` configuration (registered by
-  native code rather than `ctx.actions.run`/`run_shell`: Javac, Turbine
-  (JavacTurbine) and JavaResourceJar, which always support path mapping,
-  but also CppCompile, Genrule, ... once `supports-path-mapping` reaches
-  them, e.g. through a rule tag or a blanket
-  `--modify_execution_info=.*=+supports-path-mapping`) fails explicitly when
-  it would run mapped (`path mapping (--experimental_output_paths=strip) of the
-  native Javac action is not modelled in the native profile`): their
-  command lines (JavaCompileAction's flag mapping, the `.jdeps` rewriting
-  back to unmapped paths) are native. Their `Target.actions` and aquery
-  command lines stay unmapped and their aquery keys differ. Genuine 9.3.1
-  on a `java_library` pair (rules_java 9.3.0) with `strip` builds it (5
-  sandboxed spawns and 2 Javac workers), its aquery shows Turbine's and
-  JavaResourceJar's argv mapped and Javac's unmapped
-  (JavaCompileAction.getArguments has no mapper). Java builds without
-  `strip` are unaffected.
+- Every other native process action of a `strip` configuration (registered
+  by native code rather than `ctx.actions.run`/`run_shell`: CppCompile,
+  Genrule, ... once `supports-path-mapping` reaches them, e.g. through a rule
+  tag or a blanket `--modify_execution_info=.*=+supports-path-mapping`) fails
+  explicitly when it would run mapped (`path mapping
+  (--experimental_output_paths=strip) of the native CppCompile action is not
+  modelled in the native profile`); its `Target.actions` and aquery command
+  lines stay unmapped. The native Java actions are modelled (below).
 - A CppLink whose `cc_internal.get_link_args` command line would run mapped
   (rules_cc's opt-in `cpp_link_path_mapping` feature) fails explicitly: the
   expanded link variables cannot tell artifacts from strings
   (CcToolchainVariables' mapHeuristically).
 - `--modify_execution_info` set by a transition applies to the Starlark
   actions of that configuration; native actions keep the command line's.
+  The aquery execution info and keys of the native Java actions are their
+  registration's (neither `--modify_execution_info` applied, as before path
+  mapping); their execution follows the final execution info.
+- Natively a cache hit of a Java compilation materializes every output, and
+  a mapped Turbine's dependency-less (empty) `.jdeps` is written; genuine's
+  Build without the Bytes leaves such outputs remote or in memory
+  (tests/fixtures/java_path_mapping compares what genuine materializes).
 - Literal string runs in a spawn's `arguments` list are custom-stripped
   like an Args chunk for the Android mnemonics (genuine strips Args chunks
   only).

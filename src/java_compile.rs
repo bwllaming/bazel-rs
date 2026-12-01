@@ -332,6 +332,110 @@ mod tests {
     }
 
     #[test]
+    fn mapped_attempts_map_flags_classpath_parameter_files_inputs_and_outputs() {
+        let out = "bazel-out/k8-fastbuild/bin/pkg";
+        let spec = JavaCompileSpec {
+            mode: ClasspathMode::Bazel,
+            flags: vec!["--output".into(), format!("{out}/a.jar")],
+            classpath: vec![
+                format!("{out}/b-hjar.jar").into(),
+                "external/r/c.jar".into(),
+                "bazel-out/k8-opt/bin/pkg/b-hjar.jar".into(),
+            ],
+            direct_jars: vec![],
+            dependency_jdeps: vec![format!("{out}/b.jdeps").into()],
+            mandatory_inputs: vec!["java".into()],
+            output_jdeps: Some(format!("{out}/a.jdeps").into()),
+        };
+        let mut action = Action {
+            program: Some("java".into()),
+            outputs: vec![
+                format!("{out}/a.jar").into(),
+                format!("{out}/a.jdeps").into(),
+            ],
+            ..Default::default()
+        };
+        for input in ["java", &format!("{out}/b-hjar.jar"), "external/r/c.jar"]
+            .into_iter()
+            .chain(["bazel-out/k8-opt/bin/pkg/b-hjar.jar"])
+        {
+            action
+                .inputs
+                .push((format!("/src/{input}").into(), input.into()));
+        }
+        let mapping = crate::action::PathMapping {
+            java_flags: Some(vec![
+                "--output".into(),
+                "bazel-out/cfg/bin/pkg/a.jar".into(),
+            ]),
+            ..Default::default()
+        };
+        let attempt = spec
+            .attempt(&action, &spec.classpath, true, Some(&mapping))
+            .unwrap();
+        assert_eq!(
+            crate::action::arguments(&attempt),
+            [
+                "java",
+                "@bazel-out/cfg/bin/pkg/a.jar-0.params",
+                "@bazel-out/cfg/bin/pkg/a.jar-1.params"
+            ]
+        );
+        let files: Vec<(String, String)> = attempt
+            .extra
+            .param_files
+            .iter()
+            .map(|(path, bytes)| {
+                (
+                    path.display().to_string(),
+                    String::from_utf8(bytes.clone()).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (
+                    "bazel-out/cfg/bin/pkg/a.jar-0.params".to_owned(),
+                    "--output\nbazel-out/cfg/bin/pkg/a.jar\n".to_owned()
+                ),
+                (
+                    "bazel-out/cfg/bin/pkg/a.jar-1.params".to_owned(),
+                    "--classpath\nbazel-out/cfg/bin/pkg/b-hjar.jar\nexternal/r/c.jar\nbazel-out/cfg/bin/pkg/b-hjar.jar\n--reduce_classpath_mode\nBAZEL_FALLBACK\n".to_owned()
+                ),
+            ]
+        );
+        // The colliding (equal) inputs are staged once, the first.
+        let inputs: Vec<(String, String)> = attempt
+            .inputs
+            .iter()
+            .map(|(source, dest)| (source.display().to_string(), dest.display().to_string()))
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                ("/src/java".to_owned(), "java".to_owned()),
+                (
+                    format!("/src/{out}/b-hjar.jar"),
+                    "bazel-out/cfg/bin/pkg/b-hjar.jar".to_owned()
+                ),
+                (
+                    "/src/external/r/c.jar".to_owned(),
+                    "external/r/c.jar".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            attempt.outputs,
+            [
+                PathBuf::from("bazel-out/cfg/bin/pkg/a.jar"),
+                PathBuf::from("bazel-out/cfg/bin/pkg/a.jdeps")
+            ]
+        );
+        assert!(attempt.extra.path_mapping.is_none());
+    }
+
+    #[test]
     fn binary_action_roundtrip_retains_raw_intent_but_not_cancellation() {
         use std::os::unix::ffi::OsStringExt;
         let raw = PathBuf::from(std::ffi::OsString::from_vec(b"cp/\xff.jar".to_vec()));
