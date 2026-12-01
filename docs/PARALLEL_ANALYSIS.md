@@ -1617,11 +1617,16 @@ pool waits at most 2 s, then leaves a stuck worker (a server that never
 answers) to end on its own. An outcome nobody committed that printed has
 its specification pointer withdrawn (`repository_speculation::withdraw_pointer`, only
 when it still names that publication): the next invocation executes the
-rule — and prints — again. A silent one keeps it: such an outcome exists
-when a reuse-only probe of another load published the slot first (the
-window after the probe's last check that no speculation runs), and the
+rule — and prints — again. A silent one keeps it — like a silent outcome
+that is published, it is reused only through the coordinator's warm check
+(`repository_warm::unchanged`: recorded inputs resolved against the
+coordinator's state), as a pointer of an earlier invocation is. Silent
+uncommitted outcomes come from a cancelled run that completed, from an
+outcome on a foreign group that is no longer speculated, and from a
+reuse-only probe of another load that published the slot first (the
+window after the probe's last check that no speculation runs), where the
 probe's value — whose snapshot observations read the pointer — is what
-counts; withdrawing it made the next invocation miss its analysis snapshot
+counts; withdrawing that one made the next invocation miss its analysis snapshot
 on `READ …/direct/specs/<spec>: No such file` and execute the rule again
 (~/code canary; `BAZEL_RS_DEBUG_SPECULATION_PROBE_FIRST=<canonical>` forces
 the window, tests/parallel_fetch.rs). Ctrl-C ends the process as before (the store is

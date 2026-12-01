@@ -968,7 +968,11 @@ fn worker(shared: &Arc<Shared>, index: u64) {
                     Entry::Failed
                 }
                 Finished::Done(outcome) if cancel.load(Ordering::SeqCst) => {
-                    state.counts.withdrawn += 1;
+                    // (Counted only when something is withdrawn: a silent
+                    // outcome keeps its publication.)
+                    if outcome.withdraw.is_some() {
+                        state.counts.withdrawn += 1;
+                    }
                     // Withdraws its publication and releases its held
                     // download warnings, like the other drops.
                     outcome.discard();
