@@ -1,0 +1,16 @@
+#!/bin/bash
+# A stand-in for singlejar: the output is the expanded argv.
+set -eu
+args=()
+for arg in "$@"; do
+  if [ "${arg#@}" != "$arg" ]; then
+    while IFS= read -r line; do args+=("$(eval "printf %s $line")"); done < "${arg#@}"
+  else
+    args+=("$arg")
+  fi
+done
+out=
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [ "${args[$i]}" = --output ] && out=${args[$((i + 1))]}
+done
+printf '%s\n' singlejar "${args[@]}" > "$out"

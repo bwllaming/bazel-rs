@@ -1,0 +1,1276 @@
+{
+  "schema": "java-path-mapping-reference-receipt/v1",
+  "fixture": "java_path_mapping",
+  "purpose": "native Java actions (Javac, Turbine, JavaResourceJar) under --experimental_output_paths=strip: mapped spawns (argv, parameter files, staged inputs, outputs at bazel-out/cfg), the .jdeps unmapping, a `local` target unmapped, one disk cache entry for two configurations, the sandboxing requirement",
+  "reference": {
+    "binary": "bazel-9.3.1-linux-x86_64",
+    "sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+    "startup": "--batch --ignore_all_rc_files --output_user_root=<private scratch>",
+    "command_flags": "<command> --noshow_progress --color=no --curses=no <argv>",
+    "environment": "env -i PATH=/usr/bin:/bin HOME/TMPDIR private LANG=C.UTF-8 LC_ALL=C.UTF-8; one workspace and output base, the cases in order; ws/MODULE.bazel: platforms 1.0.0 and rules_java 9.1.0 from bcr.bazel.build"
+  },
+  "fixture_files_sha256": {
+    "ws/BUILD.bazel": "4e1f5a5efb90c51e78fc25cc12f5fab067373a8e9d38c8a3c0bbc43c0a215762",
+    "ws/MODULE.bazel": "19c0d45b8d7d2d15d9481032b123601b374cedb99c4977dd655db0201a36354c",
+    "ws/genclass.jar": "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b",
+    "ws/ijar": "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b",
+    "ws/javabuilder.jar": "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b",
+    "ws/singlejar": "4a1f0bb2714bcccca17c8e7cd7e6e0177a6f93414b24edabcc50c9c63c68a29c",
+    "ws/turbine.jar": "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b",
+    "ws/jdk/bin/java": "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87",
+    "ws/jdk/lib/ct.sym": "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b",
+    "ws/pkg/A.java": "b1a448895d62985e090afb0639bb4ae43a1683e800aaae19abca519717ca7536",
+    "ws/pkg/B.java": "c73424e03b45e0d82898b479e6738877e35e7be141ba8d4577de71cf64b7f342",
+    "ws/pkg/BUILD.bazel": "914de8fa8e8183876876fd25adca4df9b342f0de1e6570936db30695c305da53",
+    "ws/pkg/C.java": "00de95c9f6a3b7b1451fe714ca340b083938e5a0fd8216c035dfcdd223a619bc",
+    "ws/pkg/L.java": "566ffb9fc5079d2fa3b287608ae3dc3a16b94e57e1ec68d1eab27ef203c0da2b"
+  },
+  "cases": {
+    "build_a": {
+      "argv": [
+        "build",
+        "--extra_toolchains=//:registered",
+        "--experimental_output_paths=strip",
+        "--strategy=Javac=sandboxed,local",
+        "--disk_cache=<DISK_CACHE>",
+        "--execution_log_json_file=<LOG>",
+        "//pkg:l"
+      ],
+      "kind": "outputs",
+      "exit_code": 0,
+      "outputs": {
+        "bazel-out/k8-fastbuild/bin/pkg/liba-class.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jar": "17785c8e7d66932e89faea633630820477db416cc8cf32ce0b192b38b9459bb0",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libl-native-header.jar": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jar": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps": "5c0ef928cb433a37930e2eab051c67d21e17e11dcc27f7004f1768a67771d185",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jdeps": "4a1b2c388cb2a1099570d2c41fb8de8f9710eb8faf6097cb25b5181ef1c22022",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps": "ea4c0d69d4dce5ad2d9d99f44d03e8f06502cfc2a71f0c93106a0e4941b4b6a3",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jdeps": "8cfe348e5b7e201c19e23fbde0ae5d7334ded4396e06ab1fbe13abfd36e545e2",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jdeps": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jdeps": "70d603ced178d76b87ce6e5a89b99811ce1e2646d50143843adf7c1dcf444c9a",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jar_manifest_proto": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9"
+      },
+      "summary": "INFO: 10 processes: 1 internal, 1 local, 8 processwrapper-sandbox.",
+      "spawns": [
+        {
+          "mnemonic": "Javac",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/liba-class.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/liba-class.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/liba-class.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto",
+            "bazel-out/k8-fastbuild/bin/pkg/liba.jdeps"
+          ],
+          "digest": "548539ec4201c292736f2b6dae8740cb9734f014acf88de4b0c9463e0d287445",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar-0.params",
+              "724a920ad38fe21c9211e03db3070f63ca2fe7bb3f806eb9f0f530fb0c9a1582"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar-1.params",
+              "6746ea2e7208ddb37eeedfaecee6b13425cae8154cded1baa819bdf57c5f088c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libb-hjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/A.java",
+              "b1a448895d62985e090afb0639bb4ae43a1683e800aaae19abca519717ca7536"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-class.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba.jdeps",
+              "0ca66cbc2725d2ff370aebd63372ea3d047b946ae64339c6a30516526440b911"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/liba-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/liba-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/liba-hjar.jdeps",
+            "--sources",
+            "pkg/A.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "-Aout=bazel-out/cfg/bin/pkg/res.txt",
+            "--",
+            "--target_label",
+            "//pkg:a",
+            "--classpath",
+            "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps",
+            "bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar"
+          ],
+          "digest": "e5b3b5ecdbd92aa6329673241fdea2b25ba714bc2be26204281f03924de4d0bb",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/A.java",
+              "b1a448895d62985e090afb0639bb4ae43a1683e800aaae19abca519717ca7536"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps",
+              "a60f4115ae424b36795058a09a7515b45c8c1eefa422502347589ec0b116caef"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "JavaResourceJar",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "./singlejar",
+            "--normalize",
+            "--dont_change_compression",
+            "--exclude_build_data",
+            "--no_strip_module_info",
+            "--output",
+            "bazel-out/cfg/bin/pkg/liba.jar",
+            "--sources",
+            "bazel-out/cfg/bin/pkg/liba-class.jar",
+            "--resources",
+            "bazel-out/cfg/bin/pkg/res.txt:pkg/res.txt"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/liba.jar"
+          ],
+          "digest": "fff66a1377f838806395aa07d3b29735fff5c74b8475a8ab41d921aef40ad1f8",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/res.txt",
+              "7fd672a8edbbc43908a861f58ed51877fb88b2b80e50969fba373d7a400c5ef5"
+            ],
+            [
+              "singlejar",
+              "4a1f0bb2714bcccca17c8e7cd7e6e0177a6f93414b24edabcc50c9c63c68a29c"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba.jar",
+              "17785c8e7d66932e89faea633630820477db416cc8cf32ce0b192b38b9459bb0"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/libb-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/libb-hjar.jdeps",
+            "--sources",
+            "pkg/B.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "--",
+            "--target_label",
+            "//pkg:b",
+            "--classpath",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps",
+            "bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar"
+          ],
+          "digest": "4dfc3f5d1a7b0ea717d722b1c45efec2380f749aaeeb5d88ccd07456cbcdb1d8",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/B.java",
+              "c73424e03b45e0d82898b479e6738877e35e7be141ba8d4577de71cf64b7f342"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps",
+              "f4171d72023657892214e43b5f077922eb71292f11ce59f1bd7d997dcd650a55"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/libb.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/libb.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libb.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto",
+            "bazel-out/k8-fastbuild/bin/pkg/libb.jdeps"
+          ],
+          "digest": "cf99680c7ed7c8abdffefb2c7b8e0e5a678824514d83005dcbac3e7592925de1",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libb.jar-0.params",
+              "23ff2f69e8eb962f30b10adb40cb510ff31bae06756081abf705a70ec700634f"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libb.jar-1.params",
+              "f21e4c9bf193f8d69078bd916759b0dc3ba92a1fa94ca85c72fd9750f825a27c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/B.java",
+              "c73424e03b45e0d82898b479e6738877e35e7be141ba8d4577de71cf64b7f342"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb.jar",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb.jdeps",
+              "b50fc6411d69e117ea48899f4112ee506652b5e56921aa01f0752cffa8dfc221"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/libc-hjar.jdeps",
+            "--sources",
+            "pkg/C.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "--",
+            "--target_label",
+            "//pkg:c",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps",
+            "bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar"
+          ],
+          "digest": "5c2fa1f3da0da48c0562a32cdeb6ab8d9cc0ae4ca7912bfaf03fd19533c53a4c",
+          "inputs": [
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/C.java",
+              "00de95c9f6a3b7b1451fe714ca340b083938e5a0fd8216c035dfcdd223a619bc"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps",
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/libc.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/libc.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libc.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto",
+            "bazel-out/k8-fastbuild/bin/pkg/libc.jdeps"
+          ],
+          "digest": "c1172a9ece820b328df2f91725fc68fa97d76b891885c1418e559fc6618c605f",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libc.jar-0.params",
+              "33ddae459f9eb949cf4745af290e8f8e6573c85384feb0cad6740b6ca2b9943c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc.jar-1.params",
+              "ee61926e3f78ba08e74688de2636c6f8ad1a71921690670e5a22120fb35f5d1b"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/C.java",
+              "00de95c9f6a3b7b1451fe714ca340b083938e5a0fd8216c035dfcdd223a619bc"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc.jar",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc.jdeps",
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "local",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/k8-fastbuild/bin/pkg/libl.jar-0.params",
+            "@bazel-out/k8-fastbuild/bin/pkg/libl.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/libl-native-header.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libl.jar",
+            "bazel-out/k8-fastbuild/bin/pkg/libl.jar_manifest_proto",
+            "bazel-out/k8-fastbuild/bin/pkg/libl.jdeps"
+          ],
+          "digest": null,
+          "inputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl.jar-0.params",
+              "ade4b478a004e63ae3056c9772ec469d69b57e6e61f2091f81ba109efc989f5a"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl.jar-1.params",
+              "86592193467b832331b568046db80096fa56f9d05d834cb7fbba7c202c925ea8"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/L.java",
+              "566ffb9fc5079d2fa3b287608ae3dc3a16b94e57e1ec68d1eab27ef203c0da2b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl.jar",
+              "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl.jdeps",
+              "70d603ced178d76b87ce6e5a89b99811ce1e2646d50143843adf7c1dcf444c9a"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl-native-header.jar",
+              "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9"
+            ],
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/libl.jar_manifest_proto",
+              "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Genrule",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "/bin/bash",
+            "-c",
+            "source external/bazel_tools/tools/genrule/genrule-setup.sh; echo res > bazel-out/k8-fastbuild/bin/pkg/res.txt"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild/bin/pkg/res.txt"
+          ],
+          "digest": "034d827a9405870aaac9a3b43c1887e8b99b9505da02245565f7b0763904af41",
+          "inputs": [
+            [
+              "external/bazel_tools/tools/genrule/genrule-setup.sh",
+              "2138ccc4608e0a41291680587baced12bb80379b6924c3c4c2d9ef272f99139f"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild/bin/pkg/res.txt",
+              "7fd672a8edbbc43908a861f58ed51877fb88b2b80e50969fba373d7a400c5ef5"
+            ]
+          ]
+        }
+      ]
+    },
+    "build_b": {
+      "argv": [
+        "build",
+        "--extra_toolchains=//:registered",
+        "--experimental_output_paths=strip",
+        "--strategy=Javac=sandboxed,local",
+        "--platform_suffix=b",
+        "--remote_download_all",
+        "--disk_cache=<DISK_CACHE>",
+        "--execution_log_json_file=<LOG>",
+        "//pkg:l"
+      ],
+      "kind": "outputs",
+      "exit_code": 0,
+      "outputs": {
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba-class.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba-native-header.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba-tjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar": "17785c8e7d66932e89faea633630820477db416cc8cf32ce0b192b38b9459bb0",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb-native-header.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb-tjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libc-hjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libc-native-header.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libc-tjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libl-native-header.jar": "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar": "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-class.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jar": "17785c8e7d66932e89faea633630820477db416cc8cf32ce0b192b38b9459bb0",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar": "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jar": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar": "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jar": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libl-native-header.jar": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jar": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jdeps": "cb9158323ed354537ec253ca189dc15528d73da830b0c45d23054bcc4eb8ab5d",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba.jdeps": "94c81999feb9b871982d2a8080e8432192b83f000bf9a71e2947c7d191e4b0a8",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jdeps": "0eaadc2c74b86de79a92d2a877aca94a7371b0caa8b0d1f398acbffbff94f7a7",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb.jdeps": "db787c0bf84a2ba986cf92db7a80d2c4ad30428b6633c38659f1ebf8ee639420",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libl.jdeps": "834e4862cae5d8575448ecce14f92ed91f6c1a4c676f8c280b888b90cc86e8fb",
+        "bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps": "5c0ef928cb433a37930e2eab051c67d21e17e11dcc27f7004f1768a67771d185",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jdeps": "4a1b2c388cb2a1099570d2c41fb8de8f9710eb8faf6097cb25b5181ef1c22022",
+        "bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps": "ea4c0d69d4dce5ad2d9d99f44d03e8f06502cfc2a71f0c93106a0e4941b4b6a3",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jdeps": "8cfe348e5b7e201c19e23fbde0ae5d7334ded4396e06ab1fbe13abfd36e545e2",
+        "bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jdeps": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jdeps": "70d603ced178d76b87ce6e5a89b99811ce1e2646d50143843adf7c1dcf444c9a",
+        "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar_manifest_proto": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar_manifest_proto": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar_manifest_proto": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar_manifest_proto": "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9",
+        "bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto": "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be",
+        "bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto": "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f",
+        "bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto": "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215",
+        "bazel-out/k8-fastbuild/bin/pkg/libl.jar_manifest_proto": "88307007ba73ab8416ed73dfbb50843210a63c44a6bd44f0716fb53c5e23c3b9"
+      },
+      "summary": "INFO: 10 processes: 7 disk cache hit, 1 internal, 1 local, 1 processwrapper-sandbox.",
+      "spawns": [
+        {
+          "mnemonic": "Javac",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/liba-class.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/liba-class.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba-class.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba-native-header.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar_manifest_proto",
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba.jdeps"
+          ],
+          "digest": "548539ec4201c292736f2b6dae8740cb9734f014acf88de4b0c9463e0d287445",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar-0.params",
+              "724a920ad38fe21c9211e03db3070f63ca2fe7bb3f806eb9f0f530fb0c9a1582"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar-1.params",
+              "6746ea2e7208ddb37eeedfaecee6b13425cae8154cded1baa819bdf57c5f088c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libb-hjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/A.java",
+              "b1a448895d62985e090afb0639bb4ae43a1683e800aaae19abca519717ca7536"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-class.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba.jdeps",
+              "0ca66cbc2725d2ff370aebd63372ea3d047b946ae64339c6a30516526440b911"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-native-header.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar_manifest_proto",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/liba-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/liba-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/liba-hjar.jdeps",
+            "--sources",
+            "pkg/A.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "-Aout=bazel-out/cfg/bin/pkg/res.txt",
+            "--",
+            "--target_label",
+            "//pkg:a",
+            "--classpath",
+            "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jdeps",
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba-tjar.jar"
+          ],
+          "digest": "e5b3b5ecdbd92aa6329673241fdea2b25ba714bc2be26204281f03924de4d0bb",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/A.java",
+              "b1a448895d62985e090afb0639bb4ae43a1683e800aaae19abca519717ca7536"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jdeps",
+              "a60f4115ae424b36795058a09a7515b45c8c1eefa422502347589ec0b116caef"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-tjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "JavaResourceJar",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "./singlejar",
+            "--normalize",
+            "--dont_change_compression",
+            "--exclude_build_data",
+            "--no_strip_module_info",
+            "--output",
+            "bazel-out/cfg/bin/pkg/liba.jar",
+            "--sources",
+            "bazel-out/cfg/bin/pkg/liba-class.jar",
+            "--resources",
+            "bazel-out/cfg/bin/pkg/res.txt:pkg/res.txt"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar"
+          ],
+          "digest": "fff66a1377f838806395aa07d3b29735fff5c74b8475a8ab41d921aef40ad1f8",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/liba-class.jar",
+              "f3deae6f6eedbe551d9023f4c39fa2d0faff554978798568dee22c036d35b4be"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/res.txt",
+              "7fd672a8edbbc43908a861f58ed51877fb88b2b80e50969fba373d7a400c5ef5"
+            ],
+            [
+              "singlejar",
+              "4a1f0bb2714bcccca17c8e7cd7e6e0177a6f93414b24edabcc50c9c63c68a29c"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba.jar",
+              "17785c8e7d66932e89faea633630820477db416cc8cf32ce0b192b38b9459bb0"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/libb-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/libb-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/libb-hjar.jdeps",
+            "--sources",
+            "pkg/B.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "--",
+            "--target_label",
+            "//pkg:b",
+            "--classpath",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jdeps",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb-tjar.jar"
+          ],
+          "digest": "4dfc3f5d1a7b0ea717d722b1c45efec2380f749aaeeb5d88ccd07456cbcdb1d8",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/B.java",
+              "c73424e03b45e0d82898b479e6738877e35e7be141ba8d4577de71cf64b7f342"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb-hjar.jdeps",
+              "f4171d72023657892214e43b5f077922eb71292f11ce59f1bd7d997dcd650a55"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb-tjar.jar",
+              "3130a55bbacdc20271b839949bc93d344cd8b26e7c05c7a94a478f0e0af255dd"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/libb.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/libb.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb-native-header.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar_manifest_proto",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libb.jdeps"
+          ],
+          "digest": "cf99680c7ed7c8abdffefb2c7b8e0e5a678824514d83005dcbac3e7592925de1",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libb.jar-0.params",
+              "23ff2f69e8eb962f30b10adb40cb510ff31bae06756081abf705a70ec700634f"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libb.jar-1.params",
+              "f21e4c9bf193f8d69078bd916759b0dc3ba92a1fa94ca85c72fd9750f825a27c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/B.java",
+              "c73424e03b45e0d82898b479e6738877e35e7be141ba8d4577de71cf64b7f342"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb.jdeps",
+              "b50fc6411d69e117ea48899f4112ee506652b5e56921aa01f0752cffa8dfc221"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb-native-header.jar",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libb.jar_manifest_proto",
+              "c982cc1a89f04be8c0f121cb1d6f4c55470cd96b351c8be86f85b7618d1d361f"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Turbine",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-Dturbine.ctSymPath=jdk/lib/ct.sym",
+            "-jar",
+            "turbine.jar",
+            "--output",
+            "bazel-out/cfg/bin/pkg/libc-hjar.jar",
+            "--header_compilation_output",
+            "bazel-out/cfg/bin/pkg/libc-tjar.jar",
+            "--output_deps",
+            "bazel-out/cfg/bin/pkg/libc-hjar.jdeps",
+            "--sources",
+            "pkg/C.java",
+            "--javacopts",
+            "--release",
+            "11",
+            "--",
+            "--target_label",
+            "//pkg:c",
+            "--reduce_classpath_mode",
+            "NONE"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc-hjar.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc-hjar.jdeps",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc-tjar.jar"
+          ],
+          "digest": "5c2fa1f3da0da48c0562a32cdeb6ab8d9cc0ae4ca7912bfaf03fd19533c53a4c",
+          "inputs": [
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/C.java",
+              "00de95c9f6a3b7b1451fe714ca340b083938e5a0fd8216c035dfcdd223a619bc"
+            ],
+            [
+              "turbine.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc-hjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc-hjar.jdeps",
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc-tjar.jar",
+              "273c31b25725e44948c9ab37e5c0922f67420526f2a2b59a4fa76d3523e7d089"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "disk cache hit",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/cfg/bin/pkg/libc.jar-0.params",
+            "@bazel-out/cfg/bin/pkg/libc.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc-native-header.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar_manifest_proto",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libc.jdeps"
+          ],
+          "digest": "c1172a9ece820b328df2f91725fc68fa97d76b891885c1418e559fc6618c605f",
+          "inputs": [
+            [
+              "bazel-out/cfg/bin/pkg/libc.jar-0.params",
+              "33ddae459f9eb949cf4745af290e8f8e6573c85384feb0cad6740b6ca2b9943c"
+            ],
+            [
+              "bazel-out/cfg/bin/pkg/libc.jar-1.params",
+              "ee61926e3f78ba08e74688de2636c6f8ad1a71921690670e5a22120fb35f5d1b"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/C.java",
+              "00de95c9f6a3b7b1451fe714ca340b083938e5a0fd8216c035dfcdd223a619bc"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc.jdeps",
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc-native-header.jar",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libc.jar_manifest_proto",
+              "103de4ae262e6d99c03cbc2c48daa109b134ff516ca35da321665bc6e3854215"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Javac",
+          "runner": "local",
+          "commandArgs": [
+            "jdk/bin/java",
+            "-Xmx256m",
+            "-jar",
+            "javabuilder.jar",
+            "@bazel-out/k8-fastbuild-b/bin/pkg/libl.jar-0.params",
+            "@bazel-out/k8-fastbuild-b/bin/pkg/libl.jar-1.params"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/libl-native-header.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar_manifest_proto",
+            "bazel-out/k8-fastbuild-b/bin/pkg/libl.jdeps"
+          ],
+          "digest": null,
+          "inputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/liba-hjar.jar",
+              "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar-0.params",
+              "c26be02482be658581714c9329590feb3401a3b42764a8d5ee0f4d0d694e5e84"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar-1.params",
+              "433ec80a3c7927dff5a93c7a3e5869d0e46cff88635911bc367f3b832fac7e1a"
+            ],
+            [
+              "javabuilder.jar",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "jdk/bin/java",
+              "3c731e8f337d035dbbb2fbb34bd50c5faccdfbddb2a4c9de254049381db7cb87"
+            ],
+            [
+              "jdk/lib/ct.sym",
+              "f0abafc96c497956bfcc9508e90af9a8a0b01b0e08ce57eee39c365424b11d1b"
+            ],
+            [
+              "pkg/L.java",
+              "566ffb9fc5079d2fa3b287608ae3dc3a16b94e57e1ec68d1eab27ef203c0da2b"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar",
+              "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl.jdeps",
+              "834e4862cae5d8575448ecce14f92ed91f6c1a4c676f8c280b888b90cc86e8fb"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl-native-header.jar",
+              "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9"
+            ],
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/libl.jar_manifest_proto",
+              "37d9a405b950a57dd238739a09c18e71d4dd698fb6a064e6a3e983b8c2b70ee9"
+            ]
+          ]
+        },
+        {
+          "mnemonic": "Genrule",
+          "runner": "processwrapper-sandbox",
+          "commandArgs": [
+            "/bin/bash",
+            "-c",
+            "source external/bazel_tools/tools/genrule/genrule-setup.sh; echo res > bazel-out/k8-fastbuild-b/bin/pkg/res.txt"
+          ],
+          "listedOutputs": [
+            "bazel-out/k8-fastbuild-b/bin/pkg/res.txt"
+          ],
+          "digest": "8b40e3b717207f787d2d85c13e47a7aaa1dda82f603575513ce26015b871750b",
+          "inputs": [
+            [
+              "external/bazel_tools/tools/genrule/genrule-setup.sh",
+              "2138ccc4608e0a41291680587baced12bb80379b6924c3c4c2d9ef272f99139f"
+            ]
+          ],
+          "actualOutputs": [
+            [
+              "bazel-out/k8-fastbuild-b/bin/pkg/res.txt",
+              "7fd672a8edbbc43908a861f58ed51877fb88b2b80e50969fba373d7a400c5ef5"
+            ]
+          ]
+        }
+      ]
+    },
+    "build_c": {
+      "argv": [
+        "build",
+        "--extra_toolchains=//:registered",
+        "--experimental_output_paths=strip",
+        "--strategy=Javac=sandboxed,local",
+        "--platform_suffix=c",
+        "--disk_cache=<DISK_CACHE>",
+        "//pkg:l"
+      ],
+      "kind": "materialized",
+      "exit_code": 0,
+      "outputs": {
+        "bazel-out/k8-fastbuild-c/bin/pkg/liba-hjar.jar": "e9280dc597f5a4852a287fe2de13c646e9fdaf96f82c659498aba398514eeb9f",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libl-native-header.jar": "4949bac984cee5de9dc7e940257c7af5da9967f9cc9ba5f31644a21e73da6830",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libl.jar": "4949bac984cee5de9dc7e940257c7af5da9967f9cc9ba5f31644a21e73da6830",
+        "bazel-out/k8-fastbuild-c/bin/pkg/liba-hjar.jdeps": "d7bdc7149b40e7ea27c7076eb510973cddc13decbdbd65592631e2c1436808b7",
+        "bazel-out/k8-fastbuild-c/bin/pkg/liba.jdeps": "06b091747431e00d6f9b21a33365fc40b8da2625738eafc198917e1ff89e03a6",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libb-hjar.jdeps": "7f1f03926adf54c5a2c04f829966ee1f115f72fc89ac7f5e6915662c62031fba",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libb.jdeps": "5cc8fbc6e46dd8b0f27ab13e0d757fd1eb0663fbfe97c75f2df5d82bc500cc82",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libl.jdeps": "441aa26fe2e64202b5deecbce4683ec576410f3dd5197082a3d2ff966641bd09",
+        "bazel-out/k8-fastbuild-c/bin/pkg/libl.jar_manifest_proto": "4949bac984cee5de9dc7e940257c7af5da9967f9cc9ba5f31644a21e73da6830"
+      },
+      "summary": "INFO: 10 processes: 7 disk cache hit, 1 internal, 1 local, 1 processwrapper-sandbox."
+    },
+    "local_strategy": {
+      "argv": [
+        "build",
+        "--extra_toolchains=//:registered",
+        "--experimental_output_paths=strip",
+        "--strategy=Javac=local",
+        "--platform_suffix=d",
+        "//pkg:c"
+      ],
+      "kind": "message",
+      "exit_code": 1,
+      "message": "Javac spawn, which requires sandboxing due to path mapping, cannot be executed with any of the available strategies: [standalone]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice."
+    }
+  }
+}

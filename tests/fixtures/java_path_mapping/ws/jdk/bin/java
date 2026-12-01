@@ -1,0 +1,47 @@
+#!/bin/bash
+# A stand-in for `java -jar <JavaBuilder|Turbine>.jar ARGS` (path mapping
+# fixture): expands `@params` files, checks every classpath and source
+# entry is staged, and writes each output as the expanded argv; the
+# `.jdeps` output lists every classpath entry (deps.proto, kind EXPLICIT).
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != -jar ]; do shift; done
+tool=$(basename "$2")
+shift 2
+args=()
+for arg in "$@"; do
+  if [ "${arg#@}" != "$arg" ]; then
+    while IFS= read -r line; do args+=("$line"); done < "${arg#@}"
+  else
+    args+=("$arg")
+  fi
+done
+outputs=()
+jdeps=
+classpath=()
+flag=
+for arg in "${args[@]}"; do
+  case "$arg" in
+    --output|--native_header_output|--output_manifest_proto|--generated_sources_output|--header_compilation_output)
+      flag=out;;
+    --output_deps|--output_deps_proto) flag=jdeps;;
+    --classpath|--sources|--direct_dependencies) flag=$arg;;
+    --*) flag=;;
+    *)
+      case "$flag" in
+        out) outputs+=("$arg"); flag=;;
+        jdeps) jdeps=$arg; flag=;;
+        --classpath) test -f "$arg"; classpath+=("$arg");;
+        --sources|--direct_dependencies) test -f "$arg";;
+      esac;;
+  esac
+done
+for output in "${outputs[@]}"; do
+  printf '%s\n' "$tool" "${args[@]}" > "$output"
+done
+if [ -n "$jdeps" ]; then
+  : > "$jdeps"
+  for path in "${classpath[@]}"; do
+    n=${#path}
+    printf "\\x0a\\x$(printf %02x $((n + 4)))\\x0a\\x$(printf %02x "$n")%s\\x10\\x00" "$path" >> "$jdeps"
+  done
+fi

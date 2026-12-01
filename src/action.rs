@@ -4634,7 +4634,14 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
     let mapped = action.write.is_none()
         && extra.transform.is_none()
         && path_mapping_effective(action)
-        && strippable(&inputs, &outputs);
+        && strippable(
+            &inputs,
+            &outputs,
+            extra
+                .path_mapping
+                .as_deref()
+                .map_or(&[][..], |mapping| &mapping.additional_artifacts[..]),
+        );
     if mapped {
         let mapping = extra
             .path_mapping
@@ -4652,6 +4659,19 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
         for (path, content) in &params {
             frame(&mut hash, path.as_os_str().as_bytes());
             frame(&mut hash, content);
+        }
+        // A native Java action's mapped compiler flags and `.jdeps`
+        // unmapping (crate::java_actions; only these actions set them).
+        if let Some(flags) = &mapping.java_flags {
+            frame(&mut hash, b"java-flags");
+            frame_count(&mut hash, flags.len());
+            for flag in flags {
+                frame(&mut hash, flag.as_bytes());
+            }
+        }
+        if let Some(jdeps) = &mapping.rewrite_jdeps {
+            frame(&mut hash, b"rewrite-jdeps");
+            frame(&mut hash, jdeps.as_bytes());
         }
         if let Some(error) = &mapping.error {
             frame(&mut hash, b"error");
@@ -4684,11 +4704,17 @@ fn written_content<'a>(action: &'a Action, write: &'a WriteAction) -> &'a [u8] {
 /// with one root-relative path must have equal contents; an output may
 /// not share its root-relative path with an input (it has no metadata
 /// yet).
-fn strippable(inputs: &BTreeMap<PathBuf, Staged>, outputs: &[PathBuf]) -> bool {
+fn strippable(
+    inputs: &BTreeMap<PathBuf, Staged>,
+    outputs: &[PathBuf],
+    additional: &[String],
+) -> bool {
     let mut seen: HashMap<&str, (&Path, Option<&Staged>)> = HashMap::new();
+    // The additional artifacts for path mapping (no inputs: no metadata).
     let entries = inputs
         .iter()
         .map(|(path, staged)| (path.as_path(), Some(staged)))
+        .chain(additional.iter().map(|path| (Path::new(path), None)))
         .chain(outputs.iter().map(|path| (path.as_path(), None)));
     for (path, staged) in entries {
         let Some(text) = path.to_str() else {
@@ -8720,8 +8746,7 @@ fn run_remotely(
 ) -> Result<RemoteRun, String> {
     let declared = declared_outputs(action)?;
     let failure = format!("action '{}'", action.id);
-    let stay_remote =
-        |index: usize| crate::remote_outputs::may_stay_remote(&action.id, index, &outputs[index]);
+    let stay_remote = |index: usize| output_may_stay_remote(action, index, &outputs[index]);
     match remote_spawn(
         remote,
         spec,
@@ -8757,6 +8782,20 @@ fn run_remotely(
             cached,
         })),
     }
+}
+
+/// Build without the Bytes (crate::remote_outputs): whether output `index`
+/// (`name`) of `action` may stay remote-only. Never the `.jdeps` a native
+/// Java action unmaps after a mapped spawn (crate::path_mapping): a cache
+/// hit's is rewritten locally, like genuine's inline `.jdeps` outputs.
+fn output_may_stay_remote(action: &Action, index: usize, name: &Path) -> bool {
+    let unmapped = action
+        .extra
+        .path_mapping
+        .as_deref()
+        .and_then(|mapping| mapping.rewrite_jdeps.as_deref())
+        .is_some_and(|jdeps| Path::new(jdeps) == name);
+    !unmapped && crate::remote_outputs::may_stay_remote(&action.id, index, name)
 }
 
 /// [`execute`] with an explicit remote cache (RemoteSpawnCache.lookup/store,
@@ -8820,6 +8859,24 @@ pub fn execute_with_remote(
     count_check(0, &mut clock);
     let prepared = prepare(action, existing.as_deref())?;
     count_check(1, &mut clock);
+    // A path-mapped Java compilation cannot run standalone
+    // (LocalSpawnRunner.canExec); a worker runs it sandboxed (crate::worker).
+    let java_strategy = match java_strategy {
+        Some(_) if prepared.mapped => {
+            let mut info = action.execution_info.clone();
+            info.extend(action.extra.execution_info.keys().cloned());
+            let can_worker =
+                crate::worker::can_exec(&action.extra.mnemonic, &action.extra.execution_info, true);
+            let strategy =
+                crate::sandbox::resolve_mapped(&action.extra.mnemonic, &info, can_worker, true)
+                    .map_err(|error| format!("action '{}': {error}", action.id))?;
+            if strategy == crate::sandbox::Strategy::Remote {
+                return Err("JavaBuilder reduced/fallback remote execution is not implemented in the native profile".into());
+            }
+            Some(strategy)
+        }
+        strategy => strategy,
+    };
     // The spawn that executes (crate::path_mapping): the action itself, or
     // its path-mapped spawn, whose inputs are staged and whose outputs are
     // produced at mapped paths; the entry publishes the outputs at their
@@ -8888,7 +8945,7 @@ pub fn execute_with_remote(
             .outputs
             .iter()
             .position(|output| output == name)
-            .is_some_and(|index| crate::remote_outputs::may_stay_remote(&action.id, index, name))
+            .is_some_and(|index| output_may_stay_remote(action, index, name))
     };
     if let Some((listings, false)) = cache_valid(
         &cached,
@@ -9080,9 +9137,8 @@ pub fn execute_with_remote(
         && read.any()
     {
         let declared = declared_outputs(spawn)?;
-        let stay_remote = |index: usize| {
-            crate::remote_outputs::may_stay_remote(&action.id, index, &action.outputs[index])
-        };
+        let stay_remote =
+            |index: usize| output_may_stay_remote(action, index, &action.outputs[index]);
         match remote.lookup(spec, &declared, &stay_remote, read, write) {
             Ok(hit) => {
                 remote_hit = hit.map(|hit| RemoteDone {
@@ -9676,6 +9732,24 @@ pub fn execute_with_remote(
         );
     }
     let wall = clock.elapsed();
+    // JavaHeaderCompileAction.afterExecute of a mapped spawn (executed or a
+    // cache hit): its `.jdeps` unmapped in place before publication; the
+    // spawn's own (mapped) bytes are what the spawn cache stores.
+    let mut spawn_jdeps: Option<(&Path, Vec<u8>)> = None;
+    if prepared.mapped
+        && action.write.is_none()
+        && action.extra.java_compile.is_none()
+        && let Some(jdeps) = action
+            .extra
+            .path_mapping
+            .as_deref()
+            .and_then(|mapping| mapping.rewrite_jdeps.as_deref())
+    {
+        let name = Path::new(jdeps);
+        if let Some(original) = java::unmap_jdeps(action, name, &execroot.join(spawn_path(name)))? {
+            spawn_jdeps = Some((name, original));
+        }
+    }
     // Publish every output into the completed directory by link or rename,
     // never by copying contents; the manifest describes exactly what is
     // published.
@@ -10002,6 +10076,10 @@ pub fn execute_with_remote(
                 let path = cached.join("outputs").join(name);
                 let output = if action.extra.symlink_outputs.contains(name) {
                     symlink_upload(&path)?
+                } else if let Some((_, original)) =
+                    spawn_jdeps.as_ref().filter(|(jdeps, _)| jdeps == name)
+                {
+                    Some(crate::remote_cache::Output::File(original.clone()))
                 } else if let Some(tree) = tree_uploads.remove(name) {
                     tree.map(crate::remote_cache::Output::Directory)
                 } else {

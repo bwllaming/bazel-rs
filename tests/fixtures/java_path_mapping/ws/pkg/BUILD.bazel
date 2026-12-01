@@ -1,0 +1,35 @@
+load("@rules_java//java/bazel/rules:bazel_java_library.bzl", "java_library")
+
+genrule(
+    name = "res",
+    outs = ["res.txt"],
+    cmd = "echo res > $@",
+)
+
+java_library(
+    name = "c",
+    srcs = ["C.java"],
+)
+
+java_library(
+    name = "b",
+    srcs = ["B.java"],
+    exports = [":c"],
+    deps = [":c"],
+)
+
+java_library(
+    name = "a",
+    srcs = ["A.java"],
+    javacopts = ["-Aout=bazel-out/k8-fastbuild/bin/pkg/res.txt"],
+    resources = [":res"],
+    deps = [":b"],
+)
+
+# `local`: runs unmapped.
+java_library(
+    name = "l",
+    srcs = ["L.java"],
+    tags = ["local"],
+    deps = [":a"],
+)

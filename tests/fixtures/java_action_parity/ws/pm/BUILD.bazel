@@ -1,0 +1,54 @@
+load("@rules_java//java/bazel/rules:bazel_java_library.bzl", "java_library")
+load("@rules_java//java/bazel/rules:bazel_java_plugin.bzl", "java_plugin")
+
+java_plugin(
+    name = "api",
+    srcs = ["Gen.java"],
+    generates_api = True,
+    processor_class = "pm.Gen",
+)
+
+genrule(
+    name = "genres",
+    outs = ["gen.txt"],
+    cmd = "touch $@",
+)
+
+java_library(
+    name = "c",
+    srcs = ["C.java"],
+)
+
+# A derived resource (JavaResourceJar's `--resources` value) and a javacopt
+# naming an output path (`--javacopts` values are stripped heuristically).
+java_library(
+    name = "d",
+    srcs = ["D.java"],
+    javacopts = ["-Aout=bazel-out/k8-fastbuild/bin/pm/gen.txt"],
+    resources = [":genres"],
+    deps = [":c"],
+)
+
+# `local`: the effective output paths mode is OFF.
+java_library(
+    name = "l",
+    srcs = ["L.java"],
+    tags = ["local"],
+    deps = [":d"],
+)
+
+# `no-sandbox` alone keeps path mapping (remote execution may still map).
+java_library(
+    name = "n",
+    srcs = ["N.java"],
+    tags = ["no-sandbox"],
+    deps = [":d"],
+)
+
+# An API-generating annotation processor (JavacTurbine) over a derived dep.
+java_library(
+    name = "p",
+    srcs = ["P.java"],
+    plugins = [":api"],
+    deps = [":d"],
+)

@@ -612,12 +612,13 @@ impl Context {
         // (crate::execution_options).
         if write.is_none() && extra.transform.is_none() {
             extra.execution_info_modifiers = self.path_mapping.modifiers.clone();
-            // A native process action of a `strip` configuration (Javac,
-            // Turbine, JavaResourceJar, C++ compiles, ...): Bazel maps its
-            // own command line when it supports path mapping, which the
-            // native profile does not model; such a spawn fails explicitly
-            // when it would run mapped (crate::action::mapped_spawn) instead
-            // of running with unmapped paths.
+            // A native process action of a `strip` configuration whose
+            // mapping its factory did not model (C++ compiles, a genrule,
+            // ... — the Java actions carry theirs, crate::java_actions):
+            // Bazel maps its own command line when it supports path mapping;
+            // such a spawn fails explicitly when it would run mapped
+            // (crate::action::mapped_spawn) instead of running with unmapped
+            // paths.
             if self.path_mapping.strip && extra.path_mapping.is_none() {
                 extra.path_mapping = Some(Box::new(crate::action::PathMapping {
                     error: Some(format!(

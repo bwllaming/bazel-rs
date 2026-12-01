@@ -148,12 +148,36 @@ fn strict_java_deps_modes_match_genuine_aquery() {
     assert_parity(&ws.aquery(&["//pkg:all", flag]), &genuine("strict_off.txt"));
 }
 
+/// `--experimental_output_paths=strip` (docs/PATH_MAPPING.md "Native Java
+/// actions"): Turbine's and JavaResourceJar's command lines mapped (their
+/// javacopts and resource strings heuristically), Javac's and
+/// JavacTurbine's unmapped (JavaCompileAction.getArguments has no mapper),
+/// every key with PathMappers.addToFingerprint unless `local` turns path
+/// mapping off; genuine/strip.txt (reference_receipt.json `strip_capture`).
+#[test]
+fn path_mapped_java_actions_match_genuine_aquery() {
+    let ws = Workspace::new();
+    let genuine = |name: &str| fs::read_to_string(fixture().join("genuine").join(name)).unwrap();
+    assert_parity(
+        &ws.aquery(&["//pkg:all + //pm:all", "--experimental_output_paths=strip"]),
+        &genuine("strip.txt"),
+    );
+}
+
 /// The argv of a Javac block of genuine's aquery text: the `Command Line:`
 /// lines, shell quoting undone.
 fn genuine_argv(text: &str, description: &str) -> Vec<String> {
+    genuine_target_argv(text, description, "")
+}
+
+/// [`genuine_argv`] of the block of `target` (any target when empty).
+fn genuine_target_argv(text: &str, description: &str, target: &str) -> Vec<String> {
     let block = text
         .split("\n\n")
-        .find(|block| block.starts_with(&format!("action '{description}")))
+        .find(|block| {
+            block.starts_with(&format!("action '{description}"))
+                && block.contains(&format!("\n  Target: {target}"))
+        })
         .unwrap_or_else(|| panic!("no block {description}"));
     let mut argv = Vec::new();
     let mut inside = false;
@@ -262,5 +286,95 @@ def check(name, target):
         }
         let native: Vec<String> = serde_json::from_str(&message).unwrap();
         assert_eq!(native, genuine_argv(&genuine, description), "{test}");
+    }
+}
+
+/// `Target.actions` argv under `--experimental_output_paths=strip`:
+/// SpawnAction.getArguments maps (Turbine, JavaResourceJar: genuine's
+/// aquery command lines, the same method), JavaCompileAction.getArguments
+/// does not (Javac). Checked against genuine's analysis test output once
+/// (2026-12-01); pinned here by genuine/strip.txt.
+#[test]
+fn target_actions_argv_under_path_mapping() {
+    let ws = Workspace::new();
+    fs::write(
+        ws.0.path().join("pm/argv.bzl"),
+        r#"
+def _impl(ctx):
+    lines = [json.encode([a.mnemonic, a.argv]) for a in ctx.attr.target.actions if a.mnemonic in ("Javac", "Turbine", "JavaResourceJar")]
+    return [AnalysisTestResultInfo(success = True, message = "\n".join(lines))]
+
+def check(name, target):
+    testing.analysis_test(
+        name = name,
+        implementation = _impl,
+        attrs = {"target": attr.label()},
+        attr_values = {"target": target},
+    )
+"#,
+    )
+    .unwrap();
+    let build = ws.0.path().join("pm/BUILD.bazel");
+    let mut text = fs::read_to_string(&build).unwrap();
+    text.push_str("load(':argv.bzl', 'check')\ncheck(name = 'd_test', target = ':d')\n");
+    fs::write(&build, text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bazel-rs"))
+        .current_dir(ws.0.path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", ws.0.path().join("home"))
+        .env("TMPDIR", ws.0.path().join("tmp"))
+        .args([
+            "--ignore_all_rc_files",
+            "--cache-dir=cache",
+            "build",
+            "--lockfile_mode=update",
+            "--repository_disable_download",
+            "--extra_toolchains=//:registered",
+            "--experimental_output_paths=strip",
+            "--memory-limit=2048",
+            "//pm:d_test",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let script = fs::read_to_string(ws.0.path().join("bazel-bin/pm/d_test.sh")).unwrap();
+    let native: Vec<(String, Vec<String>)> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("echo "))
+        .map(|line| {
+            let mut message = String::new();
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                message.push(if c == '\\' { chars.next().unwrap() } else { c });
+            }
+            serde_json::from_str(&message).unwrap()
+        })
+        .collect();
+    let genuine = fs::read_to_string(fixture().join("genuine/strip.txt")).unwrap();
+    let expected = [
+        (
+            "Turbine",
+            "Compiling Java headers pm/libd-hjar.jar (1 source file)",
+        ),
+        ("JavaResourceJar", "Building Java resource jar"),
+        ("Javac", "Building pm/libd-class.jar (1 source file)"),
+    ];
+    assert_eq!(native.len(), expected.len(), "{native:?}");
+    for (mnemonic, description) in expected {
+        let argv = native
+            .iter()
+            .find(|(name, _)| name == mnemonic)
+            .map(|(_, argv)| argv)
+            .unwrap_or_else(|| panic!("no {mnemonic} in {native:?}"));
+        assert_eq!(
+            argv,
+            &genuine_target_argv(&genuine, description, "//pm:d"),
+            "{mnemonic}"
+        );
     }
 }

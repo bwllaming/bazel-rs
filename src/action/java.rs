@@ -106,6 +106,22 @@ pub(super) fn run(
     })?;
     let mut info = logical.execution_info.clone();
     info.extend(logical.extra.execution_info.keys().cloned());
+    // A path-mapped compilation (crate::path_mapping): its attempts run
+    // mapped spawns; the action's outputs are produced at their mapped
+    // paths, where the parent publishes them from.
+    let mapping = prepared.mapped.then(|| {
+        logical
+            .extra
+            .path_mapping
+            .as_deref()
+            .expect("a mapped Java compilation has its mapping")
+    });
+    let spawn_path = |name: &Path| -> PathBuf {
+        match mapping {
+            Some(_) => crate::path_mapping::strip_path(name).into_owned(),
+            None => name.to_path_buf(),
+        }
+    };
     for fallback in [false, true] {
         cancelled(logical)?;
         if fallback {
@@ -120,21 +136,24 @@ pub(super) fn run(
                 }
             }
         }
-        let attempt = spec.attempt(logical, &reduced, fallback)?;
+        let attempt = spec.attempt(logical, &reduced, fallback, mapping)?;
         let selected: BTreeSet<&Path> = attempt
             .inputs
             .iter()
             .map(|(_, dest)| dest.as_path())
             .collect();
-        let inputs: BTreeMap<PathBuf, Staged> = prepared
-            .inputs
-            .iter()
-            .filter(|(name, _)| selected.contains(name.as_path()))
-            .map(|(name, input)| (name.clone(), input.clone()))
-            .collect();
+        // At their mapped paths, the first of colliding (equal) inputs
+        // (as crate::action::mapped_spawn stages them).
+        let mut inputs: BTreeMap<PathBuf, Staged> = BTreeMap::new();
+        for (name, input) in &prepared.inputs {
+            let name = spawn_path(name);
+            if selected.contains(name.as_path()) {
+                inputs.entry(name).or_insert_with(|| input.clone());
+            }
+        }
         let view = PreparedAction {
             inputs,
-            mapped: false,
+            mapped: mapping.is_some(),
             origins: BTreeMap::new(),
             outputs: prepared.outputs.clone(),
             key: prepared.key.clone(),
@@ -231,14 +250,23 @@ pub(super) fn run(
                 false,
             )
         } else if strategy == crate::sandbox::Strategy::Worker {
-            let result = run_worker(&attempt, &view, tmp, cas, root, work_parent, execroot)?;
+            let result = run_worker(
+                &attempt,
+                &view,
+                tmp,
+                cas,
+                root,
+                work_parent,
+                execroot,
+                mapping.is_some(),
+            )?;
             (result, "worker", execroot.to_path_buf(), false, false)
         } else {
             let staged = stage_inputs(cas, root, &view.inputs, execroot)?;
             for (path, content) in &attempt.extra.param_files {
                 write_file(&execroot.join(path), content, 0)?;
             }
-            for output in &logical.outputs {
+            for output in &attempt.outputs {
                 if let Some(parent) = execroot.join(output).parent() {
                     ensure_directory(parent)?;
                 }
@@ -259,16 +287,20 @@ pub(super) fn run(
         let request_fallback =
             if result.status.success() && !fallback && spec.mode == ClasspathMode::Bazel {
                 let output = spec.output_jdeps.as_ref().expect("validated BAZEL jdeps");
-                let bytes = bounded_jdeps(&execroot.join(output), None)?;
+                let bytes = bounded_jdeps(&execroot.join(spawn_path(output)), None)?;
                 crate::java_deps::parse(&bytes)?.requires_fallback
             } else {
                 false
             };
         if crate::exec_log::active() {
+            // The spawn's argv and staged inputs, the action's own output
+            // paths (as the parent logs a mapped spawn).
+            let mut real = attempt.clone();
+            real.outputs = logical.outputs.clone();
             log_spawn(
                 &attempt,
                 &view,
-                &attempt,
+                &real,
                 execroot,
                 runner,
                 result.status.code().unwrap_or(1),
@@ -331,10 +363,20 @@ pub(super) fn run(
             continue;
         }
         cancelled(logical)?;
+        // JavaCompileAction.execute: with a reduced classpath the terminal
+        // spawn's `.jdeps` is read through createFullOutputDeps, which
+        // unmaps a mapped spawn's in place (after the spawn cache stored the
+        // spawn's own bytes); a full-classpath compilation's stays mapped.
+        if mapping.is_some()
+            && spec.mode.reduces()
+            && let Some(output) = &spec.output_jdeps
+        {
+            unmap_jdeps(logical, output, &execroot.join(spawn_path(output)))?;
+        }
         // All final outputs are checked before publishing any logs. The
         // parent's unchanged publication path revalidates and hashes them.
         for output in &logical.outputs {
-            regular_file(&execroot.join(output), None).map_err(|error| {
+            regular_file(&execroot.join(spawn_path(output)), None).map_err(|error| {
                 format!(
                     "action '{}' has missing or invalid output '{}': {error}",
                     logical.id,
@@ -357,6 +399,7 @@ pub(super) fn run(
 /// attempt's argv without its flag files keys the worker; the inputs are
 /// staged into the worker's directory, the response's output is the
 /// spawn's stderr. The outputs move into the action's execution root.
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     attempt: &Action,
     view: &PreparedAction,
@@ -365,15 +408,18 @@ fn run_worker(
     root: &Path,
     work_parent: &Path,
     execroot: &Path,
+    path_mapped: bool,
 ) -> Result<AttemptResult, String> {
     let mut environment = resolved_environment(attempt);
     environment.insert("TMPDIR".into(), tmp.as_os_str().to_owned());
+    // A path-mapped spawn's worker is sandboxed (WorkerParser
+    // .createWorkerKey's mustSandbox).
     let config = crate::worker::parse(
         &attempt.extra.mnemonic,
         &arguments(attempt),
         environment,
         &attempt.extra.execution_info,
-        false,
+        path_mapped,
     )
     .map_err(|error| {
         if error.environmental {
@@ -440,6 +486,48 @@ fn run_worker(
         wall: clock.elapsed(),
         logs: (Vec::new(), response.output.into_bytes()),
     })
+}
+
+/// JavaCompileAction.createFullOutputDeps of a mapped spawn's `.jdeps`
+/// (`name`, produced at `produced`): its dependency paths unmapped over the
+/// action's generated inputs and additional artifacts for path mapping,
+/// written in place. Returns the spawn's own bytes when it rewrote them
+/// (the spawn cache stores those); `None` when there is nothing to rewrite
+/// (no dependencies) or no local file (genuine leaves an in-memory-only
+/// output alone).
+pub(super) fn unmap_jdeps(
+    action: &Action,
+    name: &Path,
+    produced: &Path,
+) -> Result<Option<Vec<u8>>, String> {
+    if regular_file(produced, None).is_err() {
+        return Ok(None);
+    }
+    let bytes = bounded_jdeps(produced, None)?;
+    let additional = action
+        .extra
+        .path_mapping
+        .as_deref()
+        .map_or(&[][..], |mapping| &mapping.additional_artifacts[..]);
+    let unmapping = crate::java_deps::Unmapping::of(
+        action
+            .inputs
+            .iter()
+            .filter_map(|(_, dest)| dest.as_path().to_str())
+            .chain(additional.iter().map(String::as_str)),
+    );
+    let label = name.display().to_string();
+    let rewritten = crate::java_deps::rewrite(&bytes, |path| unmapping.unmap(path, &label))
+        .map_err(|error| format!("action '{}': {label}: {error}", action.id))?;
+    let Some(rewritten) = rewritten else {
+        return Ok(None);
+    };
+    if rewritten != bytes {
+        let _ = set_mode(produced, 0o644);
+        fs::write(produced, &rewritten)
+            .map_err(|e| io_error("cannot rewrite Java .jdeps", produced, e))?;
+    }
+    Ok(Some(bytes))
 }
 
 struct AttemptResult {

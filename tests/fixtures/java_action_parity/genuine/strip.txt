@@ -1,0 +1,2007 @@
+action 'Compiling Java headers pkg/liba-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:a
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 3c83aed173dfc9a0dcfcbdaae0ae0189ecbbc4d9b237ac7fab196a1e68167378
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/A.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/liba-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/liba-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/liba-hjar.jdeps \
+    --sources \
+    pkg/A.java \
+    --javacopts \
+    --release \
+    11 \
+    -Xlint:all \
+    -- \
+    --target_label \
+    //pkg:a \
+    --classpath \
+    bazel-out/cfg/bin/pkg/libb-tjar.jar \
+    bazel-out/cfg/bin/pkg/libc-tjar.jar \
+    bazel-out/cfg/bin/pkg/_ijar/imported/pkg/imported-ijar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps, requires-network: '', supports-path-mapping: 1}
+
+action 'Building genclass jar pkg/liba-gen.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:a
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: c9d7c8627a25bbbdaccec401dd3c07bbb9186ccad19d4125e4fa77fba2865e1a
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/liba.jar, bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto, genclass.jar, jdk/bin/java, jdk/lib/ct.sym]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/liba-gen.jar]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    genclass.jar \
+    --manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto \
+    --class_jar \
+    bazel-out/k8-fastbuild/bin/pkg/liba.jar \
+    --output_jar \
+    bazel-out/k8-fastbuild/bin/pkg/liba-gen.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Building Java resource jar'
+  Mnemonic: JavaResourceJar
+  Target: //pkg:a
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: aa34fcdc110f7825e43be09f4a996765c0fb1854aa5edc592ca212b124ac60fa
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/liba-class.jar, pkg/data.txt, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/liba.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --normalize \
+    --dont_change_compression \
+    --exclude_build_data \
+    --no_strip_module_info \
+    --output \
+    bazel-out/cfg/bin/pkg/liba.jar \
+    --sources \
+    bazel-out/cfg/bin/pkg/liba-class.jar \
+    --resources \
+    pkg/data.txt)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {requires-network: '', supports-path-mapping: 1}
+
+action 'Building pkg/liba-class.jar (1 source file) and running annotation processors (Gen)'
+  Mnemonic: Javac
+  Target: //pkg:a
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 391b69069d3c285aaaf19a4594880170b51aa8912bf549e85faac382bcaf2569
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, bazel-out/k8-opt-exec/bin/pkg/libgen.jar, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/A.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/liba-class.jar, bazel-out/k8-fastbuild/bin/pkg/liba-gensrc.jar, bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/liba.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/liba-class.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/liba-native-header.jar \
+    --generated_sources_output \
+    bazel-out/k8-fastbuild/bin/pkg/liba-gensrc.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/liba.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/liba.jdeps \
+    --processorpath \
+    bazel-out/k8-opt-exec/bin/pkg/libgen.jar \
+    --processors \
+    proc.Gen \
+    --sources \
+    pkg/A.java \
+    --javacopts \
+    --release \
+    11 \
+    -Xlint:all \
+    -- \
+    --target_label \
+    //pkg:a \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/liba.jdeps, requires-network: '', supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/liba-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:a
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: a498d3f7a9379fd33e23c9a193256eea55f20e9b87146f79300f9b13245f8c54
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/liba-gensrc.jar, pkg/A.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/liba-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/liba-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --sources \
+    bazel-out/k8-fastbuild/bin/pkg/liba-gensrc.jar \
+    --resources \
+    pkg/A.java:pkg/A.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {requires-network: ''}
+
+action 'Compiling Java headers pkg/libapi-hjar.jar (1 source file) [for tool]'
+  Mnemonic: Turbine
+  Target: //pkg:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: a5b38d8686cee9efcb1dc7d057c89726c57a9a08a919d3806ec22e861623bd69
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libapi-hjar.jar, bazel-out/k8-opt-exec/bin/pkg/libapi-hjar.jdeps, bazel-out/k8-opt-exec/bin/pkg/libapi-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libapi-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libapi-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libapi-hjar.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pkg/libapi-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libapi.jar (1 source file) [for tool]'
+  Mnemonic: Javac
+  Target: //pkg:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: 10dd1e3e093f26650763de284a80846ed609c00bb562b115bc432f6d7f241f70
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libapi-native-header.jar, bazel-out/k8-opt-exec/bin/pkg/libapi.jar, bazel-out/k8-opt-exec/bin/pkg/libapi.jar_manifest_proto, bazel-out/k8-opt-exec/bin/pkg/libapi.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pkg/libapi.jar \
+    --native_header_output \
+    bazel-out/k8-opt-exec/bin/pkg/libapi-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-opt-exec/bin/pkg/libapi.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-opt-exec/bin/pkg/libapi.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pkg/libapi.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libapi-src.jar [for tool]'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: e3f4886ce2fc0d20bb13fb1ccafd648b3a0e7602a0d5eacdab5c317088c058f6
+  Inputs: [pkg/proc/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libapi-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pkg/libapi-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/proc/Gen.java:pkg/proc/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libapi-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: b1927a39fdc5a8b4e783b3c0bd189f50ef5698e472e9bca59fabbdcaccc5e1f9
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libapi-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libapi-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libapi-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libapi-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libapi-hjar.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libapi-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libapi.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pkg:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 2f56dcb61eea7ffc3f1ff8781a310c9a6d34d8c5e5811d316584477e367836ae
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libapi.jar, bazel-out/k8-fastbuild/bin/pkg/libapi.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libapi.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libapi.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libapi.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libapi.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libapi-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: d6f1a107f84aadb5b0fc09fc0acd8d1f8efcf2e4f8c52e512f83969a1c91647b
+  Inputs: [pkg/proc/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/proc/Gen.java:pkg/proc/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libapi_user-hjar.jar (1 source file) and running annotation processors (Gen)'
+  Mnemonic: JavacTurbine
+  Target: //pkg:api_user
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 45831f2726496a58f7365e2d006afc31909f5b0fd9b179b46a5b9974945fb864
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, bazel-out/k8-opt-exec/bin/pkg/libapi.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/ApiUser.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libapi_user-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libapi_user-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-hjar.jar \
+    --header_compilation_output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-tjar.jar \
+    --output_deps \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-hjar.jdeps \
+    --sources \
+    pkg/ApiUser.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api_user \
+    --processors \
+    proc.Gen \
+    --processorpath \
+    bazel-out/k8-opt-exec/bin/pkg/libapi.jar \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libapi_user-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building genclass jar pkg/libapi_user-gen.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:api_user
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 6ce2078a68d40f66f82fc507c7309886fef59283611c40e4676aac43db5df740
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar, bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar_manifest_proto, genclass.jar, jdk/bin/java, jdk/lib/ct.sym]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user-gen.jar]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    genclass.jar \
+    --manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar_manifest_proto \
+    --class_jar \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar \
+    --output_jar \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-gen.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Building pkg/libapi_user.jar (1 source file) and running annotation processors (Gen)'
+  Mnemonic: Javac
+  Target: //pkg:api_user
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 1ca8e56966177cf8d3aa81d3a26974fb000727710ef2567e1a228e33c1fbb233
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, bazel-out/k8-opt-exec/bin/pkg/libapi.jar, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/ApiUser.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user-gensrc.jar, bazel-out/k8-fastbuild/bin/pkg/libapi_user-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar, bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libapi_user.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-native-header.jar \
+    --generated_sources_output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-gensrc.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user.jdeps \
+    --processorpath \
+    bazel-out/k8-opt-exec/bin/pkg/libapi.jar \
+    --processors \
+    proc.Gen \
+    --sources \
+    pkg/ApiUser.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:api_user \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libapi_user.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libapi_user-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:api_user
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: f0dafe41123a1b1220fb11f3ed454891a03b0139ae94a73bfa3c0dca21e2a0f9
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user-gensrc.jar, pkg/ApiUser.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libapi_user-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --sources \
+    bazel-out/k8-fastbuild/bin/pkg/libapi_user-gensrc.jar \
+    --resources \
+    pkg/ApiUser.java:pkg/ApiUser.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libb-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:b
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 3c401fa31b455edbb7f0f8fe9a25947f229ecff3a69fd4ceb8fc39d59e56ce5a
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/B.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libb-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libb-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libb-hjar.jdeps \
+    --sources \
+    pkg/B.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:b \
+    --classpath \
+    bazel-out/cfg/bin/pkg/libc-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libb.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pkg:b
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 44f52a8ead92bd004b457e39a4336ccde2eefcc50e60ab64f35835e863df767c
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/B.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libb.jar, bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libb.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libb.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libb-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libb.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libb.jdeps \
+    --sources \
+    pkg/B.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:b \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libb.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libb-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:b
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 2f7955c8676b765d1de3c4b7a53e8fb7bd9544ff5286d1a299a423b7c8a81dfb
+  Inputs: [pkg/B.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libb-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libb-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/B.java:pkg/B.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libc-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: cde341121dd004081df2c992088ef353127f91ce3bf03742773ae5e6eecb67ae
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pkg/C.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libc-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libc-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libc-hjar.jdeps \
+    --sources \
+    pkg/C.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:c \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libc.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pkg:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 9ef9098a1ca5dedfb33ea7850f3e19f2aede0635e4d246c216d281e875c2d5c5
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/C.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libc.jar, bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libc.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libc.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libc-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libc.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libc.jdeps \
+    --sources \
+    pkg/C.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:c \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libc.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libc-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 8162aeb8b14c161799af80395fb238ed22c7b5c4dd9eb0c46c187ba3158b0257
+  Inputs: [pkg/C.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libc-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libc-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/C.java:pkg/C.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Building pkg/libempty.jar ()'
+  Mnemonic: Javac
+  Target: //pkg:empty
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: fb441d71c311c9e8fa0070322f05600366f181049dab52de351784d91c96f454
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libempty-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libempty.jar, bazel-out/k8-fastbuild/bin/pkg/libempty.jar_manifest_proto]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libempty.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libempty-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libempty.jar_manifest_proto \
+    --compress_jar \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:empty \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libempty-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:empty
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: c0778b9d2b11d97ea1e3da24ac29b16f69fa632290fec94e1b2669caa0b622b6
+  Inputs: [singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libempty-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libempty-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libgen-hjar.jar (1 source file) [for tool]'
+  Mnemonic: Turbine
+  Target: //pkg:gen
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: 3f0dcae8c157a1b959d6c60f679be95ca48dbb86ad08e3d2292e94a8382c4da8
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libgen-hjar.jar, bazel-out/k8-opt-exec/bin/pkg/libgen-hjar.jdeps, bazel-out/k8-opt-exec/bin/pkg/libgen-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libgen-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libgen-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libgen-hjar.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:gen \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pkg/libgen-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libgen.jar (1 source file) [for tool]'
+  Mnemonic: Javac
+  Target: //pkg:gen
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: 238a6a5f481365e0387f591b6a245ffa4e097b9b83dda14a27b73485bcec80d5
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libgen-native-header.jar, bazel-out/k8-opt-exec/bin/pkg/libgen.jar, bazel-out/k8-opt-exec/bin/pkg/libgen.jar_manifest_proto, bazel-out/k8-opt-exec/bin/pkg/libgen.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pkg/libgen.jar \
+    --native_header_output \
+    bazel-out/k8-opt-exec/bin/pkg/libgen-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-opt-exec/bin/pkg/libgen.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-opt-exec/bin/pkg/libgen.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:gen \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pkg/libgen.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libgen-src.jar [for tool]'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:gen
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: e169ab86da9325f046e84da5aa7df94b00d4d89f80c492f9b62c5bca95e1f4b0
+  Inputs: [pkg/proc/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pkg/libgen-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pkg/libgen-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/proc/Gen.java:pkg/proc/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libgen-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:gen
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: c4dddb1a391ffdb68da2b24658781ce7ac4c7209c43074b070a5ece4db27ae1e
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libgen-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libgen-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libgen-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libgen-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libgen-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libgen-hjar.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:gen \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libgen-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libgen.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pkg:gen
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 64ce7826cafe9ed5e683d6b1f2397e8d4ec9395a61b94efa7d0b6c178936cc30
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/proc/Gen.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libgen-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libgen.jar, bazel-out/k8-fastbuild/bin/pkg/libgen.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libgen.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libgen.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libgen-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libgen.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libgen.jdeps \
+    --sources \
+    pkg/proc/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:gen \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libgen.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libgen-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:gen
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 6ac946a06141b8337da11d09d614f7da761c0a2c0ae2c64bf32e14059997e556
+  Inputs: [pkg/proc/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libgen-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libgen-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/proc/Gen.java:pkg/proc/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Executing genrule //pkg:gensrc'
+  Mnemonic: Genrule
+  Target: //pkg:gensrc
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: c41fcfda12791c68b1a60c8688d63ed75bf926cac1340331e549d120b9ba0d41
+  Inputs: [external/bazel_tools/tools/genrule/genrule-setup.sh]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/gen.srcjar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec /bin/bash \
+    -c \
+    'source external/bazel_tools/tools/genrule/genrule-setup.sh; touch bazel-out/k8-fastbuild/bin/pkg/gen.srcjar')
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Extracting interface for jar pkg/imported.jar'
+  Mnemonic: JavaIjar
+  Target: //pkg:imported
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 07b663eced0529f390415924a2773e17bc59af1cdee202f9c894fa45a810072c
+  Inputs: [ijar, pkg/imported.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./ijar \
+    pkg/imported.jar \
+    bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar \
+    --target_label \
+    //pkg:imported)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libmixed-hjar.jar (1 source file, 1 source jar)'
+  Mnemonic: Turbine
+  Target: //pkg:mixed
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 710ace092d4d87feb08f78e241dac19a0cd653d65c0cc5c18ff9cc55de38a080
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/gen.srcjar, bazel-out/k8-fastbuild/bin/pkg/liba-tjar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/M.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libmixed-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libmixed-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libmixed-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libmixed-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libmixed-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libmixed-hjar.jdeps \
+    --sources \
+    pkg/M.java \
+    --source_jars \
+    bazel-out/cfg/bin/pkg/gen.srcjar \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:mixed \
+    --classpath \
+    bazel-out/cfg/bin/pkg/liba-tjar.jar \
+    bazel-out/cfg/bin/pkg/libb-tjar.jar \
+    bazel-out/cfg/bin/pkg/libc-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libmixed-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building Java resource jar'
+  Mnemonic: JavaResourceJar
+  Target: //pkg:mixed
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 93f51725bfe0d5379acd49cb3ac27f4835f4a2485d8366fbb2695f5c87256c65
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libmixed-class.jar, pkg/src/main/resources/r/r.txt, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libmixed.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --normalize \
+    --dont_change_compression \
+    --exclude_build_data \
+    --no_strip_module_info \
+    --output \
+    bazel-out/cfg/bin/pkg/libmixed.jar \
+    --sources \
+    bazel-out/cfg/bin/pkg/libmixed-class.jar \
+    --resources \
+    pkg/src/main/resources/r/r.txt:r/r.txt)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {supports-path-mapping: 1}
+
+action 'Building pkg/libmixed-class.jar (1 source file, 1 source jar)'
+  Mnemonic: Javac
+  Target: //pkg:mixed
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 755d9774ccdcae6a68ca5f902b2bc4ebc202dbab7284283d63d71c62ef0e45e8
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar, bazel-out/k8-fastbuild/bin/pkg/gen.srcjar, bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/M.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libmixed-class.jar, bazel-out/k8-fastbuild/bin/pkg/libmixed-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libmixed.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libmixed.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libmixed-class.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libmixed-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libmixed.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libmixed.jdeps \
+    --source_jars \
+    bazel-out/k8-fastbuild/bin/pkg/gen.srcjar \
+    --sources \
+    pkg/M.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pkg:mixed \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/liba-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/_ijar/imported/pkg/imported-ijar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libmixed.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libmixed-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:mixed
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 5209f2bb93c1a71c308b68f3ac0fb1a0d481e09652980045cc4a82dae2f39dff
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/gen.srcjar, pkg/M.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libmixed-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libmixed-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --sources \
+    bazel-out/k8-fastbuild/bin/pkg/gen.srcjar \
+    --resources \
+    pkg/M.java:pkg/M.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pkg/libstrict_off-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pkg:strict_off
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 6244cccfbeb1516cc62dde5c1a183ad5c7cff00ce1d43382b3e151a5fb1983b3
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libb-tjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/Off.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libstrict_off-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libstrict_off-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libstrict_off-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pkg/libstrict_off-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pkg/libstrict_off-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pkg/libstrict_off-hjar.jdeps \
+    --sources \
+    pkg/Off.java \
+    --javacopts \
+    --release \
+    11 \
+    -Xep:DefaultCharset:OFF \
+    -- \
+    --target_label \
+    //pkg:strict_off \
+    --classpath \
+    bazel-out/cfg/bin/pkg/libb-tjar.jar \
+    bazel-out/cfg/bin/pkg/libc-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libstrict_off-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pkg/libstrict_off.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pkg:strict_off
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 4a6be96d98610d259a4dfd21d80d135fe80f74939df9e6ef9387368289fcd7fb
+  Inputs: [bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jdeps, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pkg/Off.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libstrict_off-native-header.jar, bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jar, bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pkg/libstrict_off-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jdeps \
+    --sources \
+    pkg/Off.java \
+    --javacopts \
+    --release \
+    11 \
+    -Xep:DefaultCharset:OFF \
+    -- \
+    --target_label \
+    //pkg:strict_off \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pkg/libb-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pkg/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pkg/libstrict_off.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pkg/libstrict_off-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pkg:strict_off
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 359eec7249df0e0bc322b1f5f5f1a5358bc2484256c06fb6947fd8501c57b0b7
+  Inputs: [pkg/Off.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pkg/libstrict_off-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pkg/libstrict_off-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pkg/Off.java:pkg/Off.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pm/libapi-hjar.jar (1 source file) [for tool]'
+  Mnemonic: Turbine
+  Target: //pm:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: f7e7983b0a84ce1b8eb16e12619e719284167baa44c3ea1336025cd72d0ae9d4
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pm/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pm/libapi-hjar.jar, bazel-out/k8-opt-exec/bin/pm/libapi-hjar.jdeps, bazel-out/k8-opt-exec/bin/pm/libapi-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pm/libapi-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pm/libapi-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pm/libapi-hjar.jdeps \
+    --sources \
+    pm/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:api \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pm/libapi-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pm/libapi.jar (1 source file) [for tool]'
+  Mnemonic: Javac
+  Target: //pm:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: cc72920d048bd3fb5fa2e7cc0ab1d7017fb78e26367e33024cdc096a6bef038a
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/Gen.java]
+  Outputs: [bazel-out/k8-opt-exec/bin/pm/libapi-native-header.jar, bazel-out/k8-opt-exec/bin/pm/libapi.jar, bazel-out/k8-opt-exec/bin/pm/libapi.jar_manifest_proto, bazel-out/k8-opt-exec/bin/pm/libapi.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pm/libapi.jar \
+    --native_header_output \
+    bazel-out/k8-opt-exec/bin/pm/libapi-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-opt-exec/bin/pm/libapi.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-opt-exec/bin/pm/libapi.jdeps \
+    --sources \
+    pm/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:api \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-opt-exec/bin/pm/libapi.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libapi-src.jar [for tool]'
+  Mnemonic: JavaSourceJar
+  Target: //pm:api
+  Configuration: k8-opt-exec
+  Execution platform: @platforms//host:host
+  ActionKey: 69be0eca0e964cdce41e44bec798f88702a2b235983d9202fe6c6a2fbead7df4
+  Inputs: [pm/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-opt-exec/bin/pm/libapi-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-opt-exec/bin/pm/libapi-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/Gen.java:pm/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: 3632f46dcbd54f90de85c4be076e075bc165fb5c191ed76d4d6ae1dcef933efb
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pm/libapi-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pm:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 34492d6f956a07e758b7479944a6336a840c11410c508c83de0bdb54ca615143
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pm/Gen.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libapi-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libapi-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libapi-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pm/libapi-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pm/libapi-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pm/libapi-hjar.jdeps \
+    --sources \
+    pm/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:api \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libapi-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pm/libapi.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pm:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 7a4a43e08683fdde6a3ca4c702603f088920a15215509e7d094f487a890372a7
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/Gen.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libapi-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libapi.jar, bazel-out/k8-fastbuild/bin/pm/libapi.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libapi.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libapi.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libapi-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libapi.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libapi.jdeps \
+    --sources \
+    pm/Gen.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:api \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libapi.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libapi-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:api
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: a9397408539bc25b663fb7d339f50668c0945ba700bbf37cf883f4eef7b554a1
+  Inputs: [pm/Gen.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libapi-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libapi-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/Gen.java:pm/Gen.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pm/libc-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pm:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 970ae793573b49412ee634d836664213c1b911065d3a36bed6d65223bd3c6d4c
+  Inputs: [jdk/bin/java, jdk/lib/ct.sym, pm/C.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libc-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libc-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pm/libc-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pm/libc-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pm/libc-hjar.jdeps \
+    --sources \
+    pm/C.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:c \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libc-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building pm/libc.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pm:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 8df8592d36225223b648e30f33853ac93e40ca1e7978c5595e963985d8b0f9ad
+  Inputs: [javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/C.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libc-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libc.jar, bazel-out/k8-fastbuild/bin/pm/libc.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libc.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libc.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libc-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libc.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libc.jdeps \
+    --sources \
+    pm/C.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:c \
+    --strict_java_deps \
+    ERROR \
+    --experimental_fix_deps_tool \
+    add_dep)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libc.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libc-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:c
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 0f62b172ba1bfc9097851926476e7bfa408be1956ac14481cb0f3628f4ab7f1f
+  Inputs: [pm/C.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libc-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libc-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/C.java:pm/C.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pm/libd-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pm:d
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 584e84a0a1021ce6668a5d8cba8ac43b8f6e3b47539da60030c963017feb78d0
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pm/D.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libd-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pm/libd-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pm/libd-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pm/libd-hjar.jdeps \
+    --sources \
+    pm/D.java \
+    --javacopts \
+    --release \
+    11 \
+    '-Aout=bazel-out/cfg/bin/pm/gen.txt' \
+    -- \
+    --target_label \
+    //pm:d \
+    --classpath \
+    bazel-out/cfg/bin/pm/libc-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building Java resource jar'
+  Mnemonic: JavaResourceJar
+  Target: //pm:d
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 335b0c29ab8fd7a646a417c9cb9fb79e437806e8407a71f74bc59e0bf1ad1e17
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/gen.txt, bazel-out/k8-fastbuild/bin/pm/libd-class.jar, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libd.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --normalize \
+    --dont_change_compression \
+    --exclude_build_data \
+    --no_strip_module_info \
+    --output \
+    bazel-out/cfg/bin/pm/libd.jar \
+    --sources \
+    bazel-out/cfg/bin/pm/libd-class.jar \
+    --resources \
+    bazel-out/cfg/bin/pm/gen.txt:pm/gen.txt)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {supports-path-mapping: 1}
+
+action 'Building pm/libd-class.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pm:d
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 3005c26349c214ba280446b7175e9963b0ac276149b682be8663c43c2c9f24ac
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libc-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/D.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libd-class.jar, bazel-out/k8-fastbuild/bin/pm/libd-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libd.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libd.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libd-class.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libd-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libd.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libd.jdeps \
+    --sources \
+    pm/D.java \
+    --javacopts \
+    --release \
+    11 \
+    '-Aout=bazel-out/k8-fastbuild/bin/pm/gen.txt' \
+    -- \
+    --target_label \
+    //pm:d \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libd.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libd-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:d
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: d5d02b53da07128fae27b35cb2dcefcea30908ae2faff0ee7ead24ac0799dfd3
+  Inputs: [pm/D.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libd-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libd-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/D.java:pm/D.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Executing genrule //pm:genres'
+  Mnemonic: Genrule
+  Target: //pm:genres
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 08b69f9daafcd5ea5e55a90ec55452ddb07b9d921efa682c0760e40c83f96dd4
+  Inputs: [external/bazel_tools/tools/genrule/genrule-setup.sh]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/gen.txt]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec /bin/bash \
+    -c \
+    'source external/bazel_tools/tools/genrule/genrule-setup.sh; touch bazel-out/k8-fastbuild/bin/pm/gen.txt')
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Compiling Java headers pm/libl-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pm:l
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 2937fe0c023069fd081483583bb0a82a5083a8d03f17e861e1dc9c4e23d6cf63
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libd-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pm/L.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libl-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libl-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libl-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libl-hjar.jar \
+    --header_compilation_output \
+    bazel-out/k8-fastbuild/bin/pm/libl-tjar.jar \
+    --output_deps \
+    bazel-out/k8-fastbuild/bin/pm/libl-hjar.jdeps \
+    --sources \
+    pm/L.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:l \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libd-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libl-hjar.jdeps, local: '', supports-path-mapping: 1}
+
+action 'Building pm/libl.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pm:l
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: e2ec37bf684cd73ba86f24a8210471db90c9f93563e984600f971620b39b8be0
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/L.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libl-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libl.jar, bazel-out/k8-fastbuild/bin/pm/libl.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libl.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libl.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libl-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libl.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libl.jdeps \
+    --sources \
+    pm/L.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:l \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libl.jdeps, local: '', supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libl-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:l
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 9f810afc8c936aa9c04831a132ba1e76e21c03ebb8e8432c15ffc4a40ee8609e
+  Inputs: [pm/L.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libl-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libl-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/L.java:pm/L.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {local: ''}
+
+action 'Compiling Java headers pm/libn-hjar.jar (1 source file)'
+  Mnemonic: Turbine
+  Target: //pm:n
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: 171151d7ad2fb2136642c59a36055943dd122f63a7a06862cac5fc9d745cb569
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libd-tjar.jar, jdk/bin/java, jdk/lib/ct.sym, pm/N.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libn-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libn-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libn-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    '-Dturbine.ctSymPath=jdk/lib/ct.sym' \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/cfg/bin/pm/libn-hjar.jar \
+    --header_compilation_output \
+    bazel-out/cfg/bin/pm/libn-tjar.jar \
+    --output_deps \
+    bazel-out/cfg/bin/pm/libn-hjar.jdeps \
+    --sources \
+    pm/N.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:n \
+    --classpath \
+    bazel-out/cfg/bin/pm/libd-tjar.jar \
+    --reduce_classpath_mode \
+    NONE)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libn-hjar.jdeps, no-sandbox: '', supports-path-mapping: 1}
+
+action 'Building pm/libn.jar (1 source file)'
+  Mnemonic: Javac
+  Target: //pm:n
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: ba7b87b85d308a90f3526727ad5bd79638dc8a03225d8e2aad7265b51a8f4db0
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/N.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libn-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libn.jar, bazel-out/k8-fastbuild/bin/pm/libn.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libn.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libn.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libn-native-header.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libn.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libn.jdeps \
+    --sources \
+    pm/N.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:n \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libn.jdeps, no-sandbox: '', supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libn-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:n
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: b35d71217132580be7b37ee9fd0ca0eea0e9a4e147a83444b2b59858bba2c4e2
+  Inputs: [pm/N.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libn-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libn-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --resources \
+    pm/N.java:pm/N.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {no-sandbox: ''}
+
+action 'Compiling Java headers pm/libp-hjar.jar (1 source file) and running annotation processors (Gen)'
+  Mnemonic: JavacTurbine
+  Target: //pm:p
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: bae0818acf20dc8fd440a1466a0663108ebe032512212770a59994f39a8adb11
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, bazel-out/k8-opt-exec/bin/pm/libapi.jar, jdk/bin/java, jdk/lib/ct.sym, pm/P.java, turbine.jar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libp-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libp-hjar.jdeps, bazel-out/k8-fastbuild/bin/pm/libp-tjar.jar]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    turbine.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libp-hjar.jar \
+    --header_compilation_output \
+    bazel-out/k8-fastbuild/bin/pm/libp-tjar.jar \
+    --output_deps \
+    bazel-out/k8-fastbuild/bin/pm/libp-hjar.jdeps \
+    --sources \
+    pm/P.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:p \
+    --processors \
+    pm.Gen \
+    --processorpath \
+    bazel-out/k8-opt-exec/bin/pm/libapi.jar \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libp-hjar.jdeps, supports-path-mapping: 1}
+
+action 'Building genclass jar pm/libp-gen.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:p
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: a64f225aebd1abbeddbb38368d0a2c3d71df4a4f10dff0fd2fecabfab0b3ab38
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libp.jar, bazel-out/k8-fastbuild/bin/pm/libp.jar_manifest_proto, genclass.jar, jdk/bin/java, jdk/lib/ct.sym]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libp-gen.jar]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    genclass.jar \
+    --manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libp.jar_manifest_proto \
+    --class_jar \
+    bazel-out/k8-fastbuild/bin/pm/libp.jar \
+    --output_jar \
+    bazel-out/k8-fastbuild/bin/pm/libp-gen.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+
+action 'Building pm/libp.jar (1 source file) and running annotation processors (Gen)'
+  Mnemonic: Javac
+  Target: //pm:p
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: d746b96f804db0a512e99db73a43f1b11e783fadad39120032b8d896e4535caf
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar, bazel-out/k8-fastbuild/bin/pm/libd-hjar.jdeps, bazel-out/k8-opt-exec/bin/pm/libapi.jar, javabuilder.jar, jdk/bin/java, jdk/lib/ct.sym, pm/P.java]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libp-gensrc.jar, bazel-out/k8-fastbuild/bin/pm/libp-native-header.jar, bazel-out/k8-fastbuild/bin/pm/libp.jar, bazel-out/k8-fastbuild/bin/pm/libp.jar_manifest_proto, bazel-out/k8-fastbuild/bin/pm/libp.jdeps]
+  Environment: [LC_CTYPE=C.UTF-8, PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec jdk/bin/java \
+    -Xmx256m \
+    -jar \
+    javabuilder.jar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libp.jar \
+    --native_header_output \
+    bazel-out/k8-fastbuild/bin/pm/libp-native-header.jar \
+    --generated_sources_output \
+    bazel-out/k8-fastbuild/bin/pm/libp-gensrc.jar \
+    --output_manifest_proto \
+    bazel-out/k8-fastbuild/bin/pm/libp.jar_manifest_proto \
+    --compress_jar \
+    --output_deps_proto \
+    bazel-out/k8-fastbuild/bin/pm/libp.jdeps \
+    --processorpath \
+    bazel-out/k8-opt-exec/bin/pm/libapi.jar \
+    --processors \
+    pm.Gen \
+    --sources \
+    pm/P.java \
+    --javacopts \
+    --release \
+    11 \
+    -- \
+    --target_label \
+    //pm:p \
+    --strict_java_deps \
+    ERROR \
+    --direct_dependencies \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    --experimental_fix_deps_tool \
+    add_dep \
+    --classpath \
+    bazel-out/k8-fastbuild/bin/pm/libd-hjar.jar \
+    bazel-out/k8-fastbuild/bin/pm/libc-hjar.jar)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+  ExecutionInfo: {internal-inline-outputs: bazel-out/k8-fastbuild/bin/pm/libp.jdeps, supports-multiplex-workers: 1, supports-path-mapping: 1, supports-worker-cancellation: 1, supports-workers: 1}
+
+action 'Building source jar pm/libp-src.jar'
+  Mnemonic: JavaSourceJar
+  Target: //pm:p
+  Configuration: k8-fastbuild
+  Execution platform: @platforms//host:host
+  ActionKey: c9bdadd7006a9319d60c9f6da80320b5b3a30ed0f7fdf58517b0166626d85f9c
+  Inputs: [bazel-out/k8-fastbuild/bin/pm/libp-gensrc.jar, pm/P.java, singlejar]
+  Outputs: [bazel-out/k8-fastbuild/bin/pm/libp-src.jar]
+  Environment: [PATH=/bin:/usr/bin:/usr/local/bin]
+  Command Line: (exec ./singlejar \
+    --output \
+    bazel-out/k8-fastbuild/bin/pm/libp-src.jar \
+    --compression \
+    --normalize \
+    --exclude_build_data \
+    --warn_duplicate_resources \
+    --sources \
+    bazel-out/k8-fastbuild/bin/pm/libp-gensrc.jar \
+    --resources \
+    pm/P.java:pm/P.java \
+    --build_target \
+    None \
+    --output_jar_creator \
+    None)
+# Configuration: efa8bcbe9798606a6a36f6211c92992fc2110f7c81769b94b8be7b4f254d3d67
+# Execution platform: @@platforms//host:host
+

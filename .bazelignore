@@ -120,6 +120,7 @@ tests/fixtures/java_classpath_options/workspace
 tests/fixtures/java_expand_opts/workspace
 tests/fixtures/java_native_deps_dirs/loader
 tests/fixtures/java_native_deps_dirs/workspace
+tests/fixtures/java_path_mapping/ws
 tests/fixtures/java_plugins_alias/workspace
 tests/fixtures/java_runtime_classpath/archive
 tests/fixtures/java_runtime_classpath/workspace

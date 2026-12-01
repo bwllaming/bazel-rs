@@ -174,21 +174,32 @@ impl JavaCompileSpec {
             .collect())
     }
 
+    /// One attempt's spawn: the reduced or the full classpath; under path
+    /// mapping (`mapping`: the action's, crate::path_mapping) the command
+    /// lines expanded with the StrippingPathMapper (the mapped flags and
+    /// executable, the classpath and `--deps_artifacts` artifacts mapped,
+    /// the parameter files at their mapped paths), the inputs staged at and
+    /// the outputs produced at their mapped paths (JavaCompileAction
+    /// .getReducedSpawn/getFullSpawn with PathMappers.create).
     pub(crate) fn attempt(
         &self,
         logical: &Action,
         reduced: &[PathBuf],
         fallback: bool,
+        mapping: Option<&crate::action::PathMapping>,
     ) -> Result<Action, String> {
+        let path = |path: &PathBuf| {
+            let text = path.to_string_lossy();
+            match mapping {
+                Some(_) => crate::path_mapping::strip(&text).into_owned(),
+                None => text.into_owned(),
+            }
+        };
         let classpath = if fallback { &self.classpath } else { reduced };
         let mut cp = Vec::new();
         if !classpath.is_empty() {
             cp.push("--classpath".to_owned());
-            cp.extend(
-                classpath
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned()),
-            );
+            cp.extend(classpath.iter().map(path));
         }
         match self.mode {
             ClasspathMode::Bazel => cp.extend([
@@ -203,15 +214,11 @@ impl JavaCompileSpec {
             ClasspathMode::BazelNoFallback => {
                 cp.extend(["--reduce_classpath_mode".to_owned(), "NONE".to_owned()]);
             }
-            mode => cp.extend(
-                mode.full_classpath_flags(
-                    &self
-                        .dependency_jdeps
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>(),
-                ),
-            ),
+            mode => {
+                cp.extend(mode.full_classpath_flags(
+                    &self.dependency_jdeps.iter().map(path).collect::<Vec<_>>(),
+                ))
+            }
         }
         let part = |args| Part {
             groups: vec![Group::Strings(args)],
@@ -223,14 +230,31 @@ impl JavaCompileSpec {
                 flags_only: false,
             }),
         };
+        let flags = mapping
+            .and_then(|mapping| mapping.java_flags.clone())
+            .unwrap_or_else(|| self.flags.clone());
+        let executable = match mapping {
+            Some(_) => crate::action::mapped_arguments(logical),
+            None => crate::action::arguments(logical),
+        };
         let spec = CommandLineSpec {
-            executable: crate::action::arguments(logical),
-            parts: vec![part(self.flags.clone()), part(cp)],
+            executable: executable.clone(),
+            parts: vec![part(flags), part(cp)],
             primary_output: logical.outputs[0].to_string_lossy().into_owned(),
             max_length: crate::command_line::MIN_PARAM_FILE_SIZE,
         };
-        let (arguments, files) = spec.expand(None)?;
+        let (arguments, files) = match mapping {
+            Some(_) => spec.expand_mapped(None, &executable, false)?,
+            None => spec.expand(None)?,
+        };
         let mut action = logical.clone();
+        if let Some(mapping) = mapping {
+            action.program = mapping.program.clone().or_else(|| logical.program.clone());
+            if let Some(mapped) = &mapping.arguments {
+                action.arguments = mapped.clone();
+            }
+            action.extra.path_mapping = None;
+        }
         action
             .arguments
             .extend(arguments.iter().map(crate::interner::IStr::from));
@@ -249,6 +273,24 @@ impl JavaCompileSpec {
         action
             .inputs
             .retain(|(_, dest)| selected.contains(dest.as_path()));
+        if mapping.is_some() {
+            // Colliding inputs have equal contents (StrippingPathMapper
+            // .isPathStrippable): the first is staged.
+            let mut seen = HashSet::new();
+            action.inputs = std::mem::take(&mut action.inputs)
+                .into_iter()
+                .map(|(source, dest)| {
+                    let mapped = crate::path_mapping::strip_path(&dest).into_owned();
+                    (source, crate::shared_path::SharedPath::from(mapped))
+                })
+                .filter(|(_, dest)| seen.insert(dest.clone()))
+                .collect();
+            action.outputs = action
+                .outputs
+                .iter()
+                .map(|output| crate::path_mapping::strip_path(output).into_owned())
+                .collect();
+        }
         Ok(action)
     }
 }
