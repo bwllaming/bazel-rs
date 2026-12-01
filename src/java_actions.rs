@@ -260,13 +260,14 @@ fn tool_command<'v>(
             .ok_or_else(|| type_error(function, "java_executable_exec_path", java, "string"))?;
         let jvm_opt = field(toolchain, "jvm_opt", heap)?;
         strings_for(function, jvm_opt, "jvm_opt")?;
-        line.add(java)
+        line.add_path(java)
             .add_bare_set(&command::node(jvm_opt).expect("checked depset"))
             .add_bare_set(&options)
             .add("-jar")
-            .add(executable.path.clone());
+            .add_path(executable.path.clone());
     } else {
-        line.add(executable.path.clone()).add_bare_set(&options);
+        line.add_path(executable.path.clone())
+            .add_bare_set(&options);
     }
     Ok((line, inputs))
 }
@@ -503,19 +504,15 @@ pub(crate) fn create_header<'v>(
     let (executable, tool_inputs) = tool_command(HEADER, tool, toolchain, None, heap)?;
     let mut flags = command::Line::default();
     flags
-        .add_opt("--output", Some(&output.path))
-        .add_opt("--header_compilation_output", Some(&tjar.path))
-        .add_opt("--output_deps", Some(&jdeps.path))
+        .add_path_opt("--output", Some(&output.path))
+        .add_path_opt("--header_compilation_output", Some(&tjar.path))
+        .add_path_opt("--output_deps", Some(&jdeps.path))
         .add_set("--bootclasspath", &boot.1)
         .add_paths("--sources", &sources)
         .add_paths("--source_jars", &source_jars)
         .add_opt("--injecting_rule_kind", injecting);
     if !options.is_empty() {
-        flags.add("--javacopts");
-        for option in &options {
-            flags.add(option.clone());
-        }
-        flags.add("--");
+        flags.add("--javacopts").add_list(&options).add("--");
     }
     flags.add_target_label(&target);
     let mut mandatory = unique(
@@ -651,11 +648,26 @@ pub(crate) fn create_header<'v>(
                     &key_info,
                     true,
                 )),
+                path_mapping_key: true,
                 execution_info: Some(display_info),
                 ..Default::default()
             });
         }
         let launcher = executable.expand();
+        // JavaCompileAction's spawns expand their command lines with the
+        // StrippingPathMapper (crate::action::java maps the classpath).
+        let path_mapping = context.path_mapping.strip.then(|| {
+            Box::new(crate::action::PathMapping {
+                java_flags: Some(flags.expand_mapped()),
+                ..spawn_mapping(
+                    &launcher,
+                    &[],
+                    &executable.expand_mapped(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            })
+        });
         let paths = |files: &[File]| files.iter().map(|f| f.path.clone().into()).collect();
         let outputs = vec![output.clone(), jdeps.clone(), tjar];
         context
@@ -680,6 +692,7 @@ pub(crate) fn create_header<'v>(
                         mandatory_inputs: paths(&mandatory),
                         output_jdeps: Some(jdeps.path.clone().into()),
                     })),
+                    path_mapping,
                     ..Default::default()
                 },
                 shell_pad: false,
@@ -697,8 +710,26 @@ pub(crate) fn create_header<'v>(
         return Ok(Value::new_none());
     }
     // The direct classpath: the header direct dependencies when present (or
-    // when there is no classpath), else the classpath.
-    let classpath_node = if !header_deps_node.empty || classpath_node.empty {
+    // when there is no classpath), else the classpath. The former's paths
+    // in Turbine's `.jdeps` come from the transitive classpath, the
+    // additional artifacts for path mapping (JavaHeaderCompileAction
+    // .Builder.build).
+    let header_direct = !header_deps_node.empty || classpath_node.empty;
+    let additional_artifacts: Vec<String> = if header_direct && context.path_mapping.strip {
+        Depset {
+            node: Arc::clone(&classpath_node),
+        }
+        .flatten()
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::File(file) => Some(file.path.clone()),
+            _ => None,
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let classpath_node = if header_direct {
         header_deps_node
     } else {
         classpath_node
@@ -719,22 +750,35 @@ pub(crate) fn create_header<'v>(
     .collect();
     let inputs = unique(mandatory.into_iter().chain(classpath.iter().cloned()));
     let launcher = executable.expand();
-    let spec = CommandLineSpec {
-        executable: launcher.clone(),
-        parts: vec![Part {
-            groups: vec![Group::Strings(flags.expand())],
-            flag_per_line: false,
-            param: Some(ParamFileInfo {
-                flag_format: "@%s".to_owned(),
-                always: false,
-                file_type: ParamFileType::Unquoted,
-                flags_only: false,
-            }),
-        }],
-        primary_output: output.path.clone(),
-        max_length: crate::command_line::MIN_PARAM_FILE_SIZE,
-    };
+    let spec = param_spec(
+        launcher.clone(),
+        flags.expand(),
+        ParamFileType::Unquoted,
+        &output.path,
+    );
     let (arguments, param_files) = spec.expand(None).map_err(failure)?;
+    // A SpawnAction with the configuration's output paths mode: its spawn
+    // and `getArguments` expand with the StrippingPathMapper; its `.jdeps`
+    // is unmapped after the spawn (afterExecute).
+    let path_mapping = if context.path_mapping.strip {
+        let mapped_launcher = executable.expand_mapped();
+        let spec = param_spec(
+            mapped_launcher.clone(),
+            flags.expand_mapped(),
+            ParamFileType::Unquoted,
+            &output.path,
+        );
+        let (mapped, files) = spec
+            .expand_mapped(None, &mapped_launcher, false)
+            .map_err(failure)?;
+        Some(Box::new(crate::action::PathMapping {
+            additional_artifacts,
+            rewrite_jdeps: Some(jdeps.path.clone()),
+            ..spawn_mapping(&launcher, &arguments, &mapped_launcher, mapped, files)
+        }))
+    } else {
+        None
+    };
     let mut meta = None;
     if capturing {
         // SpawnAction.getExecutionInfo: the sorted execution info, then
@@ -745,9 +789,16 @@ pub(crate) fn create_header<'v>(
         key_info.push(("internal-inline-outputs".to_owned(), jdeps.path.clone()));
         let mut all = launcher.clone();
         all.extend(flags.expand());
+        let mapped_all = path_mapping.is_some().then(|| {
+            let mut all = executable.expand_mapped();
+            all.extend(flags.expand_mapped());
+            all.into()
+        });
         meta = Some(crate::aquery::Meta {
             progress: Some(progress),
             arguments: Some(all.into()),
+            mapped_arguments: mapped_all,
+            path_mapping_key: true,
             compute_key: Some(command::spawn_key(
                 &[
                     (&executable, None),
@@ -780,6 +831,7 @@ pub(crate) fn create_header<'v>(
                 param_files,
                 inherited_environment: environment.inherited,
                 execution_info: std::mem::take(&mut execution_info),
+                path_mapping,
                 ..Default::default()
             },
             shell_pad: false,
@@ -816,6 +868,63 @@ fn attach_meta(context: &Context, output: &File, meta: crate::aquery::Meta) {
         .find(|action| action.action.outputs.contains(&output))
     {
         registered.action.extra.aquery = Some(Arc::new(meta));
+    }
+}
+
+/// The path mapping of a native Java spawn of a `strip` configuration
+/// (crate::path_mapping; the class creates its StrippingPathMapper with
+/// PathMappers.create): its executable part `launcher` and the arguments
+/// after it, mapped beside the unmapped ones, with the command line's
+/// mapped parameter files.
+fn spawn_mapping(
+    launcher: &[String],
+    arguments: &[String],
+    mapped_launcher: &[String],
+    mapped_arguments: Vec<String>,
+    param_files: Vec<(std::path::PathBuf, Vec<u8>)>,
+) -> crate::action::PathMapping {
+    let rest: Vec<String> = mapped_launcher
+        .iter()
+        .skip(1)
+        .cloned()
+        .chain(mapped_arguments)
+        .collect();
+    let unchanged = rest
+        .iter()
+        .eq(launcher.iter().skip(1).chain(arguments.iter()));
+    crate::action::PathMapping {
+        program: (mapped_launcher.first() != launcher.first())
+            .then(|| mapped_launcher.first().cloned())
+            .flatten(),
+        arguments: (!unchanged).then(|| crate::interner::IStr::all(rest)),
+        replaces: param_files.len(),
+        param_files,
+        ..Default::default()
+    }
+}
+
+/// A spawn's single command line part of strings, in a parameter file
+/// above the threshold (CommandLines.expand, `@%s`).
+fn param_spec(
+    launcher: Vec<String>,
+    flags: Vec<String>,
+    file_type: ParamFileType,
+    primary_output: &str,
+) -> CommandLineSpec {
+    CommandLineSpec {
+        executable: launcher,
+        parts: vec![Part {
+            groups: vec![Group::Strings(flags)],
+            flag_per_line: false,
+            param: Some(ParamFileInfo {
+                flag_format: "@%s".to_owned(),
+                always: false,
+                file_type,
+                flags_only: false,
+            }),
+        }],
+        primary_output: primary_output.to_owned(),
+        max_length: crate::command_line::MIN_PARAM_FILE_SIZE,
     }
 }
 

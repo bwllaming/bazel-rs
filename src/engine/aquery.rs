@@ -1198,12 +1198,18 @@ impl Engine {
                 // outputs collide by path (getArguments creates the mapper
                 // without input metadata).
                 let path_mapped = crate::action::path_mapping_effective(action);
+                let additional = action
+                    .extra
+                    .path_mapping
+                    .as_deref()
+                    .map_or(&[][..], |mapping| &mapping.additional_artifacts[..]);
                 let mapped_arguments = meta.mapped_arguments.as_ref().filter(|_| {
                     path_mapped
                         && crate::path_mapping::strippable_by_paths(
                             listed()
                                 .iter()
                                 .map(String::as_str)
+                                .chain(additional.iter().map(String::as_str))
                                 .chain(action.outputs.iter().filter_map(|path| path.to_str())),
                         )
                 });
@@ -1293,7 +1299,14 @@ impl Engine {
                     execution_info: &record.execution_info,
                     path_mapped,
                 };
+                let suffixed;
                 let kind = match &meta.compute_key {
+                    // PathMappers.addToFingerprint of a native Java action
+                    // whose effective output paths mode is STRIP.
+                    Some(bytes) if meta.path_mapping_key && path_mapped => {
+                        suffixed = [&bytes[..], &crate::aquery_key::path_mapping_suffix()].concat();
+                        KeyKind::Encoded(&suffixed)
+                    }
                     Some(bytes) => KeyKind::Encoded(bytes),
                     None => spawn,
                 };

@@ -98,7 +98,9 @@ pub const MAGIC: &[u8; 8] = b"BZRSPLN1";
 // its precompiler's runfiles tree).
 // 12: path mapping (crate::path_mapping): Args groups and deferred vectors
 // carry their mapped values, actions their mapped command line.
-pub const FORMAT: u32 = 12;
+// 13: an action's path mapping carries the native Java actions' additional
+// artifacts, `.jdeps` rewrite and mapped compiler flags.
+pub const FORMAT: u32 = 13;
 /// Actions per NODES section (fixed: the encoding must not depend on the
 /// machine).
 pub const CHUNK: usize = 1024;
@@ -2147,6 +2149,9 @@ mod tests {
                     replaces: 1,
                     error: Some("map_each failed".into()),
                     write_content: Some(vec![0, 1]),
+                    additional_artifacts: vec!["bazel-out/k8/bin/pkg/x.jar".into()],
+                    rewrite_jdeps: Some("bazel-out/k8/bin/pkg/x.jdeps".into()),
+                    java_flags: Some(vec!["--output".into()]),
                 })),
                 execution_info_modifiers: Some(vec!["Genrule=+x".to_owned()].into()),
             },

@@ -22,7 +22,15 @@ const JAVA_COMPILE_GUID: &str = "e423747c-2827-49e6-b961-f6c08c10bb51";
 #[derive(Clone, Debug)]
 pub(crate) enum Arg {
     Str(String),
+    /// An artifact (`addExecPath`) or a PathFragment (`addPath`): its path,
+    /// mapped under path mapping (StrippingPathMapper.getMappedExecPathString
+    /// / `map`: an output path's configuration segment).
+    Path(String),
     Set(Arc<DepsetNode>),
+    /// An Iterable of strings (`addObject(list)`): under path mapping a Java
+    /// action's mapper strips the values after `--javacopts` or
+    /// `--resources` heuristically (StrippingPathMapper.getMapFn).
+    List(Vec<String>),
     Prefix(String, String),
 }
 
@@ -74,9 +82,37 @@ impl Line {
         self
     }
 
+    /// `addExecPaths(arg, Collection<Artifact>)`: the flag only for a
+    /// non-empty collection.
     pub(crate) fn add_paths(&mut self, flag: &str, files: &[File]) -> &mut Self {
-        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-        self.add_all(flag, &paths)
+        if !files.is_empty() {
+            self.add(flag);
+            for file in files {
+                self.add_path(file.path.clone());
+            }
+        }
+        self
+    }
+
+    /// `addExecPath(artifact)` / `addPath(PathFragment)`.
+    pub(crate) fn add_path(&mut self, path: impl Into<String>) -> &mut Self {
+        self.0.push(Arg::Path(path.into()));
+        self
+    }
+
+    /// `addExecPath(arg, artifact)` / `addPath(arg, PathFragment)`: nothing
+    /// when null.
+    pub(crate) fn add_path_opt(&mut self, flag: &str, path: Option<&str>) -> &mut Self {
+        if let Some(path) = path {
+            self.add(flag).add_path(path);
+        }
+        self
+    }
+
+    /// `addObject(list)`: one Iterable of strings.
+    pub(crate) fn add_list(&mut self, values: &[String]) -> &mut Self {
+        self.0.push(Arg::List(values.to_vec()));
+        self
     }
 
     /// `addExecPaths(arg, NestedSet)`: the flag only for a non-empty set.
@@ -114,10 +150,59 @@ impl Line {
         let mut out = Vec::new();
         for arg in &self.0 {
             match arg {
-                Arg::Str(text) => out.push(text.clone()),
+                Arg::Str(text) | Arg::Path(text) => out.push(text.clone()),
                 Arg::Set(node) => out.extend(set_strings(node)),
+                Arg::List(values) => out.extend(values.iter().cloned()),
                 Arg::Prefix(prefix, value) => out.push(format!("{prefix}{value}")),
             }
+        }
+        out
+    }
+
+    /// CustomCommandLine.arguments with a Java action's StrippingPathMapper
+    /// (crate::path_mapping): artifacts and paths with their configuration
+    /// segment replaced, the strings of an Iterable after `--javacopts` or
+    /// `--resources` (the previous scalar string argument) stripped
+    /// heuristically, every other string unchanged.
+    pub(crate) fn expand_mapped(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut previous: Option<&str> = None;
+        for arg in &self.0 {
+            match arg {
+                Arg::Str(text) => out.push(text.clone()),
+                Arg::Path(path) => out.push(crate::path_mapping::strip(path).into_owned()),
+                Arg::Set(node) => {
+                    let heuristic = matches!(previous, Some("--javacopts" | "--resources"));
+                    let set = Depset {
+                        node: Arc::clone(node),
+                    };
+                    for item in set.flatten() {
+                        match item {
+                            Item::File(file) if !file.is_source => {
+                                out.push(crate::path_mapping::strip(&file.path).into_owned());
+                            }
+                            Item::String(text) if heuristic => out
+                                .push(crate::path_mapping::strip_heuristically(text).into_owned()),
+                            item => out.extend(item_string(item)),
+                        }
+                    }
+                }
+                Arg::List(values) => {
+                    let heuristic = matches!(previous, Some("--javacopts" | "--resources"));
+                    out.extend(values.iter().map(|value| {
+                        if heuristic {
+                            crate::path_mapping::strip_heuristically(value).into_owned()
+                        } else {
+                            value.clone()
+                        }
+                    }));
+                }
+                Arg::Prefix(prefix, value) => out.push(format!("{prefix}{value}")),
+            }
+            previous = match arg {
+                Arg::Str(text) => Some(text),
+                _ => None,
+            };
         }
         out
     }
@@ -126,8 +211,15 @@ impl Line {
     pub(crate) fn fingerprint(&self, fp: &mut Fingerprint<Vec<u8>>) {
         for arg in &self.0 {
             match arg {
-                Arg::Str(text) => {
+                Arg::Str(text) | Arg::Path(text) => {
                     fp.string(text);
+                }
+                // CustomCommandLine.addToFingerprint of an Iterable: each
+                // value's string.
+                Arg::List(values) => {
+                    for value in values {
+                        fp.string(value);
+                    }
                 }
                 Arg::Set(node) => {
                     let mut expand = |item: &Item, fp: &mut Fingerprint<Vec<u8>>| {

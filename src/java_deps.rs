@@ -184,6 +184,108 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Dependencies<'_>, String> {
     read().map_err(|error| format!("invalid Java .jdeps: {error}"))
 }
 
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// JavaCompileAction.createFullOutputDeps's rewrite of a path-mapped
+/// `.jdeps` (crate::path_mapping): every Dependency.path replaced by
+/// `map(path)` (its unmapped exec path, or the path itself), the message
+/// otherwise unchanged. Genuine re-serializes the parsed message
+/// (`Deps.Dependencies.newBuilder(...).build().writeTo`): known fields in
+/// field-number order, then unknown fields — the input's own layout for
+/// the canonical messages JavaBuilder and Turbine write (protobuf-java),
+/// which this rewrite keeps field by field. `None`: no dependencies (the
+/// file is left as it is).
+pub(crate) fn rewrite(
+    bytes: &[u8],
+    mut map: impl FnMut(&str) -> Result<String, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    if parse(bytes)?.paths.is_empty() {
+        return Ok(None);
+    }
+    let mut budget = MAX_FIELDS;
+    let mut reader = Reader::new(bytes);
+    let mut out = Vec::with_capacity(bytes.len());
+    while let Some((number, wire)) = reader.tag(&mut budget)? {
+        let start = reader.offset;
+        if (number, wire) != (1, 2) {
+            reader.skip(number, wire, 0, &mut budget)?;
+            put_varint(&mut out, u64::from(number << 3 | u32::from(wire)));
+            out.extend_from_slice(&bytes[start..reader.offset]);
+            continue;
+        }
+        let dependency = reader.bytes()?;
+        let mut inner = Reader::new(dependency);
+        let mut rewritten = Vec::with_capacity(dependency.len());
+        while let Some((number, wire)) = inner.tag(&mut budget)? {
+            let start = inner.offset;
+            if (number, wire) == (1, 2) {
+                let path = std::str::from_utf8(inner.bytes()?).map_err(|_| {
+                    "invalid UTF-8 Dependency.path is not supported by the native profile"
+                        .to_owned()
+                })?;
+                let path = map(path)?;
+                rewritten.push(10);
+                put_varint(&mut rewritten, path.len() as u64);
+                rewritten.extend_from_slice(path.as_bytes());
+            } else {
+                inner.skip(number, wire, 1, &mut budget)?;
+                put_varint(&mut rewritten, u64::from(number << 3 | u32::from(wire)));
+                rewritten.extend_from_slice(&dependency[start..inner.offset]);
+            }
+        }
+        out.push(10);
+        put_varint(&mut out, rewritten.len() as u64);
+        out.extend_from_slice(&rewritten);
+    }
+    Ok(Some(out))
+}
+
+/// The unmapping of JavaCompileAction.createFullOutputDeps over an
+/// action's generated inputs (and its additional artifacts for path
+/// mapping): each mapped path (`bazel-out/cfg/...`) back to the first
+/// such input's exec path. A dependency path below the output root that
+/// is neither a mapped path nor an input's own fails, as in genuine
+/// ("Missing original path for mapped path"); any other path stays.
+pub(crate) struct Unmapping {
+    original: std::collections::HashMap<String, String>,
+    unmapped: std::collections::HashSet<String>,
+}
+
+impl Unmapping {
+    pub(crate) fn of<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut original = std::collections::HashMap::new();
+        let mut unmapped = std::collections::HashSet::new();
+        for path in paths {
+            if crate::path_mapping::collision_key(path).is_none() {
+                continue;
+            }
+            unmapped.insert(path.to_owned());
+            original
+                .entry(crate::path_mapping::strip(path).into_owned())
+                .or_insert_with(|| path.to_owned());
+        }
+        Self { original, unmapped }
+    }
+
+    pub(crate) fn unmap(&self, path: &str, jdeps: &str) -> Result<String, String> {
+        if let Some(original) = self.original.get(path) {
+            return Ok(original.clone());
+        }
+        if crate::path_mapping::collision_key(path).is_some() && !self.unmapped.contains(path) {
+            return Err(format!(
+                "Missing original path for mapped path {path} in {jdeps}"
+            ));
+        }
+        Ok(path.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +369,56 @@ mod tests {
                 "same.jar"
             ]
         );
+    }
+
+    #[test]
+    fn rewrite_unmaps_dependency_paths_and_keeps_the_rest() {
+        let mut bytes = Vec::new();
+        for (path, kind) in [
+            ("bazel-out/cfg/bin/a/liba-hjar.jar", 0u8),
+            ("external/r/x.jar", 1),
+            ("bazel-out/k8-opt/bin/b.jar", 2),
+        ] {
+            let mut dependency = vec![10, path.len() as u8];
+            dependency.extend(path.as_bytes());
+            dependency.extend([16, kind]);
+            bytes.extend([10, dependency.len() as u8]);
+            bytes.extend(dependency);
+        }
+        bytes.extend([18, 3, b'r', b'u', b'l']);
+        bytes.extend([32, 1]);
+        let unmapping = Unmapping::of([
+            "bazel-out/k8-fastbuild/bin/a/liba-hjar.jar",
+            "bazel-out/k8-opt/bin/a/liba-hjar.jar",
+            "bazel-out/k8-opt/bin/b.jar",
+            "pkg/A.java",
+        ]);
+        let rewritten = rewrite(&bytes, |path| unmapping.unmap(path, "x.jdeps"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parse(&rewritten).unwrap().paths,
+            [
+                "bazel-out/k8-fastbuild/bin/a/liba-hjar.jar",
+                "external/r/x.jar",
+                "bazel-out/k8-opt/bin/b.jar"
+            ]
+        );
+        assert!(rewritten.ends_with(&[18, 3, b'r', b'u', b'l', 32, 1]));
+        // The identity rewrite reproduces the bytes.
+        assert_eq!(
+            rewrite(&bytes, |path| Ok(path.to_owned()))
+                .unwrap()
+                .unwrap(),
+            bytes
+        );
+        assert!(
+            unmapping
+                .unmap("bazel-out/cfg/bin/unknown.jar", "x.jdeps")
+                .unwrap_err()
+                .contains("Missing original path")
+        );
+        assert_eq!(rewrite(&[40, 1], |_| unreachable!()).unwrap(), None);
     }
 
     #[test]

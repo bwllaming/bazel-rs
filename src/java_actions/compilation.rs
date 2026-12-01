@@ -408,34 +408,30 @@ pub(crate) fn create_compilation<'v>(
     let outputs = unique(outputs);
     let mut flags = command::Line::default();
     flags
-        .add_opt("--output", Some(&output.path))
-        .add_opt(
+        .add_path_opt("--output", Some(&output.path))
+        .add_path_opt(
             "--native_header_output",
             native_header.as_ref().map(|f| f.path.as_str()),
         )
-        .add_opt(
+        .add_path_opt(
             "--generated_sources_output",
             gen_source.as_ref().map(|f| f.path.as_str()),
         )
-        .add_opt("--output_manifest_proto", Some(&manifest.path))
+        .add_path_opt("--output_manifest_proto", Some(&manifest.path))
         .add("--compress_jar")
-        .add_opt(
+        .add_path_opt(
             "--output_deps_proto",
             jdeps.as_ref().map(|f| f.path.as_str()),
         )
         .add_set("--bootclasspath", &boot.jars_node)
-        .add_opt("--system", boot.system_path.as_deref())
+        .add_path_opt("--system", boot.system_path.as_deref())
         .add_paths("--sourcepath", &sourcepath)
         .add_set("--processorpath", &plugins.jars_node)
         .add_set("--processors", &plugins.classes_node)
         .add_paths("--source_jars", &source_jars)
         .add_paths("--sources", &sources);
     if !options.is_empty() {
-        flags.add("--javacopts");
-        for option in &options {
-            flags.add(option.clone());
-        }
-        flags.add("--");
+        flags.add("--javacopts").add_list(&options).add("--");
     }
     flags
         .add_target_label(&target)
@@ -526,12 +522,28 @@ pub(crate) fn create_compilation<'v>(
                 &key_info,
                 jdeps.is_some(),
             )),
+            path_mapping_key: true,
             execution_info: Some(display_info),
             ..Default::default()
         }
     });
     let paths = |files: &[File]| files.iter().map(|f| f.path.clone().into()).collect();
     let launcher = executable.expand();
+    // JavaCompileAction's spawns expand their command lines with the
+    // StrippingPathMapper (crate::action::java maps the classpath);
+    // `getArguments` (aquery, `Target.actions`) has no mapper.
+    let path_mapping = context.path_mapping.strip.then(|| {
+        Box::new(crate::action::PathMapping {
+            java_flags: Some(flags.expand_mapped()),
+            ..super::spawn_mapping(
+                &launcher,
+                &[],
+                &executable.expand_mapped(),
+                Vec::new(),
+                Vec::new(),
+            )
+        })
+    });
     context
         .register_action(Registration {
             outputs,
@@ -554,6 +566,7 @@ pub(crate) fn create_compilation<'v>(
                     mandatory_inputs: paths(&mandatory),
                     output_jdeps: jdeps.map(|f| f.path.clone().into()),
                 })),
+                path_mapping,
                 ..Default::default()
             },
             shell_pad: false,

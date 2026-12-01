@@ -73,6 +73,11 @@ pub struct Meta {
     /// A native action class's `computeKey` stream, encoded at registration
     /// (CppCompileAction; crate::cc_actions).
     pub compute_key: Option<Vec<u8>>,
+    /// The class's `computeKey` ends with PathMappers.addToFingerprint
+    /// (the native Java actions, crate::java_actions): aquery appends
+    /// [`crate::aquery_key::path_mapping_suffix`] to [`Self::compute_key`]
+    /// when the spawn's effective output paths mode is STRIP.
+    pub path_mapping_key: bool,
     /// A Starlark spawn's inputs in their NestedSet order (inputs, then
     /// tools; crate::print_action's SpawnInfo.input_file, by exec path):
     /// the Files, not their paths as strings (every PyCompile action lists

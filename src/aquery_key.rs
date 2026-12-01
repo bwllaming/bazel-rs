@@ -566,6 +566,17 @@ fn finish(
     fp.hex()
 }
 
+/// PathMappers.addToFingerprint of an action whose effective output paths
+/// mode is STRIP and whose additional artifacts for path mapping are
+/// empty: StrippingPathMapper.GUID, then EMPTY_SET_DIGEST — what a native
+/// Java action class appends to its encoded `computeKey` stream
+/// (JavaCompileAction, SpawnAction; crate::java_actions).
+pub fn path_mapping_suffix() -> Vec<u8> {
+    let mut fp = Fingerprint::<Vec<u8>>::default();
+    fp.string(crate::path_mapping::GUID).int(EMPTY_SET_DIGEST);
+    fp.into_inner()
+}
+
 /// The class-specific `computeKey` input of one action.
 #[derive(Clone, Debug)]
 pub enum KeyKind<'a> {

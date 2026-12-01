@@ -514,6 +514,19 @@ pub struct PathMapping {
     /// (its [`WriteAction::content`] stays the unmapped command line,
     /// which `Target.actions` shows).
     pub write_content: Option<Vec<u8>>,
+    /// Action.getAdditionalArtifactsForPathMapping (a direct-classpath
+    /// Turbine's full classpath, JavaHeaderCompileAction): artifacts that
+    /// are no inputs but take part in the collision check
+    /// (StrippingPathMapper.isPathStrippable) and the `.jdeps` unmapping.
+    pub additional_artifacts: Vec<String>,
+    /// The `.jdeps` output a mapped spawn's action rewrites from mapped to
+    /// unmapped paths before publishing it (JavaHeaderCompileAction
+    /// .afterExecute; crate::java_deps::rewrite). A Java compilation
+    /// decides by its classpath mode (crate::action::java).
+    pub rewrite_jdeps: Option<String>,
+    /// A Java compilation's mapped flags (its JavaCompileSpec::flags under
+    /// the StrippingPathMapper; crate::action::java maps its classpath).
+    pub java_flags: Option<Vec<String>>,
 }
 
 impl PathMapping {
@@ -531,16 +544,13 @@ impl PathMapping {
                 arguments: (mapped != arguments).then(|| crate::interner::IStr::all(mapped)),
                 param_files,
                 replaces,
-                error: None,
-                write_content: None,
+                ..Self::default()
             },
             Err(error) => Self {
                 program,
-                arguments: None,
-                param_files: Vec::new(),
                 replaces,
                 error: Some(error),
-                write_content: None,
+                ..Self::default()
             },
         }
     }

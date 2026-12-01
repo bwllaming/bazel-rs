@@ -395,8 +395,9 @@ fn analysis_mapped(registered: &RegisteredAction) -> bool {
         && crate::path_mapping::strippable_by_paths(
             inputs
                 .iter()
-                .chain(&registered.outputs)
-                .map(|file| file.path.as_str()),
+                .map(|file| file.path.as_str())
+                .chain(mapping.additional_artifacts.iter().map(String::as_str))
+                .chain(registered.outputs.iter().map(|file| file.path.as_str())),
         )
 }
 

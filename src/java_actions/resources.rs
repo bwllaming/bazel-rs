@@ -173,17 +173,22 @@ pub(super) fn register<'v>(
         .add("--dont_change_compression")
         .add("--exclude_build_data")
         .add("--no_strip_module_info")
-        .add_opt("--output", Some(&output.path))
+        .add_path_opt("--output", Some(&output.path))
         .add_set("--sources", &jars_node);
     if !entries.is_empty() {
-        line.add("--resources");
-        for (path, resource) in &entries {
-            line.add(if path == &resource.path {
-                resource.path.clone()
-            } else {
-                format!("{}:{path}", resource.path)
-            });
-        }
+        // ResourceJarActionBuilder.addResources: one Iterable of
+        // `exec path[:resource path]` strings.
+        let values: Vec<String> = entries
+            .iter()
+            .map(|(path, resource)| {
+                if path == &resource.path {
+                    resource.path.clone()
+                } else {
+                    format!("{}:{path}", resource.path)
+                }
+            })
+            .collect();
+        line.add("--resources").add_list(&values);
     }
     line.add_paths("--classpath_resources", classpath_resources);
     let flags = line.expand();
@@ -193,6 +198,9 @@ pub(super) fn register<'v>(
     } else {
         format!("./{}", executable.path)
     };
+    // The executable under path mapping (an output path's configuration
+    // segment; a callable `./x` is no output path).
+    let mapped_callable = crate::path_mapping::strip(&callable).into_owned();
     let meta = crate::aquery::capturing().then(|| {
         let mut key_info: BTreeMap<String, String> = context
             .propagated_tags
@@ -222,25 +230,45 @@ pub(super) fn register<'v>(
                 &command::KeyEnvironment::of(context, &[], true),
                 &key_info,
             )),
+            path_mapping_key: true,
+            mapped_arguments: context.path_mapping.strip.then(|| {
+                let mut arguments = vec![mapped_callable.clone()];
+                arguments.extend(line.expand_mapped());
+                arguments.into()
+            }),
             ..Default::default()
         }
     });
-    let spec = CommandLineSpec {
-        executable: vec![callable.clone()],
-        parts: vec![Part {
-            groups: vec![Group::Strings(flags)],
-            flag_per_line: false,
-            param: Some(ParamFileInfo {
-                flag_format: "@%s".into(),
-                always: false,
-                file_type: ParamFileType::Shell,
-                flags_only: false,
-            }),
-        }],
-        primary_output: output.path.clone(),
-        max_length: crate::command_line::MIN_PARAM_FILE_SIZE,
-    };
+    let spec = super::param_spec(
+        vec![callable.clone()],
+        flags,
+        ParamFileType::Shell,
+        &output.path,
+    );
     let (arguments, param_files) = spec.expand(None).map_err(failure)?;
+    // A SpawnAction with the configuration's output paths mode
+    // (crate::path_mapping): the mapped executable and command line.
+    let path_mapping = if context.path_mapping.strip {
+        let mapped_launcher = vec![mapped_callable.clone()];
+        let spec = super::param_spec(
+            mapped_launcher.clone(),
+            line.expand_mapped(),
+            ParamFileType::Shell,
+            &output.path,
+        );
+        let (mapped, files) = spec
+            .expand_mapped(None, &mapped_launcher, false)
+            .map_err(failure)?;
+        Some(Box::new(super::spawn_mapping(
+            std::slice::from_ref(&callable),
+            &arguments,
+            &mapped_launcher,
+            mapped,
+            files,
+        )))
+    } else {
+        None
+    };
     let inputs = unique(
         entries
             .into_iter()
@@ -265,6 +293,7 @@ pub(super) fn register<'v>(
                 param_files,
                 inherited_environment: environment.inherited,
                 execution_info: BTreeMap::from([("supports-path-mapping".into(), "1".into())]),
+                path_mapping,
                 ..Default::default()
             },
             shell_pad: false,
