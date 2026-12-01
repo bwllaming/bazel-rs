@@ -4673,6 +4673,19 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
             frame(&mut hash, b"rewrite-jdeps");
             frame(&mut hash, jdeps.as_bytes());
         }
+        // The additional artifacts for path mapping are no inputs, but the
+        // `.jdeps` unmapping names their unmapped paths: a transitive
+        // dependency that moves configuration leaves the mapped spawn's
+        // bytes the same and changes the published `.jdeps` (genuine's key
+        // omits them, SpawnAction.computeKey's emptySet; this key is no
+        // aquery key). Framed only when present: other keys are unchanged.
+        if !mapping.additional_artifacts.is_empty() {
+            frame(&mut hash, b"additional-artifacts");
+            frame_count(&mut hash, mapping.additional_artifacts.len());
+            for artifact in &mapping.additional_artifacts {
+                frame(&mut hash, artifact.as_bytes());
+            }
+        }
         if let Some(error) = &mapping.error {
             frame(&mut hash, b"error");
             frame(&mut hash, error.as_bytes());
@@ -13438,6 +13451,52 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
                 .unwrap_err()
                 .contains("explicit gap")
         );
+    }
+
+    /// A mapped spawn's key frames its additional artifacts for path
+    /// mapping (the `.jdeps` unmapping names their paths), only when it has
+    /// some.
+    #[test]
+    fn mapped_keys_frame_additional_artifacts_for_path_mapping() {
+        let fixture = Fixture::new();
+        let mut action = fixture.action();
+        action.outputs = vec![PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/x.jar")];
+        action.extra.mnemonic = "Turbine".into();
+        action
+            .execution_info
+            .insert(crate::path_mapping::REQUIREMENT.into());
+        action.extra.path_mapping = Some(Box::new(PathMapping::default()));
+        let prepared = |action: &Action| prepare(action, None).unwrap();
+        let none = prepared(&action);
+        assert!(
+            none.mapped,
+            "a STRIP Turbine without collisions runs mapped"
+        );
+        let mut empty = action.clone();
+        empty
+            .extra
+            .path_mapping
+            .as_mut()
+            .unwrap()
+            .additional_artifacts = Vec::new();
+        assert_eq!(none.key, prepared(&empty).key);
+        let mut one = action.clone();
+        one.extra
+            .path_mapping
+            .as_mut()
+            .unwrap()
+            .additional_artifacts = vec!["bazel-out/k8-fastbuild/bin/dep/y-hjar.jar".into()];
+        let mut moved = action.clone();
+        moved
+            .extra
+            .path_mapping
+            .as_mut()
+            .unwrap()
+            .additional_artifacts =
+            vec!["bazel-out/k8-fastbuild-ST-1234/bin/dep/y-hjar.jar".into()];
+        let one_key = prepared(&one).key;
+        assert_ne!(none.key, one_key);
+        assert_ne!(one_key, prepared(&moved).key);
     }
 
     /// UnresolvedSymlinkAction: one symlink output, no inputs, keyed by the
