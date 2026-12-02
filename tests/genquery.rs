@@ -89,12 +89,14 @@ fn genuine(name: &str) -> Vec<u8> {
 #[test]
 fn genquery_outputs_match_genuine() {
     let ws = Workspace::new();
-    let output = ws.build(&["//pkg:qk", "//pkg:qb", "//pkg:qp", "//pkg:qz"]);
+    let output = ws.build(&["//pkg:qk", "//pkg:qb", "//pkg:qp", "//pkg:qz", "//pkg:qf"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     // `build` prints the output paths (one per line).
     let stdout = format!("{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
-    for name in ["qk", "qb", "qp"] {
+    // qf: `buildfiles` names a loaded .bzl's package BUILD file only when
+    // that package is in the scope (GenQueryPackageProvider, OSS corpus B92).
+    for name in ["qk", "qb", "qp", "qf"] {
         assert_eq!(
             String::from_utf8_lossy(&ws.output(&stdout, name)),
             String::from_utf8_lossy(&genuine(name)),

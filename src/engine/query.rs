@@ -508,6 +508,12 @@ struct Env<'a> {
     pattern_failures: HashMap<String, String>,
     /// Labels print as Label.toString (genquery's legacy label printer).
     legacy_labels: bool,
+    /// genquery's GenQueryPackageProvider: the packages of the scope's
+    /// transitive closure, the only ones whose BUILD file `buildfiles` can
+    /// name for a loaded `.bzl` (getBaseNameForLoadedPackage is null for
+    /// any other package, AbstractBlazeQueryEnvironment.transitiveLoadFiles
+    /// then skips it; OSS corpus B92). `None` outside genquery.
+    scope_packages: Option<HashSet<PackageId>>,
 }
 
 /// QueryOptionHelper.readQuery (runtime/commands/QueryOptionHelper.java:
@@ -653,6 +659,7 @@ impl Engine {
             universe_parents: None,
             pattern_failures: HashMap::new(),
             legacy_labels: false,
+            scope_packages: None,
         };
         let result = env.evaluate_query(&expr);
         env.engine.stop_query_prefetch();
@@ -815,6 +822,7 @@ impl Engine {
             universe_parents: None,
             pattern_failures: HashMap::new(),
             legacy_labels: true,
+            scope_packages: None,
         };
         let failure = |failure: Failure| match failure {
             Failure::Query(error) => format!("query failed: {}", error.message),
@@ -831,6 +839,7 @@ impl Engine {
         }
         let roots = Set::from_labels(scope.iter().cloned());
         let (closure, _) = env.visit(&roots, None).map_err(failure)?;
+        env.scope_packages = Some(closure.items.iter().map(Label::package_id).collect());
         let result = env.evaluate_query(&expr).map_err(failure)?;
         env.engine.stop_query_prefetch();
         let mut kept = Set::default();
@@ -901,6 +910,7 @@ impl Engine {
             universe_parents: None,
             pattern_failures: HashMap::new(),
             legacy_labels: false,
+            scope_packages: None,
         };
         env.build_rule(label, "\n")
     }
@@ -2517,8 +2527,13 @@ impl Env<'_> {
                     continue;
                 }
                 self.add_load_target(&mut result, bzl.clone(), &id);
-                if build_files {
-                    let bzl_package = bzl.package_id();
+                let bzl_package = bzl.package_id();
+                if build_files
+                    && self
+                        .scope_packages
+                        .as_ref()
+                        .is_none_or(|packages| packages.contains(&bzl_package))
+                {
                     if let Ok(root) = self.engine.repositories.root(&bzl_package.repository)
                         && let Ok(file) =
                             crate::workspace::package_build_file(root, &bzl_package.package)

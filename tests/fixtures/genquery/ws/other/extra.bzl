@@ -1,0 +1,1 @@
+SRCS = ["//other:u.txt"]

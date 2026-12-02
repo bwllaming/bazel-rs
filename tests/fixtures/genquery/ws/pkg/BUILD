@@ -8,3 +8,4 @@ genquery(name = "qns", expression = "deps(//pkg:a)", scope = [":b"], strict = Fa
 genquery(name = "qz", expression = "//pkg:a", scope = [":a"], compressed_output = True)
 genquery(name = "qw", expression = "//pkg:*", scope = [":a"])
 genquery(name = "qp", expression = "somepath(//pkg:a, //other:c)", scope = [":a"])
+genquery(name = "qf", expression = "buildfiles(deps(//lib:t))", scope = ["//lib:t"])

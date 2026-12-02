@@ -7,7 +7,8 @@
     "qb": "kind(genrule, deps(//pkg:a)) --output=build",
     "qp": "somepath(//pkg:a, //other:c) (path order, not sorted)",
     "qns": "deps(//pkg:a) scope [:b] strict=False: empty, WARNING: target '//pkg:a' is not within the scope of the query. Skipping",
-    "qz.uncompressed": "//pkg:a compressed_output=True: gunzip of the output (gzip header bytes differ by encoder)"
+    "qz.uncompressed": "//pkg:a compressed_output=True: gunzip of the output (gzip header bytes differ by encoder)",
+    "qf": "buildfiles(deps(//lib:t)) scope [//lib:t] (B92, captured 2026-12-02): the load-only package //defs's BUILD file is not in the scope's packages, so genuine omits it (//other:BUILD stays: //other:u.txt is in scope)"
   },
   "errors": {
     "qx": "ERROR: <WS>/pkg/BUILD:6:9: in genquery rule //pkg:qx: query failed: Evaluation failed: target '//pkg:a' is not within the scope of the query",
