@@ -1,0 +1,20 @@
+load("@@//:defs.bzl", "tool")
+
+package(default_visibility = ["//visibility:public"])
+
+tool(
+    name = "Main",
+    data = ["@@+new_local_repository+other//:o.txt"],
+)
+
+alias(
+    name = "lcov_merger",
+    actual = ":Main",
+)
+
+tool(name = "Report")
+
+alias(
+    name = "coverage_report_generator",
+    actual = ":Report",
+)

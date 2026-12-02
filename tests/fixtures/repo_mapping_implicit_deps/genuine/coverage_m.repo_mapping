@@ -1,0 +1,4 @@
+,zlib,_main
++local_repository+fake_cov,zlib,_main
++new_local_repository+other,zlib,_main
+bazel_tools,zlib,_main

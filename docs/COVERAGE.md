@@ -63,12 +63,20 @@ paths relative to `src/main/java/com/google/devtools/build/lib/`.
   edges, aliases their actual's, output files their generating rule's.
 - `ctx.coverage_instrumented([target])`, `ctx.fragments.coverage.output_generator`
   (the default label `@@bazel_tools//tools/test:lcov_merger`) and
-  `ctx.configuration.coverage_enabled` follow Bazel. The late-bound
-  `configuration_field("coverage", "output_generator")` default (rules_go's,
-  rules_python's and rules_shell's `_lcov_merger`) stays `None`: Bazel's
-  generator is `@remote_coverage_tools//:Main`, a rules_java `java_binary`
-  the native profile cannot build, so no dependency edge is made (declared
-  divergence: `ctx.attr._lcov_merger` is None).
+  `ctx.configuration.coverage_enabled` follow Bazel. In a coverage
+  configuration the late-bound `configuration_field("coverage",
+  "output_generator")` default (rules_go's, rules_python's and rules_shell's
+  `_lcov_merger`) is `@bazel_tools//tools/test:lcov_merger` and every
+  Starlark test rule has the late-bound `:coverage_report_generator`
+  (`@bazel_tools//tools/test:coverage_report_generator`, test exec group):
+  both alias `@remote_coverage_tools//:Main`, a rules_java `java_binary`,
+  which is analyzed like genuine's (so its packages and the Java
+  toolchains' are transitive packages of the test and reach its repo
+  mapping manifest, OSS corpus B94; this fetches remote_coverage_tools and
+  the JDKs genuine fetches). It is never built or run: the test action's
+  `LCOV_MERGER` and the combined report stay the native coverage output
+  generator. Offline native tests override the extension's repository with
+  tests/fixtures/coverage_tools_stub.
 
 ## The coverage test action
 

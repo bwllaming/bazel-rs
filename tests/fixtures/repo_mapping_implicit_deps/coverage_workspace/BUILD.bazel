@@ -1,0 +1,5 @@
+load(":defs.bzl", "my_test", "merger_test")
+
+my_test(name = "t")
+
+merger_test(name = "m")

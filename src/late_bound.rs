@@ -78,8 +78,16 @@ pub(crate) fn resolve(
         // proto_profile_path :958-961 (CppOptions.java:542-550 default "null").
         ("cpp", "proto_profile_path") => None,
         // CoverageConfiguration.outputGenerator (analysis/test/CoverageConfiguration.java:76-95):
-        // null unless --collect_code_coverage, which the native profile never sets.
-        ("coverage", "output_generator") => None,
+        // null unless --collect_code_coverage, then --coverage_output_generator
+        // (default @bazel_tools//tools/test:lcov_merger; an explicit one fails
+        // the command, crate::coverage::Settings::check_native). Its target
+        // is analyzed like genuine's (a rules_java java_binary of
+        // @remote_coverage_tools), so its packages are transitive packages of
+        // the test (its repo mapping manifest, OSS corpus B94); the test
+        // action's LCOV_MERGER stays the native coverage output generator.
+        ("coverage", "output_generator") => native
+            .collect_code_coverage
+            .then(|| crate::coverage::DEFAULT_OUTPUT_GENERATOR.to_owned()),
         // AppleConfiguration.getXcodeConfigLabel (rules/apple/AppleConfiguration.java:99-100,
         // 320-327) is --xcode_version_config, default
         // "@bazel_tools//tools/cpp:host_xcodes" (rules/apple/AppleCommandLineOptions.java:293-296).
@@ -257,6 +265,14 @@ mod tests {
         assert_eq!(
             resolve("coverage", "output_generator", &defaults),
             Some(None)
+        );
+        let coverage = NativeOptions {
+            collect_code_coverage: true,
+            ..NativeOptions::default()
+        };
+        assert_eq!(
+            resolve("coverage", "output_generator", &coverage),
+            Some(Some("@@bazel_tools//tools/test:lcov_merger".to_owned()))
         );
         assert_eq!(
             resolve("apple", "xcode_config_label", &defaults),

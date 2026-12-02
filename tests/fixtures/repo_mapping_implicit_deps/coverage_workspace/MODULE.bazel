@@ -1,0 +1,20 @@
+module(name = "zlib")
+
+local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+
+local_repository(
+    name = "fake_cov",
+    path = "fake_cov",
+)
+
+new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
+
+new_local_repository(
+    name = "other",
+    build_file_content = 'exports_files(["o.txt"])',
+    path = "other",
+)
+
+coverage = use_extension("@bazel_tools//tools/test:extensions.bzl", "remote_coverage_tools_extension")
+
+override_repo(coverage, remote_coverage_tools = "fake_cov")

@@ -5118,6 +5118,11 @@ pub(crate) trait Phase1: Host {
                         )),
                     }),
             );
+            if let Some(edge) = crate::engine::coverage_report_generator_edge(
+                self.configuration(config).native.collect_code_coverage,
+            ) {
+                edges.push(edge);
+            }
         }
         // The late-bound run_under attribute (after `:coverage_support`,
         // getTestBaseRule order), null in an exec configuration.

@@ -2294,6 +2294,24 @@ pub(crate) const TEST_RUNNER_ATTRIBUTES: [(&str, &str); 7] = [
     ),
 ];
 
+/// The late-bound `:coverage_report_generator` of a Starlark test rule
+/// (StarlarkRuleClassFunctions.java:342-352, after `:coverage_support`):
+/// CoverageConfiguration.reportGenerator, null unless the configuration
+/// collects code coverage, then `--coverage_report_generator` (default
+/// `@bazel_tools//tools/test:coverage_report_generator`, an alias of
+/// `@remote_coverage_tools`' java_binary; an explicit one fails the command,
+/// crate::coverage::Settings::check_native). Analyzed in the `test` exec
+/// group's exec configuration like genuine's, so its packages are
+/// transitive packages of the test (OSS corpus B94); the native coverage
+/// report never runs it.
+fn coverage_report_generator_edge(coverage: bool) -> Option<Edge> {
+    coverage.then(|| Edge {
+        label: crate::coverage::DEFAULT_REPORT_GENERATOR.to_owned(),
+        attribute: ":coverage_report_generator".to_owned(),
+        cfg: EdgeCfg::Exec(Some(crate::exec_groups::TEST_EXEC_GROUP_NAME.to_owned())),
+    })
+}
+
 /// A LabelRunUnder's late-bound test-rule dependency (StarlarkRuleClassFunctions
 /// .getTestBaseRule, analysis/starlark/StarlarkRuleClassFunctions.java:353-363;
 /// BaseRuleClasses.java:155-197): `:run_under_exec_config` (exec transition
@@ -7926,6 +7944,11 @@ impl Engine {
                         )),
                     }),
             );
+            if let Some(edge) = coverage_report_generator_edge(
+                self.configurations.get(config).native.collect_code_coverage,
+            ) {
+                edges.push(edge);
+            }
         }
         // The late-bound run_under attribute (after `:coverage_support`,
         // getTestBaseRule order), null in an exec configuration.

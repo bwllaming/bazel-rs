@@ -1,0 +1,29 @@
+# An offline stand-in for @remote_coverage_tools (bazel_tools'
+# remote_coverage_tools_extension; genuine's is a rules_java java_binary
+# over a downloaded deploy jar). Native tests whose workspaces stub
+# rules_java or use their own platforms override the extension's repository
+# with this module:
+#
+#     bazel_dep(name = "coverage_tools_stub")
+#     local_path_override(module_name = "coverage_tools_stub", path = "...")
+#     coverage = use_extension("@bazel_tools//tools/test:extensions.bzl", "remote_coverage_tools_extension")
+#     override_repo(coverage, remote_coverage_tools = "coverage_tools_stub")
+#
+# Under --collect_code_coverage, test rules' `:coverage_report_generator`
+# and `_lcov_merger` (configuration_field coverage.output_generator)
+# analyze these targets (OSS corpus B94).
+load(":defs.bzl", "tool")
+
+package(default_visibility = ["//visibility:public"])
+
+tool(name = "Main")
+
+alias(
+    name = "lcov_merger",
+    actual = ":Main",
+)
+
+alias(
+    name = "coverage_report_generator",
+    actual = ":Main",
+)

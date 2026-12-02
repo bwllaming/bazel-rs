@@ -75,6 +75,7 @@ tests/fixtures/corpus_parity7/workspace
 tests/fixtures/corpus_rulescc/workspace
 tests/fixtures/corpus_zig/workspace
 tests/fixtures/coverage_command/workspace
+tests/fixtures/coverage_tools_stub
 tests/fixtures/cpp_flag_options/workspace
 tests/fixtures/cquery_artifacts/workspace
 tests/fixtures/cquery_aspect_edges/workspace
@@ -171,6 +172,7 @@ tests/fixtures/registry_failure_exit_codes/workspace
 tests/fixtures/registry_lockfile/workspace
 tests/fixtures/repo_cache_friendly_paths/workspace
 tests/fixtures/repo_mapping_closure/workspace
+tests/fixtures/repo_mapping_implicit_deps/coverage_workspace
 tests/fixtures/repo_mapping_implicit_deps/workspace
 tests/fixtures/repositories/p
 tests/fixtures/repositories/repos

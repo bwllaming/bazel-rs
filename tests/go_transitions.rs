@@ -151,10 +151,20 @@ fn fixture() -> Workspace {
     collect(&overlay, &overlay, "", &mut files);
     Workspace::new(
         &format!(
-            "module(name = \"go_transitions\", repo_name = \"io_bazel_rules_go\")\n\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nlocal_path_override(module_name = \"bazel_skylib\", path = \"{}\")\n",
+            "module(name = \"go_transitions\", repo_name = \"io_bazel_rules_go\")\n\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nlocal_path_override(module_name = \"bazel_skylib\", path = \"{}\")\n{}",
             manifest()
                 .join("tests/fixtures/build_settings/skylib")
-                .display()
+                .display(),
+            // A coverage test's `:coverage_report_generator` and a late-bound
+            // coverage default analyze @remote_coverage_tools (OSS corpus
+            // B94), whose genuine java_binary has no JDK for //p:linux: the
+            // offline stand-in (tests/fixtures/coverage_tools_stub).
+            format_args!(
+                "bazel_dep(name = \"coverage_tools_stub\")\nlocal_path_override(module_name = \"coverage_tools_stub\", path = \"{}\")\ncoverage_tools = use_extension(\"@bazel_tools//tools/test:extensions.bzl\", \"remote_coverage_tools_extension\")\noverride_repo(coverage_tools, remote_coverage_tools = \"coverage_tools_stub\")\n",
+                manifest()
+                    .join("tests/fixtures/coverage_tools_stub")
+                    .display()
+            ),
         ),
         &files,
     )

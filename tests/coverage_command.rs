@@ -49,6 +49,20 @@ impl Drop for Workspace {
     }
 }
 
+/// The MODULE.bazel lines overriding @remote_coverage_tools with
+/// tests/fixtures/coverage_tools_stub.
+fn coverage_tools_stub() -> String {
+    format!(
+        "bazel_dep(name = \"coverage_tools_stub\")\n\
+         local_path_override(module_name = \"coverage_tools_stub\", path = \"{}\")\n\
+         coverage_tools = use_extension(\"@bazel_tools//tools/test:extensions.bzl\", \"remote_coverage_tools_extension\")\n\
+         override_repo(coverage_tools, remote_coverage_tools = \"coverage_tools_stub\")\n",
+        manifest()
+            .join("tests/fixtures/coverage_tools_stub")
+            .display()
+    )
+}
+
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -93,6 +107,12 @@ impl Workspace {
             "local_path_override(module_name = \"rules_shell\", path = \"{}\")\n",
             shell.display()
         ));
+        // Under coverage the test rules analyze @remote_coverage_tools
+        // (`:coverage_report_generator`, `_lcov_merger`; OSS corpus B94), a
+        // rules_java java_binary in genuine: the offline stand-in
+        // (tests/fixtures/coverage_tools_stub), which names no root module
+        // (no repo mapping manifest line).
+        module.push_str(&coverage_tools_stub());
         fs::write(ws.path().join("MODULE.bazel"), module).unwrap();
         ws
     }
