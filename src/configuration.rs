@@ -899,6 +899,66 @@ pub const VALUE_OPTIONS: &[ValueOption] = &[
         exec: ExecValue::Propagate,
         exec_source: "builtin_exec_platforms.bzl:444",
     },
+    // PythonOptions.buildPythonZip (`--build_python_zip`, a NO_OP TriState
+    // with a deprecationWarning on every parse) and BazelPythonConfiguration
+    // .Options pythonPath/experimentalPythonImportAllRepositories: Bazel 9.3
+    // drops ctx.fragments.py/bazel_py (crate::subrule_fragments) and, for an
+    // analyzing command, routes `--NAME[=VALUE]` to rules_python's Starlark
+    // flags (crate::flag_alias PY_FLAG_ALIASES, OSS corpus B95). The native
+    // values are configuration data only: what the first parsing round and
+    // the non-analyzing commands (`info`) accept, `--nobuild_python_zip` and
+    // `--noexperimental_python_import_all_repositories` (never aliased) and
+    // config_setting/transition reads. Propagated to exec configurations.
+    ValueOption {
+        option: OptionDef {
+            name: "build_python_zip",
+            old_name: None,
+            abbrev: None,
+            kind: OptionKind::TriState,
+            default: "auto",
+            allow_multiple: false,
+            non_configurable: false,
+            source: "build/lib/rules/python/PythonOptions.java:35-44",
+            deprecation: Some(
+                "The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+            ),
+        },
+        command_line: true,
+        exec: ExecValue::Propagate,
+        exec_source: "builtin_exec_platforms.bzl:442",
+    },
+    ValueOption {
+        option: OptionDef {
+            name: "python_path",
+            old_name: None,
+            abbrev: None,
+            kind: OptionKind::NullableString,
+            default: "null",
+            allow_multiple: false,
+            non_configurable: false,
+            source: "build/lib/bazel/rules/python/BazelPythonConfiguration.java:45-55",
+            deprecation: None,
+        },
+        command_line: true,
+        exec: ExecValue::Propagate,
+        exec_source: "builtin_exec_platforms.bzl:197",
+    },
+    ValueOption {
+        option: OptionDef {
+            name: "experimental_python_import_all_repositories",
+            old_name: None,
+            abbrev: None,
+            kind: OptionKind::Bool,
+            default: "true",
+            allow_multiple: false,
+            non_configurable: false,
+            source: "build/lib/bazel/rules/python/BazelPythonConfiguration.java:57-70",
+            deprecation: None,
+        },
+        command_line: true,
+        exec: ExecValue::Propagate,
+        exec_source: "builtin_exec_platforms.bzl:198",
+    },
     // CoreOptions.platformInOutputDir (`--experimental_platform_in_output_dir`,
     // TriState, default auto): `yes` names a target configuration's output
     // directory after its platform (crate::config_registry::cpu_descriptor,
@@ -4607,6 +4667,9 @@ mod tests {
                 "experimental_output_paths",
                 "incompatible_python_disallow_native_rules",
                 "incompatible_default_to_explicit_init_py",
+                "build_python_zip",
+                "python_path",
+                "experimental_python_import_all_repositories",
                 "experimental_platform_in_output_dir",
                 "collect_code_coverage",
                 "apple_platform_type",

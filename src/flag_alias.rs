@@ -25,9 +25,49 @@ pub(crate) fn normalize_module_label(raw: &str, own: &str, root: bool) -> Result
     ))
 }
 
+/// SkyframeExecutor.PY_FLAG_ALIASES and BAZEL_PY_FLAG_ALIASES
+/// (skyframe/SkyframeExecutor.java:3283-3310): the native PythonOptions and
+/// BazelPythonConfiguration.Options flags Bazel 9.3 routes to rules_python's
+/// Starlark flags, as labels relative to the selected rules_python repository.
+const PY_FLAG_ALIASES: [(&str, &str); 2] = [
+    (
+        "build_python_zip",
+        "//python/config_settings:build_python_zip",
+    ),
+    (
+        "incompatible_default_to_explicit_init_py",
+        "//python/config_settings:incompatible_default_to_explicit_init_py",
+    ),
+];
+const BAZEL_PY_FLAG_ALIASES: [(&str, &str); 2] = [
+    ("python_path", "//python/config_settings:python_path"),
+    (
+        "experimental_python_import_all_repositories",
+        "//python/config_settings:experimental_python_import_all_repositories",
+    ),
+];
+
+/// SkyframeExecutor.getFlagAliases's rules_python version gate
+/// (:3333-3374): the hard-coded aliases apply to a module named
+/// `rules_python` whose MODULE-declared version is above `1.6.100` or does
+/// not start with `1.` (so also an empty, `0.x` or `2.x` version), and that
+/// declares no `flag_alias` of its own.
+fn hard_coded_python_aliases(name: &str, version: &str, own_aliases: bool) -> bool {
+    name == "rules_python"
+        && !own_aliases
+        && (crate::module_graph::compare_versions(version, "1.6.100").is_gt()
+            || !version.starts_with("1."))
+}
+
 /// SkyframeExecutor.getFlagAliases: root then selected modules in BFS order;
 /// later modules replace earlier definitions. Resolve using each owner's
 /// *full* mapping, including use_repo imports, not the root's mapping.
+/// A selected `rules_python` (bazel_tools depends on 1.7.0) adds Bazel's
+/// hard-coded Python aliases (PY_FLAG_ALIASES: `--incompatible_remove_ctx_py_fragment`
+/// and BAZEL_PY_FLAG_ALIASES: `--incompatible_remove_ctx_bazel_py_fragment`,
+/// both true and not settable otherwise in the native profile); the
+/// dispatcher injects them as `--flag_alias=NAME=@@CANONICAL//...` at rc
+/// priority for analyzing commands only (BlazeCommandDispatcher.java:670-722).
 pub fn module_aliases(repositories: &RepositorySet) -> Result<Aliases, String> {
     // The native legacy WORKSPACE/REPO marker profile permits an absent
     // MODULE. It has no module aliases; do not invent a graph demand.
@@ -49,6 +89,22 @@ pub fn module_aliases(repositories: &RepositorySet) -> Result<Aliases, String> {
                 // mapping if the owner's mapping cannot resolve it.
                 .or_else(|_| repositories.parse_deferred(destination, "", ""))?;
             result.insert(name.clone(), label);
+        }
+        // Module.getName/getVersion: the module() declaration (the root's
+        // too; a non-registry override keeps its declared version).
+        let (name, version) = module
+            .module
+            .as_ref()
+            .map_or(("", ""), |info| (info.name.as_str(), info.version.as_str()));
+        if hard_coded_python_aliases(name, version, !module.flag_aliases.is_empty()) {
+            // canonicalRepoName.getNameWithAt() + the relative label: `@@//`
+            // for a root module named rules_python.
+            for (alias, relative) in PY_FLAG_ALIASES.iter().chain(&BAZEL_PY_FLAG_ALIASES) {
+                result.insert(
+                    (*alias).to_owned(),
+                    Label::parse_canonical(&format!("@@{owner}{relative}"))?,
+                );
+            }
         }
     }
     // The dispatcher converts only the effective aliases, not overwritten
@@ -271,7 +327,30 @@ mod tests {
     }
 
     #[test]
-    fn metadata_changes_configuration_but_resets_on_exec() {
+    fn hard_coded_python_aliases_follow_the_rules_python_version_gate() {
+        for (version, applies) in [
+            ("1.7.0", true),
+            ("1.7.0-rc1", true),
+            ("1.6.101", true),
+            ("1.6.100", false),
+            ("1.6.3", false),
+            ("1.0.0", false),
+            ("0.33.2", true),
+            ("2.0.0", true),
+            ("", true),
+        ] {
+            assert_eq!(
+                hard_coded_python_aliases("rules_python", version, false),
+                applies,
+                "{version}"
+            );
+        }
+        assert!(!hard_coded_python_aliases("rules_python", "1.7.0", true));
+        assert!(!hard_coded_python_aliases("rules_pythonx", "1.7.0", false));
+    }
+
+    #[test]
+    fn metadata_changes_configuration_and_carries_into_exec() {
         let plain = configuration::Configuration::default();
         let mut native = plain.native.clone();
         native
@@ -289,6 +368,6 @@ mod tests {
             first.native.host_platform.clone(),
             &Default::default(),
         );
-        assert!(exec.native.flag_aliases.is_empty());
+        assert_eq!(exec.native.flag_aliases, first.native.flag_aliases);
     }
 }

@@ -660,9 +660,13 @@ pub fn exec_transition(
 ) -> Configuration {
     let defaults = NativeOptions::default();
     let native = NativeOptions {
-        // Not propagated by builtin_exec_platforms.bzl CoreOptions. The
-        // Starlark settings themselves follow their declared exec scope.
-        flag_aliases: defaults.flag_aliases.clone(),
+        // Not propagated by builtin_exec_platforms.bzl CoreOptions, but
+        // ExecTransitionFinalizer.patch copies the input configuration's
+        // commandLineFlagAliases (ExecutionTransitionFactory.java:224-226;
+        // genuine `config` of an exec configuration lists the MODULE and
+        // rules_python aliases). The Starlark settings themselves follow
+        // their declared exec scope.
+        flag_aliases: from.native.flag_aliases.clone(),
         compilation_mode: from.native.host_compilation_mode,
         stamp: false,
         define: from.native.define.clone(),
