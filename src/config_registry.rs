@@ -824,18 +824,18 @@ pub(crate) fn native_option_strings(native: &NativeOptions) -> BTreeMap<&'static
         }
     }
     let list = |items: &[String]| format!("=[{}]", items.join(", "));
-    if !native.flag_aliases.is_empty() {
-        options.insert(
-            "flag_alias",
-            list(
-                &native
-                    .flag_aliases
-                    .iter()
-                    .map(|(name, label)| format!("{name}={label}"))
-                    .collect::<Vec<_>>(),
-            ),
-        );
-    }
+    // CoreOptions.commandLineFlagAliases, `[]` when empty (genuine `config`
+    // of a configuration without aliases, e.g. under rules_python 1.6).
+    options.insert(
+        "flag_alias",
+        list(
+            &native
+                .flag_aliases
+                .iter()
+                .map(|(name, label)| format!("{name}={label}"))
+                .collect::<Vec<_>>(),
+        ),
+    );
     options.insert("extra_toolchains", list(&native.extra_toolchains));
     options.insert(
         "extra_execution_platforms",

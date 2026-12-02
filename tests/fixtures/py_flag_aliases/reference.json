@@ -1,0 +1,313 @@
+{
+ "genuine": "Build label: 9.3.1",
+ "variants": {
+  "v170": "module(name = \"rules_python\", version = \"1.7.0\")\n\nbazel_dep(name = \"bazel_features\", version = \"1.21.0\")\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nbazel_dep(name = \"rules_cc\", version = \"0.1.5\")\nbazel_dep(name = \"platforms\", version = \"0.0.11\")\nbazel_dep(name = \"protobuf\", version = \"29.0-rc2\", repo_name = \"com_google_protobuf\")\nbazel_dep(name = \"stardoc\", version = \"0.7.2\", repo_name = \"io_bazel_stardoc\")\n",
+  "v160": "module(name = \"rules_python\", version = \"1.6.0\")\n\nbazel_dep(name = \"bazel_features\", version = \"1.21.0\")\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nbazel_dep(name = \"rules_cc\", version = \"0.1.5\")\nbazel_dep(name = \"platforms\", version = \"0.0.11\")\nbazel_dep(name = \"protobuf\", version = \"29.0-rc2\", repo_name = \"com_google_protobuf\")\nbazel_dep(name = \"stardoc\", version = \"0.7.2\", repo_name = \"io_bazel_stardoc\")\n",
+  "v000": "module(name = \"rules_python\", version = \"0.0.0\")\n\nbazel_dep(name = \"bazel_features\", version = \"1.21.0\")\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nbazel_dep(name = \"rules_cc\", version = \"0.1.5\")\nbazel_dep(name = \"platforms\", version = \"0.0.11\")\nbazel_dep(name = \"protobuf\", version = \"29.0-rc2\", repo_name = \"com_google_protobuf\")\nbazel_dep(name = \"stardoc\", version = \"0.7.2\", repo_name = \"io_bazel_stardoc\")\n",
+  "own": "module(name = \"rules_python\", version = \"1.7.0\")\n\nbazel_dep(name = \"bazel_features\", version = \"1.21.0\")\nbazel_dep(name = \"bazel_skylib\", version = \"1.8.2\")\nbazel_dep(name = \"rules_cc\", version = \"0.1.5\")\nbazel_dep(name = \"platforms\", version = \"0.0.11\")\nbazel_dep(name = \"protobuf\", version = \"29.0-rc2\", repo_name = \"com_google_protobuf\")\nbazel_dep(name = \"stardoc\", version = \"0.7.2\", repo_name = \"io_bazel_stardoc\")\n\nflag_alias(\n    name = \"python_path\",\n    starlark_flag = \"//python/config_settings:python_path\",\n)\n"
+ },
+ "cases": [
+  {
+   "id": "default",
+   "variant": "v170",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p"
+   ],
+   "exit": 0,
+   "stderr": [
+    "DEBUG t zip_selected=no build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG t py=False bazel_py=False",
+    "DEBUG p zip_selected=no build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG p py=False bazel_py=False"
+   ]
+  },
+  {
+   "id": "set",
+   "variant": "v170",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--incompatible_default_to_explicit_init_py",
+    "--build_python_zip",
+    "--python_path=/x",
+    "--experimental_python_import_all_repositories=false"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=False python_path=/x",
+    "DEBUG t py=False bazel_py=False",
+    "DEBUG p zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=False python_path=/x",
+    "DEBUG p py=False bazel_py=False"
+   ]
+  },
+  {
+   "id": "no_forms",
+   "variant": "v170",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--nobuild_python_zip",
+    "--noexperimental_python_import_all_repositories",
+    "--noincompatible_default_to_explicit_init_py"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=no build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG t py=False bazel_py=False",
+    "DEBUG p zip_selected=no build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG p py=False bazel_py=False"
+   ]
+  },
+  {
+   "id": "auto",
+   "variant": "v170",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--build_python_zip=auto"
+   ],
+   "exit": 2,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "ERROR While parsing option @@rules_python+//python/config_settings:build_python_zip=auto: 'auto' is not a boolean"
+   ]
+  },
+  {
+   "id": "bogus",
+   "variant": "v170",
+   "rc": null,
+   "command": "cquery",
+   "args": [
+    "//:p",
+    "--build_python_zip=bogus"
+   ],
+   "exit": 2,
+   "stderr": [
+    "ERROR While parsing option --build_python_zip=bogus: 'bogus' is not a boolean"
+   ]
+  },
+  {
+   "id": "rc_build",
+   "variant": "v170",
+   "rc": "common --incompatible_default_to_explicit_init_py --build_python_zip=true\n",
+   "command": "build",
+   "args": [
+    "//:p"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG t py=False bazel_py=False",
+    "DEBUG p zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG p py=False bazel_py=False"
+   ]
+  },
+  {
+   "id": "rc_query",
+   "variant": "v170",
+   "rc": "common --incompatible_default_to_explicit_init_py --build_python_zip=true\n",
+   "command": "query",
+   "args": [
+    "//:p"
+   ],
+   "exit": 0,
+   "stderr": []
+  },
+  {
+   "id": "query_cli",
+   "variant": "v170",
+   "rc": null,
+   "command": "query",
+   "args": [
+    "//:p",
+    "--build_python_zip"
+   ],
+   "exit": 2,
+   "stderr": [
+    "ERROR --build_python_zip :: Unrecognized option: --build_python_zip"
+   ]
+  },
+  {
+   "id": "info_cli",
+   "variant": "v170",
+   "rc": null,
+   "command": "info",
+   "args": [
+    "--build_python_zip",
+    "--nobuild_python_zip",
+    "--python_path=x",
+    "--incompatible_default_to_explicit_init_py",
+    "--noexperimental_python_import_all_repositories",
+    "workspace"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead."
+   ]
+  },
+  {
+   "id": "v160_set",
+   "variant": "v160",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--incompatible_default_to_explicit_init_py",
+    "--build_python_zip",
+    "--python_path=/x",
+    "--experimental_python_import_all_repositories=false"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=yes build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG t py=True bazel_py=True",
+    "DEBUG p zip_selected=yes build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=python",
+    "DEBUG p py=True bazel_py=True"
+   ]
+  },
+  {
+   "id": "v000_set",
+   "variant": "v000",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--incompatible_default_to_explicit_init_py",
+    "--build_python_zip",
+    "--python_path=/x",
+    "--experimental_python_import_all_repositories=false"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=False python_path=/x",
+    "DEBUG t py=False bazel_py=False",
+    "DEBUG p zip_selected=yes build_python_zip=True incompatible_default_to_explicit_init_py=True experimental_python_import_all_repositories=False python_path=/x",
+    "DEBUG p py=False bazel_py=False"
+   ]
+  },
+  {
+   "id": "own_set",
+   "variant": "own",
+   "rc": null,
+   "command": "build",
+   "args": [
+    "//:p",
+    "--incompatible_default_to_explicit_init_py",
+    "--build_python_zip",
+    "--python_path=/x",
+    "--experimental_python_import_all_repositories=false"
+   ],
+   "exit": 0,
+   "stderr": [
+    "WARNING: Option 'build_python_zip' is deprecated: The '--no' prefix is no longer supported for this flag. Please use --build_python_zip=false instead.",
+    "DEBUG t zip_selected=yes build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=/x",
+    "DEBUG t py=True bazel_py=True",
+    "DEBUG p zip_selected=yes build_python_zip=False incompatible_default_to_explicit_init_py=False experimental_python_import_all_repositories=True python_path=/x",
+    "DEBUG p py=True bazel_py=True"
+   ]
+  },
+  {
+   "id": "config",
+   "variant": "v170",
+   "rc": null,
+   "command": "config",
+   "args": [],
+   "exit": 0,
+   "configs": [
+    {
+     "label": "//:p",
+     "lines": [
+      "flag_alias: [build_python_zip=@@rules_python+//python/config_settings:build_python_zip, experimental_python_import_all_repositories=@@rules_python+//python/config_settings:experimental_python_import_all_repositories, incompatible_default_to_explicit_init_py=@@rules_python+//python/config_settings:incompatible_default_to_explicit_init_py, python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: false"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: [build_python_zip=@@rules_python+//python/config_settings:build_python_zip, experimental_python_import_all_repositories=@@rules_python+//python/config_settings:experimental_python_import_all_repositories, incompatible_default_to_explicit_init_py=@@rules_python+//python/config_settings:incompatible_default_to_explicit_init_py, python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: true"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: [build_python_zip=@@rules_python+//python/config_settings:build_python_zip, experimental_python_import_all_repositories=@@rules_python+//python/config_settings:experimental_python_import_all_repositories, incompatible_default_to_explicit_init_py=@@rules_python+//python/config_settings:incompatible_default_to_explicit_init_py, python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: false"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "v160_config",
+   "variant": "v160",
+   "rc": null,
+   "command": "config",
+   "args": [],
+   "exit": 0,
+   "configs": [
+    {
+     "label": "//:p",
+     "lines": [
+      "flag_alias: []",
+      "is exec configuration: false"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: []",
+      "is exec configuration: true"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: []",
+      "is exec configuration: false"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "own_config",
+   "variant": "own",
+   "rc": null,
+   "command": "config",
+   "args": [],
+   "exit": 0,
+   "configs": [
+    {
+     "label": "//:p",
+     "lines": [
+      "flag_alias: [python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: false"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: [python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: true"
+     ]
+    },
+    {
+     "label": "//:t",
+     "lines": [
+      "flag_alias: [python_path=@@rules_python+//python/config_settings:python_path]",
+      "is exec configuration: false"
+     ]
+    }
+   ]
+  }
+ ]
+}

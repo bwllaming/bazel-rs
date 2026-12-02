@@ -1,0 +1,17 @@
+load(":defs.bzl", "probe")
+
+config_setting(
+    name = "zip",
+    values = {"build_python_zip": "true"},
+)
+
+probe(
+    name = "p",
+    tool = ":t",
+    zip = select({":zip": "yes", "//conditions:default": "no"}),
+)
+
+probe(
+    name = "t",
+    zip = select({":zip": "yes", "//conditions:default": "no"}),
+)
