@@ -1,0 +1,31 @@
+load(":defs.bzl", "my_bin")
+
+genrule(
+    name = "g",
+    outs = ["o.txt"],
+    cmd = "touch $@",
+)
+
+filegroup(
+    name = "fg",
+    srcs = [":g"],
+)
+
+# No genrule: only the main repository.
+my_bin(name = "plain")
+
+# The genrule's label, its output file and a filegroup over it.
+my_bin(
+    name = "rule",
+    data = [":g"],
+)
+
+my_bin(
+    name = "output",
+    data = ["o.txt"],
+)
+
+my_bin(
+    name = "group",
+    data = [":fg"],
+)

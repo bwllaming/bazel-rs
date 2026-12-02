@@ -316,6 +316,31 @@ impl Engine {
             };
             transitive.extend(self.dependency_repositories_in(reads, label, edge_config));
         }
+        // The private label prerequisites with a fixed default
+        // (`$genrule_setup`, GenRuleBaseRule.java:293-296; config_feature_flag's
+        // allowlist), exec-configured: dependency edges of the configured
+        // target in genuine, so their packages are transitive packages and
+        // `@bazel_tools` reaches the repo mapping manifest of a genrule's
+        // dependents (B93; native analysis embeds genrule-setup.sh instead).
+        if let Some(native) = &rule.native {
+            for private in crate::native_rules::aspect_private_attributes(&native.rule_class) {
+                if let crate::native_rules::PrivateAttrKind::Label { label, exec } = private.kind
+                    && self.repositories.root("bazel_tools").is_ok()
+                    && let Ok(label) = Label::parse_canonical(label)
+                {
+                    let edge_config = if exec {
+                        edge_exec.unwrap_or(key.config)
+                    } else {
+                        key.config
+                    };
+                    transitive.extend(self.dependency_repositories_in(
+                        reads,
+                        label,
+                        Some(edge_config),
+                    ));
+                }
+            }
+        }
         // Their prerequisites are not dependency edges (platform and
         // configuration rules).
         if matches!(

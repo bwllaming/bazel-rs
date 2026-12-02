@@ -1,0 +1,4 @@
+# Named like a module bazel_tools depends on (zlib), so bazel_tools' repo
+# mapping sees the root module and a manifest lists bazel_tools' entry when
+# bazel_tools is one of the target's transitive repositories.
+module(name = "zlib")
