@@ -2533,22 +2533,20 @@ impl Env<'_> {
                         .scope_packages
                         .as_ref()
                         .is_none_or(|packages| packages.contains(&bzl_package))
+                    && let Ok(root) = self.engine.repositories.root(&bzl_package.repository)
+                    && let Ok(file) =
+                        crate::workspace::package_build_file(root, &bzl_package.package)
                 {
-                    if let Ok(root) = self.engine.repositories.root(&bzl_package.repository)
-                        && let Ok(file) =
-                            crate::workspace::package_build_file(root, &bzl_package.package)
-                    {
-                        let name = file
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let label = Label {
-                            repository: bzl_package.repository.as_str().into(),
-                            package: bzl_package.package.as_str().into(),
-                            name: name.into(),
-                        };
-                        self.add_load_target(&mut result, label, &id);
-                    }
+                    let name = file
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let label = Label {
+                        repository: bzl_package.repository.as_str().into(),
+                        package: bzl_package.package.as_str().into(),
+                        name: name.into(),
+                    };
+                    self.add_load_target(&mut result, label, &id);
                 }
                 if let Some(children) = graph.get(&bzl) {
                     stack.extend(children.iter().rev().cloned());
