@@ -1025,12 +1025,15 @@ transition (which may read and write `features`, `host_features`,
 tests/fixtures/config_flag_options/reference.json pins the values, the exec
 values and a transitioned output path (tests/config_flag_options.rs).
 
-`//command_line_option:build_python_zip` is deliberately NOT a native
+`//command_line_option:build_python_zip` is no transition-modelled native
 option: genuine 9.3 maps it to `@@rules_python+//python/config_settings:
-build_python_zip` (a `bool_flag`) through a flag alias
-(`SkyframeExecutor.PY_FLAG_ALIASES`; rules_python's MODULE.bazel declares
-the same `flag_alias`), which the module flag-alias machinery handles
-(crate::flag_alias, `TransitionDef::with_flag_aliases`).
+build_python_zip` (a `bool_flag`) through Bazel's hard-coded rules_python
+flag aliases (`SkyframeExecutor.PY_FLAG_ALIASES`, for a selected rules_python
+above 1.6.100 without `flag_alias` declarations of its own; OSS corpus B95,
+docs/MODULE_FLAG_ALIAS.md), which the flag-alias machinery handles
+(crate::flag_alias, `TransitionDef::with_flag_aliases`). Its native value
+(and `--python_path`'s, `--experimental_python_import_all_repositories`')
+is table-driven configuration data only.
 
 Paired capture `tests/fixtures/cpp_flag_options` (reference.json): every
 output path (including the exec `ST-` hashes) and file content matched

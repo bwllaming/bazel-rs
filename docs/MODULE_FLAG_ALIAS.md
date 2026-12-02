@@ -34,14 +34,46 @@ laziness for unused dependencies/overrides; loading-only query stays lazy.
 
 ## Consumers and identities
 
-Resolved aliases are part of the native configuration (omitted when empty, so
-old default identities do not change), visible in cquery/config, and used by
+Resolved aliases are part of the native configuration (omitted from the
+identity when empty, so old default identities do not change), visible in
+cquery/config (`flag_alias: []` when empty, like genuine), and used by
 `config_setting(values=...)` including its real prerequisites and configured
 `:flag_alias_settings` attribute. Conflicting alias/explicit flag expectations
 fail. Starlark transitions keep their given dictionary keys but read/write the
-destination settings; conflicting writes fail. Exec transitions reset aliases,
-as 9.3's built-in exec transition does; the settings themselves retain their
-existing exec-scope rules.
+destination settings; conflicting writes fail. Exec configurations keep the
+parent's aliases (ExecTransitionFinalizer.patch copies
+`commandLineFlagAliases`, ExecutionTransitionFactory.java:224-226; genuine
+`config` lists them on exec configurations); the settings themselves retain
+their existing exec-scope rules.
+
+## Bazel's hard-coded rules_python aliases (OSS corpus B95)
+
+SkyframeExecutor.getFlagAliases also adds PY_FLAG_ALIASES and
+BAZEL_PY_FLAG_ALIASES (SkyframeExecutor.java:3283-3310) when it reaches a
+selected module named `rules_python` whose MODULE-declared version is above
+`1.6.100` or does not start with `1.` (so `1.7.0`, prereleases of 1.7, `0.x`,
+`2.x` and an empty version) and that declares no `flag_alias` itself:
+`build_python_zip`, `incompatible_default_to_explicit_init_py` (both while
+`--incompatible_remove_ctx_py_fragment`, default true) and `python_path`,
+`experimental_python_import_all_repositories` (while
+`--incompatible_remove_ctx_bazel_py_fragment`, default true) become
+`@@<rules_python canonical name>//python/config_settings:<name>` (`@@//…`
+for a root module named rules_python), inserted at that module's place in the
+root-then-BFS order. bazel_tools depends on rules_python 1.7.0, so every
+analyzing command of a MODULE workspace has them: `--build_python_zip`,
+`--incompatible_default_to_explicit_init_py=…`, `--python_path=…` and
+`--experimental_python_import_all_repositories=…` (command line, rc files,
+`common` lines alike) set rules_python's Starlark flags, which rules_python
+>= 1.7 reads because `ctx.fragments.py`/`bazel_py` are absent. The four native
+options are table-driven configuration data (crate::configuration
+VALUE_OPTIONS): the first parse, non-analyzing commands (`info`) and the
+never-aliased `--nobuild_python_zip`/`--noexperimental_python_import_all_repositories`
+accept them, `--build_python_zip` warns its deprecation on each parse, and
+`query` reports them unrecognized. Genuine capture: tests/fixtures/py_flag_aliases.
+Boundary: where genuine keeps the native fragments (rules_python 1.x <=
+1.6.100 selected through an override, or its own `flag_alias`), the native
+profile has none; rules_python <= 1.6 reads them unconditionally and fails
+loudly. `--noincompatible_remove_ctx_{,bazel_}py_fragment` stay unsupported.
 
 Resolution/reparsing takes place inside the existing snapshot recording window.
 MODULE changes and selected graph inputs invalidate snapshots; alias destinations
@@ -70,8 +102,8 @@ usage identities retain their existing representation.
   use `--compilation_mode=opt`. Starlark flags require equals syntax for values.
 * CLI `--flag_alias` on non-analyzing commands is still unsupported, not accepted
   as a no-op. Platform-based flags remain unsupported by the existing platform
-  consumer. No new hard-coded Python compatibility aliases are synthesized for
-  old rules_python versions that do not declare them.
+  consumer. Bazel's hard-coded rules_python aliases follow its version rule
+  (above).
 * Native diagnostics use the existing native exit codes and source formatting.
   Genuine 9.3 crashes with exit 37 on duplicate MODULE aliases and invalid MODULE
   alias names during injection; native reports ordinary errors instead.
