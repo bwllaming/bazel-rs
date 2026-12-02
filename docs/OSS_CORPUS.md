@@ -226,9 +226,24 @@ B34 since java-pathmap):
   embed the build's clock). Performance: P8 (rules_py saves no analysis
   snapshot; its cold analysis needs about 6 GB).
 
+- **parity-b95 (2026-12-02):** B92–B95 fixed. The five projects they
+  affected were rerun with the same harness (scripts/oss_corpus.py, all
+  phases, `--jobs=8`, every common output hashed) on the branch's release
+  build; their rows below are that rerun's: rules_cc differing → same
+  failure (its one hash difference was B94), rules_java differing →
+  cosmetic (B94; C2 left), protobuf 22 → 21 differences (B93),
+  rules_kotlin 8 → 6 (B92; the KSP2 outputs left), aspect-bazel-examples
+  1,194 → 1,187 (B95: `logger/cli/cli_bin`'s, `py_mypy/cli/cli`'s and the
+  two `oci_python_image/hello_world` runfiles manifests match; still
+  blocked by B78). Nothing else changed on bazel-rs's side (exit codes,
+  query labels, file lists, test statuses; genuine failed 2 of
+  aspect-bazel-examples' tests this time, 3 in corpus-rerun3: its
+  environment). Counts with these rows: identical 30, same
+  failure 9, cosmetic 17, differing 7, blocked 1.
+
 Times are wall seconds: genuine (g) against bazel-rs (rs); † marks a
 non-zero exit. Rows are grouped by class. "vs corpus-rerun2" compares
-with that run's latest row.
+with that run's latest row (the five parity-b95 rows: with corpus-rerun3's).
 
 | project | class | vs corpus-rerun2 | cold nobuild g / rs (s) | warm nobuild g-batch / g-server / rs (s) | build g / rs (s) | peak RSS cold g / rs (MB) | outputs (common, only g, only rs, hash diff; all hashed) | tests g / rs | query labels | open differences |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -270,6 +285,7 @@ with that run's latest row.
 | grpc | same failure | unchanged | 43.5 / 46.8 | 5.8 / 0.4 / 0.2 | 597.0 / 597.6 | 1537 / 1145 | 9360, 0, 0, 0 | — | 11419 |  |
 | re2 | same failure | unchanged | 11.8† / 7.7† | 3.5† / 0.3† / 1.2† | 28.6† / 25.9† | 1071 / 295 | 1085, 0, 0, 0 | PASSED:21 / same | 34 |  |
 | riegeli | same failure | unchanged | 29.3† / 18.6† | 4.3† / 0.3† / 3.1† | 145.8† / 133.5† | 1412 / 684 | 2800, 0, 0, 0 | PASSED:2 / same | 264 |  |
+| rules_cc | same failure | better: B94 fixed (parity-b95) | 17.7† / 17.9† | 5.5† / 0.6† / 5.7† | 91.0† / 92.9† | 1922 / 1748 | 1984, 0, 0, 0 | FAILED:1 PASSED:453 SKIPPED:2 / same | 2456 |  |
 | bazel-remote | cosmetic only | reclassified: the stamp is C7 | 28.0† / 28.6† | 5.0† / 0.3† / 2.9† | 40.6† / 39.9† | 1421 / 840 | 973, 0, 0, 1 | PASSED:13 / same | 73 | C7 |
 | capnproto | cosmetic only | unchanged | 17.8 / 10.5 | 3.6 / 0.2 / 0.2 | 38.6† / 34.7† | 1094 / 364 | 1270, 132, 0, 0 | FAILED TO BUILD:5 SKIPPED:14 / same | 185 | C5 |
 | examples-frontend | cosmetic only | unchanged | 88.9† / 123.6† | 60.7† / 110.8† / 98.7† | 60.9† / 138.7† | 1755 / 1604 | 215801, 12, 2, 14 | PASSED:14 / same | 8701 | C3, C4, C7 |
@@ -286,16 +302,15 @@ with that run's latest row.
 | rules_zig | cosmetic only | unchanged | 41.0 / 38.6 | 14.1 / 0.5 / 11.9 | 38.5 / 37.8 | 2114 / 1314 | 1292, 0, 0, 28 | PASSED:211 SKIPPED:4 / same | 610 | C6 |
 | with_cfg-examples | cosmetic only | unchanged | 31.2 / 24.5 | 4.2 / 0.5 / 0.1 | 10.1 / 6.3 | 1728 / 1078 | 213, 31, 0, 0 | PASSED:20 / same | 194 | C2 |
 | yalantinglibs | cosmetic only | unchanged | 12.0 / 7.2 | 3.3 / 0.3 / 0.2 | 82.3† / 64.5† | 756 / 236 | 128, 4, 0, 0 | FAILED TO BUILD:1 PASSED:2 SKIPPED:2 / same | 16 | C5 |
+| rules_java | cosmetic only | better: B94 fixed (parity-b95) | 24.8 / 26.8 | 4.7 / 0.3 / 0.2 | 8.6 / 4.9 | 1635 / 1766 | 1021, 14, 0, 0 | PASSED:321 / same | 1278 | C2 |
 | flatbuffers | differing | unchanged | 16.5† / 7.0† | 3.9† / 0.3† / 0.5† | 3.1† / 0.5† | 871 / 196 | 0, 0, 0, 0 | — | 91 | B82 |
-| protobuf | differing | newly visible: B93, B34, C7 | 43.2† / 46.5† | 7.7† / 0.8† / 14.6† | 529.6† / 544.2† | 2364 / 2794 | 19843, 21244, 0, 22 | — | 3411 | B93, B96, B34, C2, C5, C7 |
-| rules_cc | differing | newly visible (full hash): B94 | 20.0† / 18.0† | 5.1† / 0.5† / 5.0† | 100.6† / 102.5† | 2064 / 1743 | 1984, 0, 0, 1 | FAILED:1 PASSED:453 SKIPPED:2 / same | 2456 | B94 |
-| rules_java | differing | newly visible (full hash): B94 | 27.2 / 29.1 | 5.3 / 0.5 / 0.2 | 8.7 / 5.1 | 1764 / 1763 | 1021, 14, 0, 1 | PASSED:321 / same | 1278 | B94, C2 |
 | rules_jvm_external-simple | differing | unchanged | 60.8† / 34.5† | 4.2† / 0.4† / 2.0† | 4.5† / 2.0† | 1622 / 560 | 0, 0, 0, 0 | — | 2 | B47 |
-| rules_kotlin | differing | newly visible: B92, KSP2 output | 29.9 / 36.9 | 5.2 / 0.5 / 0.2 | 63.3 / 56.8 | 1988 / 1449 | 2235, 1116, 0, 8 | PASSED:268 / same | 1319 | B92, KSP2 output, C2, C7 |
 | rules_pkg | differing | unchanged | 21.1 / 22.5 | 3.5 / 0.2 / 0.2 | 94.9† / 91.6† | 1250 / 571 | 955, 1, 0, 4 | FAILED:1 PASSED:104 SKIPPED:19 / FAILED:2 PASSED:103 SKIPPED:19 | 597 | B34, C5, C7 |
 | rules_py | differing | unchanged | 36.5 / 59.8 | 8.6 / 1.2 / 29.0 | 200.0 / 238.9 | 3291 / 6067 | 4004, 0, 0, 13 | FAILED:2 PASSED:413 / same | 7996 | B34, C7 |
 | rules_python-bzlmod | differing | unchanged | 40.8 / 33.8 | 4.8 / 0.5 / 0.3 | 44.3 / 39.5 | 1806 / 2575 | 319, 0, 0, 2 | PASSED:31 / same | 176 | B34 |
-| aspect-bazel-examples | blocked | newly visible: B95 | 132.8 / 95.8 | 6.8 / 1.0 / 0.6 | 156.2 / 155.3† | 2236 / 2270 | 156502, 2584, 0, 1194 | FAILED:3 PASSED:31 / FAILED:1 FAILED TO BUILD:5 PASSED:25 | 6834 | B78, B95, C4, C7 |
+| protobuf | differing | better: B93 fixed (parity-b95) | 42.0† / 45.9† | 7.9† / 0.7† / 14.8† | 532.3† / 561.5† | 2491 / 2786 | 19843, 21244, 0, 21 | — | 3411 | B96, B34, C2, C5, C7 |
+| rules_kotlin | differing | better: B92 fixed (parity-b95) | 30.6 / 35.0 | 5.1 / 0.5 / 0.2 | 63.9 / 58.6 | 2207 / 1420 | 2235, 1116, 0, 6 | PASSED:268 / same | 1319 | KSP2 output, C2, C7 |
+| aspect-bazel-examples | blocked | better: B95 fixed (parity-b95) | 134.0 / 99.1 | 6.6 / 0.5 / 0.7 | 142.9 / 158.6† | 2114 / 2072 | 156502, 2584, 0, 1187 | FAILED:2 PASSED:32 / FAILED:1 FAILED TO BUILD:5 PASSED:25 | 6834 | B78, C4, C7 |
 
 Notes:
 
@@ -304,14 +319,14 @@ Notes:
   `--jobs=8`: genuine 1,272.7 s, bazel-rs 1,322.4 s (0.96×; CPU time of
   the client tree 10,380 against 10,542 s; peak RSS 2.7 against 2.1 GB),
   the same 13,480 actions; all 19,201 `bazel-bin` files identical.
-- **protobuf:** the 22 hash differences: B93 (`php/build_extension.repo_mapping`),
-  B96 (`bazel/tests/test_compile_override_progress_message.sh`, the
+- **protobuf:** the 22 hash differences: B93 (`php/build_extension.repo_mapping`,
+  fixed on parity-b95: 21 left), B96 (`bazel/tests/test_compile_override_progress_message.sh`, the
   generated analysis test that fails on bazel-rs), B34 (the
   `*_mvn-lib-resources.jar` entries' modes, 0444 against 0644) and C7
   (bnd's `Bnd-LastModified` in 12 `*_bundle`/`*_mvn-*` jars,
   `php/package.xml`'s `<time>`, the sdist and PECL tarballs' mtimes).
 - **rules_kotlin:** B92 (`dep_hygiene_tests_loadgraph`, 56 more lines; its
-  test passes on both) and the KSP outputs: the srcjars differ by their
+  test passes on both; fixed on parity-b95) and the KSP outputs: the srcjars differ by their
   entries' mtimes (C7), and `coffee_lib`'s Moshi adapter source (and so
   `coffee_lib-kt.jar`, `coffee_lib.jar`, the deploy jar) differs in
   KotlinPoet's style (`public override`, `: Unit` on bazel-rs). The
@@ -325,7 +340,8 @@ Notes:
   caches (C4: absolute sandbox paths; C7: `data_mtime`), rules_ruby's
   `bundle` repository (C4: its absolute repository path) and B95
   (`logger/cli/cli_bin.runfiles_manifest` lists 27 `__init__.py` files
-  genuine does not create); the rest were not listed. Genuine fails 3 tests
+  genuine does not create; fixed on parity-b95 with three more runfiles
+  manifests: 1,187 left); the rest were not listed. Genuine fails 3 tests
   now: the two Angular tests and `//rails_api:cache_controller_test`, all
   three passing on bazel-rs (environment, not investigated); bazel-rs's
   `//oci_python_image/hello_world:test_container` fails as before.
@@ -356,7 +372,8 @@ Each repro was checked with genuine 9.3.1 and the released 0.5.1 and 0.5.7
   `my_rule(name = "t")`, `genquery(name = "q", expression =
   "buildfiles(deps(//pkg:t))", scope = ["//pkg:t"])`; `build //pkg:q`:
   genuine writes `//defs:rules.bzl` and `//pkg:BUILD.bazel`, bazel-rs also
-  `//defs:BUILD.bazel`.
+  `//defs:BUILD.bazel`. Fixed on parity-b95 (GenQueryPackageProvider names
+  only the scope's packages' BUILD files).
 - **B93: `.repo_mapping` misses `@bazel_tools` behind a genrule**
   (protobuf's `php/build_extension`, an `sh_binary` over a genrule). A
   genrule's implicit dependencies (`@bazel_tools//tools/genrule`) make
@@ -367,7 +384,7 @@ Each repro was checked with genuine 9.3.1 and the released 0.5.1 and 0.5.7
   `genrule(name = "g", outs = ["o.txt"], cmd = "touch $@")` and
   `sh_binary(name = "c", srcs = ["b.sh"], data = [":g"])`; `build //:c`:
   genuine's `c.repo_mapping` has `bazel_tools,zlib,_main`, bazel-rs's not
-  (the same with `data = ["o.txt"]`).
+  (the same with `data = ["o.txt"]`). Fixed on parity-b95.
 - **B94: `.repo_mapping` under `--collect_code_coverage` misses the
   coverage tools' repositories** (rules_cc's
   `test_cctoolchain_coverage_files`, rules_java's
@@ -379,7 +396,10 @@ Each repro was checked with genuine 9.3.1 and the released 0.5.1 and 0.5.7
   `bazel_tools+xcode_configure_extension+local_config_xcode`, `rules_java+`
   and `rules_java++toolchains+*` (the coverage-only implicit dependencies of
   test rules: the `lcov_merger`, the coverage support and output
-  generator); bazel-rs lists only `bazel_tools`.
+  generator); bazel-rs lists only `bazel_tools`. Fixed on parity-b95: the
+  late-bound `:coverage_report_generator` and `_lcov_merger` edges are
+  analyzed like genuine's (which fetches remote_coverage_tools and the Java
+  toolchains, as genuine does).
 - **B95: Bazel 9's hard-coded Python flag aliases are missing**
   (aspect-bazel-examples: `common --incompatible_default_to_explicit_init_py`).
   With `ctx.fragments.py` removed (the Bazel 9 default), rules_python ≥ 1.7
@@ -396,7 +416,7 @@ Each repro was checked with genuine 9.3.1 and the released 0.5.1 and 0.5.7
   (resolves to 1.7.0 through bazel_tools), `py_binary(name = "b", srcs =
   ["b.py"])`; `build --incompatible_default_to_explicit_init_py //:b`:
   bazel-rs's runfiles manifest equals genuine's *without* the option (15
-  more `__init__.py` entries).
+  more `__init__.py` entries). Fixed on parity-b95 (docs/MODULE_FLAG_ALIAS.md).
 - **B96: `repr()` of a `Target.actions` action** is `action 'MNEMONIC'`
   where genuine prints the action's progress message (protobuf's
   `//bazel/tests:test_compile_override_progress_message` fails on bazel-rs;
@@ -966,10 +986,10 @@ rules_python-bzlmod, rules_pkg, rules_py, protobuf), B78 (1), B47 and B82
 |---|---|---|---|
 | B33 | **fixed** (path-mapping, 2026-11-25; the native Java actions under `strip`: java-pathmap, 2026-12-01); 3 (protobuf: its target builds; rules_java: its 12 tests pass; rules_py: fails identically, outputs differ only by B34) | fixed (path-mapping, java-pathmap) | protobuf analysis. Fixed on corpus-parity4: symbolic-macro visibility delegation and alias select() keys under `--incompatible_config_setting_private_default_visibility` (5 visibility errors), `declare_file(sibling=)` from another package, per-attribute aspect views of aspects propagating over one attribute (`UpbMinitableCcInfo`/`JavaInfo` on proto_library targets), `Target.actions` of targets merged with aspects and of a rule under test's dependencies, `--dynamic_mode` transitions (rules_fuzzing). Fixed on corpus-parity5: transitions writing `instrumentation_filter` (`generated_sources_not_coverage_instrumented`; the filter is per configuration natively too). Left, an explicit gap: `experimental_output_paths=strip` with `modify_execution_info` (`test_compile_path_mapping`). Genuine's path mapping (PathMappers/StrippingPathMapper) rewrites `bazel-out/<cfg>/` to `bazel-out/cfg/` in the argv of every action with `supports-path-mapping` (or a listed mnemonic) that is not `local`, executes it with its inputs and outputs staged at the mapped paths (a genuine capture: such an action that echoes its argv writes `bazel-out/cfg/bin/...` into its output), keys it with the mapper's GUID and falls back when two inputs collide after mapping. Modelling it needs a mapper in Args expansion (File arguments, map_each roots, some mnemonics' string heuristics), path-rewritten staging and publication, and the key: not cheap, and running such actions unmapped would silently change their outputs. So `--experimental_output_paths=strip` on the command line and a transition writing it failed explicitly, naming path mapping. **Fixed on path-mapping** (docs/PATH_MAPPING.md, genuine capture tests/fixtures/path_mapping): the option is a configuration option; spawns supporting path mapping get mapped command lines (Args values recorded mapped and unmapped, map_each re-run with File attributes reporting mapped paths, the executable, parameter files), `Target.actions` and aquery show them (aquery keys with FOR_FINGERPRINTING and the GUID), execution stages inputs and produces outputs at `bazel-out/cfg/...` and publishes them at their own paths, falls back on colliding inputs with different contents, requires a sandbox, and shares one remote/disk cache entry across configurations (the REAPI digest equals genuine's); `ctx.actions.write` of Args maps too, and `--modify_execution_info` written by a transition is that configuration's. Left then, explicit: the native Javac, Turbine and JavaResourceJar actions (and a mapped `cc_internal.get_link_args` CppLink) failed when they would run mapped. **Fixed on java-pathmap** (docs/PATH_MAPPING.md "Native Java actions"; genuine captures tests/fixtures/java_action_parity `genuine/strip.txt` and tests/fixtures/java_path_mapping): the Java actions' CustomCommandLines map artifacts and paths, and the javacopts and resource strings heuristically; Turbine's and JavaResourceJar's aquery and `Target.actions` argv are mapped, Javac's and JavacTurbine's not (JavaCompileAction.getArguments has no mapper); every key ends with PathMappers.addToFingerprint; each Javac attempt (reduced, fallback) and Turbine/JavaResourceJar spawn runs mapped, and the `.jdeps` is unmapped after the spawn cache stored the spawn's bytes (JavaCompileAction.createFullOutputDeps), so a second configuration's disk cache hits unmap to their own paths; rules_py builds every output identically except B34's wheels. Left, explicit: a mapped `cc_internal.get_link_args` CppLink and other native actions (CppCompile, Genrule) opted in to path mapping |
 | B34 | **open**; 2 (rules_python-bzlmod's zipapp; rules_pkg's `pkg_tar_test`) | open, 2 (rules_python-bzlmod; rules_pkg `pkg_tar_test` fails, corpus-expand); assessed on corpus-last; corpus-rerun3 (full hashes): 4 (also rules_py's wheels, protobuf's `*_mvn-lib-resources.jar` modes) and mtimes too (rules_pkg's `test-tar-preserve_mtime-True.tar` records the staged blob's mtime, not the checkout's) | `external/other_module+/other_module/pkg/bin_zipapp.zip` differs from genuine's: the same 2,076 entries, 2,059 of them with another mode and 10 a file instead of a symlink. rules_python's zipper (`tools/zipapp/zipper.py`) stores `st_mode` of each input (`os.stat` through the sandbox symlink: genuine's 0664/0644/0775/0755 for source and repository files, set by the checkout's umask and the download, against bazel-rs's read-only store blobs, 0444/0555), and stores an input as a relative symlink when the sandbox symlink's target is itself a relative symlink (10 links of the downloaded Python toolchain, `bin/python3 -> python3.11`, `lib/pkgconfig/python3.pc`; bazel-rs stages their resolved content, so the zip holds the file). Declared symlinks (`_bin.venv/bin/python3`) already match. Options: (1) genuine's modes need writable inodes (hardlinks share the inode's mode), which gives up the read-only blob protection of the store (docs/HARDLINK_STAGING.md): not sound; genuine's own modes also follow the umask, so its zip is not hermetic either. (2) Stage an input that is a relative symlink in an immutable repository tree as an absolute symlink to that tree entry (genuine's view, `readlink(readlink(p))` relative): sound for repository trees only (the workspace is live), but the executor rejects symlink inputs, verifies staged inodes and keys identities by blob, so it touches staging, verification and the REAPI input root: not cheap. Neither implemented |
-| B94 | — (found by corpus-rerun3; 0.5.1 too) | open (corpus-rerun3); 2 (rules_cc, rules_java: coverage analysis tests) | `.repo_mapping` of a test under `--collect_code_coverage` lacks the coverage-only implicit dependencies' repositories (`remote_coverage_tools`, `local_config_xcode`, `rules_java+`, `rules_java++toolchains+*`, rules_python's interpreter for cc). Repro: `sh_test` built with `--collect_code_coverage` ("New bugs (corpus-rerun3)") |
-| B95 | — (found by corpus-rerun3; 0.5.1 too) | open (corpus-rerun3); 1 (aspect-bazel-examples: `cli_bin`'s runfiles; any rules_python ≥ 1.7 build setting the options) | Bazel 9's hard-coded Python flag aliases (SkyframeExecutor.java `PY_FLAG_ALIASES`/`BAZEL_PY_FLAG_ALIASES`, getFlagAliases): for a resolved rules_python newer than 1.6.100 whose MODULE.bazel defines no `flag_alias()`, genuine rewrites `--incompatible_default_to_explicit_init_py`, `--build_python_zip`, `--python_path` and `--experimental_python_import_all_repositories` to `@rules_python//python/config_settings:…`, which rules_python reads when `ctx.fragments.py` is removed (the Bazel 9 default). bazel-rs routes only `flag_alias()` definitions, so `--incompatible_default_to_explicit_init_py` has no effect and every `py_binary` gets `__init__.py` files. Repro in "New bugs (corpus-rerun3)" |
-| B93 | — (found by corpus-rerun3; 0.5.1 too) | open (corpus-rerun3); 1 (protobuf `php/build_extension.repo_mapping`) | `.repo_mapping` of a target depending on a genrule (its label or its output) lacks `bazel_tools`: the genrule's implicit `@bazel_tools//tools/genrule` dependencies are a transitive package in genuine (visible when bazel_tools sees the root module, i.e. the root is one of its dependencies). Repro in "New bugs (corpus-rerun3)" |
-| B92 | — (found by corpus-rerun3; 0.5.1 too) | open (corpus-rerun3); 1 (rules_kotlin `dep_hygiene_tests_loadgraph`, its test passes) | genquery `buildfiles()` keeps the BUILD file of a package that only provides a loaded `.bzl` (genuine's genquery drops it; `query` lists it on both). Repro in "New bugs (corpus-rerun3)" |
+| B94 | **fixed** (parity-b95, 2026-12-02; found by corpus-rerun3, 0.5.1 too) | fixed (parity-b95): in a coverage configuration test rules' late-bound `:coverage_report_generator` and `configuration_field("coverage", "output_generator")` defaults are dependency edges, analyzed like genuine's (`@remote_coverage_tools//:Main`, a rules_java java_binary, and the Java toolchains: fetched like genuine; the native coverage output generator still runs); genuine capture tests/fixtures/repo_mapping_implicit_deps `coverage_*`; rules_cc and rules_java match; was open (corpus-rerun3); 2 (rules_cc, rules_java: coverage analysis tests) | `.repo_mapping` of a test under `--collect_code_coverage` lacks the coverage-only implicit dependencies' repositories (`remote_coverage_tools`, `local_config_xcode`, `rules_java+`, `rules_java++toolchains+*`, rules_python's interpreter for cc). Repro: `sh_test` built with `--collect_code_coverage` ("New bugs (corpus-rerun3)") |
+| B95 | **fixed** (parity-b95, 2026-12-02; found by corpus-rerun3, 0.5.1 too) | fixed (parity-b95): SkyframeExecutor.getFlagAliases's hard-coded rules_python aliases (version rule, own `flag_alias()` suppresses them, both `--incompatible_remove_ctx_*py_fragment` defaults), exec configurations keep the aliases, `--build_python_zip`/`--python_path`/`--experimental_python_import_all_repositories` are configuration data natively; genuine capture tests/fixtures/py_flag_aliases; aspect-bazel-examples' runfiles manifests match; was open (corpus-rerun3); 1 (aspect-bazel-examples: `cli_bin`'s runfiles; any rules_python ≥ 1.7 build setting the options) | Bazel 9's hard-coded Python flag aliases (SkyframeExecutor.java `PY_FLAG_ALIASES`/`BAZEL_PY_FLAG_ALIASES`, getFlagAliases): for a resolved rules_python newer than 1.6.100 whose MODULE.bazel defines no `flag_alias()`, genuine rewrites `--incompatible_default_to_explicit_init_py`, `--build_python_zip`, `--python_path` and `--experimental_python_import_all_repositories` to `@rules_python//python/config_settings:…`, which rules_python reads when `ctx.fragments.py` is removed (the Bazel 9 default). bazel-rs routes only `flag_alias()` definitions, so `--incompatible_default_to_explicit_init_py` has no effect and every `py_binary` gets `__init__.py` files. Repro in "New bugs (corpus-rerun3)" |
+| B93 | **fixed** (parity-b95, 2026-12-02; found by corpus-rerun3, 0.5.1 too) | fixed (parity-b95): a native rule's fixed private prerequisites (`$genrule_setup`, config_feature_flag's allowlist) count as transitive repositories; genuine capture tests/fixtures/repo_mapping_implicit_deps; protobuf `php/build_extension.repo_mapping` matches; was open (corpus-rerun3); 1 (protobuf `php/build_extension.repo_mapping`) | `.repo_mapping` of a target depending on a genrule (its label or its output) lacks `bazel_tools`: the genrule's implicit `@bazel_tools//tools/genrule` dependencies are a transitive package in genuine (visible when bazel_tools sees the root module, i.e. the root is one of its dependencies). Repro in "New bugs (corpus-rerun3)" |
+| B92 | **fixed** (parity-b95, 2026-12-02; found by corpus-rerun3, 0.5.1 too) | fixed (parity-b95): genquery `buildfiles()` names a loaded `.bzl`'s package BUILD file only for a package in the scope (GenQueryPackageProvider); genuine capture tests/fixtures/genquery `qf`; rules_kotlin `dep_hygiene_tests_loadgraph` matches; was open (corpus-rerun3); 1 (rules_kotlin `dep_hygiene_tests_loadgraph`, its test passes) | genquery `buildfiles()` keeps the BUILD file of a package that only provides a loaded `.bzl` (genuine's genquery drops it; `query` lists it on both). Repro in "New bugs (corpus-rerun3)" |
 | B96 | — (known since path-mapping; numbered by corpus-rerun3) | open; 1 (protobuf `//bazel/tests:test_compile_override_progress_message`) | `repr()` of a `Target.actions` action is `action 'MNEMONIC'`; genuine prints the action's progress message |
 | B67 | 1 (rules_java: 4 tests at 0.5.1, 1 on main after it; 1 in the path-mapping run) | **fixed** (parity-b83, 2026-11-26; rules_java's 321 tests pass) | Starlark transitions on Java options: `experimental_strict_java_deps`, `java_header_compilation`, `use_ijars`, `java_deps`, `experimental_one_version_enforcement`, `one_version_enforcement_on_java_tests`, `incompatible_disallow_java_import_exports`, `java_launcher` and `host_java_launcher` are configuration options now (docs/CONFIGURATION.md; tests/fixtures/java_transition_options). `experimental_java_classpath` (the native Javac/JavacTurbine classpath modes) and `experimental_run_android_lint_on_java_rules` too, and `java_common.compile` under coverage instruments only what shouldInstrumentJar selects (parity-small; tests/fixtures/java_classpath_options). `experimental_output_paths` (12) is modelled since path-mapping (B33). Fixed on parity-b83: a testing aspect reading `ctx.var` in a configuration whose target platform was not resolved yet (`rule implementation needs the target platform`; `test_strict_java_deps_error`): an aspect application analyzed on the coordinator whose prepare saw the platform deferred resolves it at its turn and is analyzed again, as a rule's commit does (docs/PARALLEL_ANALYSIS.md; tests/fixtures/corpus_parity7 `aspectvar/`) |
 | B78 | **open**; 1 (aspect-bazel-examples: 2,587 outputs, 5 tests) | open (corpus2-rest); 1 (aspect-bazel-examples, 2,587 outputs, 5 tests) | a repository script that finds a sibling repository through its own `realpath` (toolchains_llvm's `cc_wrapper.sh`, run by rules_go's GoStdlib with an absolute path: `realpath`, `dirname` twice, then the sibling's canonical name) lands in the native repository store, whose directories are content digests: `toolchain_path_prefix=<cache>/repositories/direct/trees/toolchains_llvm++llvm+llvm_toolchain_llvm/`. Genuine's realpath is `<output_base>/external/<repo>/...`, whose siblings are named. Any fix must make the parent of a repository file's real directory hold every repository by canonical name: a staged symlink cannot (realpath resolves it into the store); a per-worktree `external/` of real directories would need hardlink mirrors of whole repositories. Smallest sound-enough design (not implemented): constant links `direct/trees/<canonical name>` → `../../external/<canonical name>` (the repository's slot, docs/REPOSITORY_SLOTS.md, which already binds names cache-wide), created with the slot; it covers repositories with slots (module extension and builtin ones, toolchains_llvm's), inherits the slots' cache-wide binding (two worktrees using different versions of one canonical repository at once could see each other's), and needs the store's directory scans and the GC to skip non-digest entries |
@@ -2282,7 +2302,7 @@ From the corpus-rerun3 run (2026-12-02, the released 0.5.7), in priority
 order. No regression against corpus-rerun2; 30 projects identical, 8 fail
 identically, 16 differ only cosmetically, 9 differ, 1 is blocked.
 
-1. **B95** (Bazel 9's hard-coded Python flag aliases): a silent behaviour
+1. **B95** (fixed on parity-b95) (Bazel 9's hard-coded Python flag aliases): a silent behaviour
    difference for every rules_python ≥ 1.7 build that sets
    `--incompatible_default_to_explicit_init_py` (aspect's bazelrc presets
    do), `--build_python_zip`, `--python_path` or
@@ -2291,7 +2311,7 @@ identically, 16 differ only cosmetically, 9 differ, 1 is blocked.
    `flag_alias()` in rules_python's MODULE.bazel). Evidence:
    aspect-bazel-examples' `cli_bin` runfiles; repro in "New bugs
    (corpus-rerun3)".
-2. **B94 and B93** (`.repo_mapping` completeness: coverage-only implicit
+2. **B94 and B93** (fixed on parity-b95) (`.repo_mapping` completeness: coverage-only implicit
    dependencies; a genrule's implicit `@bazel_tools` dependencies): wrong
    runfiles manifests break `rlocation` through the missing repositories at
    run time. Evidence: rules_cc, rules_java (B94), protobuf (B93); both
@@ -2305,7 +2325,7 @@ identically, 16 differ only cosmetically, 9 differ, 1 is blocked.
    `realpath` cc wrapper; 2,584 outputs, 5 tests).
 5. **B34** (staged inputs' modes and mtimes; 4 projects with full hashing:
    rules_python-bzlmod, rules_pkg's `pkg_tar_test`, rules_py, protobuf).
-6. Smaller: B92 (genquery `buildfiles()`), B96 (`repr()` of an action),
+6. Smaller: B92 (genquery `buildfiles()`; fixed on parity-b95), B96 (`repr()` of an action),
    then B82 and B47 (where genuine fails too).
 7. Not investigated: rules_kotlin's KSP2 output (identical command lines;
    probably the multiplex worker's state), rules_py's test execution (about
