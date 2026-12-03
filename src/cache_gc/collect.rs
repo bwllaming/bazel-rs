@@ -575,6 +575,24 @@ fn scan(context: &Context<'_>) -> Scan {
             entries.push((Kind::Tree(kind), (*id).to_owned(), directory, anchor));
         }
         context.temporaries(&trees, "temporaries", dotted, &mut sweeps);
+        // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md): links by
+        // canonical name to a tree, bound by the executor. They keep
+        // nothing alive; one whose tree is gone goes once old.
+        for (name, kind) in &listed {
+            if kind.is_some_and(|kind| kind.is_symlink()) && !hex64(name) && !dotted(name) {
+                let path = trees.join(name);
+                if fs::metadata(&path).is_err()
+                    && fs::symlink_metadata(&path).is_ok_and(|metadata| context.stale(&metadata))
+                {
+                    sweeps.push(Sweep {
+                        path,
+                        category: "repositories",
+                        slot: None,
+                        also: None,
+                    });
+                }
+            }
+        }
         // Manifests without their tree.
         let (manifests, suffix) = match kind {
             TreeKind::Direct => (store.join("direct/manifests"), ".json"),
@@ -1827,6 +1845,26 @@ mod tests {
         assert!(slots.join("bazel_tools").is_dir());
         // A dangling one (its tree collected) goes like any other.
         assert!(fs::symlink_metadata(slots.join("gone_tools")).is_err());
+    }
+
+    #[test]
+    fn sibling_names_stay_while_their_tree_exists() {
+        let fixture = Fixture::new();
+        let kept = fixture.direct_tree(1, &[], Some(3600));
+        fixture.registry_tree(2, Some(3600));
+        let direct = fixture.store().join("direct/trees");
+        let registry = fixture.store().join("trees");
+        std::os::unix::fs::symlink(id(1), direct.join("kept+")).unwrap();
+        std::os::unix::fs::symlink(format!("../../trees/{}", id(2)), direct.join("module+"))
+            .unwrap();
+        std::os::unix::fs::symlink(id(3), direct.join("gone+")).unwrap();
+        std::os::unix::fs::symlink(format!("../direct/trees/{}", id(4)), registry.join("gone+"))
+            .unwrap();
+        fixture.collect(&policy(Budget::Off, None, None));
+        assert!(kept.is_dir() && direct.join("kept+/sub/file").is_file());
+        assert!(direct.join("module+/MODULE.bazel").is_file());
+        assert!(fs::symlink_metadata(direct.join("gone+")).is_err());
+        assert!(fs::symlink_metadata(registry.join("gone+")).is_err());
     }
 
     #[test]

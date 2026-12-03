@@ -5907,7 +5907,7 @@ static STAGING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// directories, the repository tree links (link, inspection), the store
 /// blobs (ensure, link, inspection), the inspection after the process and
 /// the execution root's removal.
-static STAGING_PARTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static STAGING_PARTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 const PART_DIRECTORIES: usize = 0;
 const PART_TREE_LINK: usize = 1;
 const PART_TREE_INSPECT: usize = 2;
@@ -5922,6 +5922,9 @@ const PART_RECONCILE: usize = 8;
 const PART_RECONCILE_PLAN: usize = 9;
 /// Recording a staged root's directories (reuse::record).
 const PART_RECORD: usize = 10;
+/// Binding the staged repositories' names beside their trees
+/// (sibling_names).
+const PART_NAMES: usize = 11;
 
 /// Adds the time since `clock` to staging part `part`, and resets `clock`.
 fn staging_part(part: usize, clock: &mut std::time::Instant) {
@@ -5959,7 +5962,7 @@ pub fn report_staging() {
         .each_ref()
         .map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s",
+        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s names={:.3}s (bound {})",
         parts[0],
         parts[1],
         parts[2],
@@ -5970,7 +5973,9 @@ pub fn report_staging() {
         parts[7],
         parts[8],
         parts[9],
-        parts[10]
+        parts[10],
+        parts[11],
+        sibling_names::BOUND.load(Ordering::Relaxed)
     ));
     let [setup, prepare, lock, check, hits, misses] =
         CHECKS.each_ref().map(|n| n.load(Ordering::Relaxed));
@@ -6229,6 +6234,12 @@ fn stage_inputs_untimed(
             }
         }
     }
+    // Every repository staged as tree links by its canonical name beside
+    // the trees, as genuine's `<output_base>/external/<name>` is beside a
+    // repository file's resolved path (docs/REPOSITORY_SIBLING_NAMES.md).
+    let mut clock = std::time::Instant::now();
+    sibling_names::bind_staged(root, &staged);
+    staging_part(PART_NAMES, &mut clock);
     Ok(staged)
 }
 
@@ -10161,6 +10172,7 @@ pub fn execute_with_remote(
 
 mod java;
 mod reuse;
+mod sibling_names;
 mod tree_stamps;
 
 pub use reuse::StashScope;

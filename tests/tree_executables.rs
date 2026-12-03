@@ -311,3 +311,175 @@ fn find_output(directory: &Path, name: &str) -> String {
         directory.display()
     )
 }
+
+/// A copy of tests/fixtures/realpath_siblings/workspace in a new temporary
+/// workspace.
+fn realpath_siblings_workspace(fixture: &Path) -> Workspace {
+    let ws = Workspace(
+        tempfile::Builder::new()
+            .prefix("realpath-siblings-cli-")
+            .tempdir_in(crate::test_temp::root())
+            .unwrap(),
+    );
+    for name in [
+        "MODULE.bazel",
+        "BUILD.bazel",
+        "defs.bzl",
+        "repo.bzl",
+        "wrapper.sh.tpl",
+    ] {
+        fs::copy(fixture.join("workspace").join(name), ws.path().join(name)).unwrap();
+    }
+    ws
+}
+
+/// The probe lines (`input_*`, `tool_runfile_*`, `test_runfile_*`) of a
+/// command's output and its published `names`, sorted and deduplicated.
+fn sibling_probe_lines(output: &Output, actions: &Path, names: &[&str]) -> Vec<String> {
+    let mut text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for name in names {
+        text.push_str(&find_output(actions, name));
+    }
+    let lines: std::collections::BTreeSet<String> = text
+        .lines()
+        .filter(|line| {
+            ["input_", "tool_runfile_", "test_runfile_"]
+                .iter()
+                .any(|key| line.starts_with(key))
+        })
+        .map(str::to_owned)
+        .collect();
+    lines.into_iter().collect()
+}
+
+/// B78 (docs/REPOSITORY_SIBLING_NAMES.md), pinned by a genuine capture
+/// (tests/fixtures/realpath_siblings: capture.py, reference_receipt.json):
+/// toolchains_llvm's `cc_wrapper.sh` resolves its own absolute path with
+/// `realpath`, goes up two directories and enters the sibling repository by
+/// its canonical name — as an action input at its relative and absolute
+/// execution path (also from a subdirectory, as rules_go's GoStdlib runs it),
+/// as a tool's runfile and as a test's runfile, standalone and sandboxed.
+/// Genuine's realpath is `<output_base>/external/<repo>/...`; natively it is
+/// the repository's published tree, beside which the executor binds every
+/// staged repository by canonical name (before: `could not find the sibling
+/// tool` in every absolute case).
+#[test]
+fn repository_scripts_find_siblings_through_their_resolved_path() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/realpath_siblings");
+    let receipt: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture.join("reference_receipt.json")).unwrap())
+            .unwrap();
+    let ws = realpath_siblings_workspace(&fixture);
+    let mut rows = Vec::new();
+    for strategy in ["standalone", "sandboxed"] {
+        seed_module_archives(&ws.path().join(strategy), &["platforms@1.0.0"]);
+        let args = [
+            "test".to_owned(),
+            builtin_registry_flag(),
+            format!("--spawn_strategy={strategy}"),
+            "--test_output=all".to_owned(),
+            "//:all".to_owned(),
+        ];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = ws.run(strategy, &args);
+        assert!(
+            output.status.success(),
+            "{strategy}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lines = sibling_probe_lines(
+            &output,
+            &ws.path().join(strategy).join("actions"),
+            &["inputs.txt", "tool_runfiles.txt"],
+        );
+        rows.push(serde_json::json!({"strategy": strategy, "lines": lines}));
+    }
+    assert_eq!(serde_json::Value::Array(rows), receipt["rows"]);
+}
+
+/// Two workspaces sharing one cache with different repositories under one
+/// canonical name (`@@+sibling_repo+sib` printing another line): each spawn
+/// binds the names it stages before it runs, so after the other workspace's
+/// build a new action of the first still finds its own sibling — the name
+/// is no per-process or first-come binding.
+#[test]
+fn sibling_names_follow_the_staged_trees_across_workspaces() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/realpath_siblings");
+    let first = realpath_siblings_workspace(&fixture);
+    let second = realpath_siblings_workspace(&fixture);
+    let repo = second.path().join("repo.bzl");
+    let text = fs::read_to_string(&repo).unwrap();
+    fs::write(
+        &repo,
+        text.replace("echo sibling-tool-ran", "echo sibling-tool-ran-v2"),
+    )
+    .unwrap();
+    let cache = first.path().join("shared-cache");
+    seed_module_archives(&cache, &["platforms@1.0.0"]);
+    let cache = cache.to_str().unwrap();
+    let build = |ws: &Workspace, target: &str| {
+        let args = [
+            "build".to_owned(),
+            builtin_registry_flag(),
+            target.to_owned(),
+        ];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = ws.run(cache, &args);
+        assert!(
+            output.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let absolute = |name: &str| {
+        let mut found = Vec::new();
+        let mut pending = vec![Path::new(cache).join("actions")];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if entry.file_name() == name {
+                    found.extend(
+                        fs::read_to_string(&path)
+                            .unwrap()
+                            .lines()
+                            .filter(|line| line.starts_with("input_absolute_ran="))
+                            .map(str::to_owned),
+                    );
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    build(&first, "//:inputs");
+    build(&second, "//:inputs");
+    assert_eq!(
+        absolute("inputs.txt"),
+        [
+            "input_absolute_ran=sibling-tool-ran",
+            "input_absolute_ran=sibling-tool-ran-v2"
+        ]
+    );
+    // A new action of the first workspace, after the second's build bound
+    // the name to its own tree.
+    let build_file = first.path().join("BUILD.bazel");
+    let text = fs::read_to_string(&build_file).unwrap();
+    fs::write(
+        &build_file,
+        format!(
+            "{text}\ngenrule(\n    name = \"again\",\n    srcs = [\"@wrap//:bin/wrapper\", \"@sib//:bin/tool\"],\n    outs = [\"again.txt\"],\n    cmd = \"echo input_absolute_ran=$$($$PWD/$(execpath @wrap//:bin/wrapper) 2>&1 || echo exit $$?) > $@\",\n)\n"
+        ),
+    )
+    .unwrap();
+    build(&first, "//:again");
+    assert_eq!(
+        absolute("again.txt"),
+        ["input_absolute_ran=sibling-tool-ran"]
+    );
+}
