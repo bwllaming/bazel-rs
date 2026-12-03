@@ -2157,6 +2157,182 @@ fn map_each_plans_save_and_hit() {
     }
 }
 
+const CAPTURED_RULES: &str = r#"load(":consts.bzl", "SUFFIX")
+
+PlanInfo = provider(fields = ["owner", "codecs", "groups", "label", "srcs", "nested"])
+
+def _tier(ctx):
+    codec = struct(ext = ".tar" + SUFFIX, level = 9, nested = (struct(z = [1, None, True]),))
+    return [PlanInfo(
+        owner = ctx.attr.owner,
+        codecs = {"x": codec, "y": codec},
+        groups = set(ctx.attr.groups),
+        label = ctx.label,
+        srcs = ctx.files.srcs,
+        nested = struct(inner = struct(labels = [ctx.label, Label("//captured:tier")])),
+    )]
+
+tier = rule(implementation = _tier, attrs = {
+    "owner": attr.string(),
+    "groups": attr.string_list(),
+    "srcs": attr.label_list(allow_files = True),
+})
+
+def _make_map(plan, which):
+    def _fn(f, expander):
+        if f.is_directory:
+            return ["%s:%s:%s:%s:%s:%s:%s:%s" % (
+                which,
+                plan.owner,
+                x.basename,
+                plan.codecs["x"].ext,
+                sorted(plan.groups),
+                plan.label.name,
+                plan.srcs[0].basename,
+                plan.nested.inner.labels[1].name,
+            ) for x in expander.expand(f)]
+        return [f.path]
+    return _fn
+
+def _layer(ctx):
+    plan = ctx.attr.tier[PlanInfo]
+    d = ctx.actions.declare_directory(ctx.label.name + "_dir")
+    names = ctx.file.names
+    ctx.actions.run_shell(
+        outputs = [d],
+        inputs = [names],
+        command = "mkdir -p {d} && for n in $(cat {names}); do echo $n > {d}/$n; done".format(d = d.path, names = names.path),
+    )
+    shared = struct(plan = plan, n = len(plan.codecs), codec = plan.codecs["y"])
+    rows = ctx.actions.args()
+    rows.set_param_file_format("multiline")
+    rows.add_all([d], map_each = lambda f, e: [repr(shared) + "|" + x.basename for x in e.expand(f)], allow_closure = True)
+    written = ctx.actions.declare_file(ctx.label.name + ".written")
+    ctx.actions.write(written, rows)
+    args = ctx.actions.args()
+    args.add_all([d], map_each = _make_map(plan, "a"), allow_closure = True, expand_directories = False)
+    args.add_all([d], map_each = _make_map(plan, "b"), allow_closure = True, expand_directories = False)
+    args.add_all([d], map_each = lambda f: str(shared.n) + shared.codec.ext + str(shared.plan == plan) + f.basename, allow_closure = True)
+    out = ctx.actions.declare_file(ctx.label.name + ".list")
+    ctx.actions.run_shell(outputs = [out], inputs = [d, written], arguments = [args], command = "echo \"$@\" > {out} && cat {w} >> {out}".format(out = out.path, w = written.path))
+    return [DefaultInfo(files = depset([out]))]
+
+layer = rule(implementation = _layer, attrs = {"tier": attr.label(providers = [PlanInfo]), "names": attr.label(allow_single_file = True)})
+
+def _unportable(ctx):
+    d = ctx.actions.declare_directory(ctx.label.name + "_dir")
+    ctx.actions.run_shell(outputs = [d], command = "mkdir -p {d} && echo x > {d}/x".format(d = d.path))
+    holder = struct(files = depset([ctx.file.names]))
+    out = ctx.actions.declare_file(ctx.label.name + ".list")
+    args = ctx.actions.args()
+    args.add_all([d], map_each = lambda f: str(holder.files) + f.basename, allow_closure = True)
+    ctx.actions.run_shell(outputs = [out], inputs = [d], arguments = [args], command = "echo \"$@\" > " + out.path)
+    return [DefaultInfo(files = depset([out]))]
+
+unportable = rule(implementation = _unportable, attrs = {"names": attr.label(allow_single_file = True)})
+"#;
+
+const CAPTURED_BUILD: &str = r#"load(":defs.bzl", "layer", "tier", "unportable")
+
+tier(name = "tier", owner = "0", groups = ["b", "a"], srcs = ["names.txt"])
+
+layer(name = "one", tier = ":tier", names = "names.txt")
+
+layer(name = "two", tier = ":tier", names = "names.txt")
+
+unportable(name = "u", names = "names.txt")
+"#;
+
+/// P8 (rules_py's `py_image_layer`): Args `map_each` closures capturing a
+/// provider instance — a dict of one struct twice, a set, Labels, a list
+/// of Files, nested structs —, a struct around it and values read from it,
+/// several closures and two targets sharing the one instance: the plan is
+/// saved and hits, the hit's functions produce what the full analysis's
+/// produce (a source edit that changes the tree's files maps the new
+/// files), and edits of what the captured values were computed from (the
+/// module defining them, the tier's attribute) miss. A struct holding a
+/// depset keeps the plan unsaved.
+#[test]
+fn map_each_closures_capturing_structs_save_and_hit() {
+    let twin = fixture();
+    twin.write("captured/defs.bzl", CAPTURED_RULES);
+    twin.write("captured/consts.bzl", "SUFFIX = '.gz'\n");
+    twin.write("captured/names.txt", "a.txt b.txt\n");
+    twin.write("captured/BUILD.bazel", CAPTURED_BUILD);
+    let args = &["build", "//captured:one", "//captured:two"];
+    let check = |pair: &Pair, owner: &str, ext: &str, names: &[&str]| {
+        let output = built_output(&twin, ON, &pair.on);
+        for name in names {
+            for which in ["a", "b"] {
+                let entry =
+                    format!("{which}:{owner}:{name}:.tar{ext}:[\"a\", \"b\"]:tier:names.txt:tier");
+                assert!(output.contains(&entry), "{entry} in {output}");
+            }
+            let lambda = format!("2.tar{ext}True{name}");
+            assert!(output.contains(&lambda), "{lambda} in {output}");
+            let row = format!(")|{name}\n");
+            assert!(output.contains(&row), "{row} in {output}");
+        }
+        for part in [
+            format!("owner = \"{owner}\""),
+            "srcs = [<source file captured/names.txt>]".to_owned(),
+            "groups = set([\"b\", \"a\"])".to_owned(),
+        ] {
+            assert!(output.contains(&part), "{part} in {output}");
+        }
+        assert_eq!(output, built_output(&twin, OFF, &pair.off));
+        output
+    };
+    let mut saved = twin.same(args, &[]);
+    if saved.line("saved ").is_none() {
+        saved = twin.same(args, &[]);
+    }
+    saved.assert_saved().assert_success();
+    let cold = check(&saved, "0", ".gz", &["a.txt", "b.txt"]);
+    for _ in 0..2 {
+        let hit = twin.same(args, &[]);
+        hit.assert_hit().assert_success();
+        assert!(
+            hit.stderr().contains("0 actions executed"),
+            "{}",
+            hit.stderr()
+        );
+        assert_eq!(check(&hit, "0", ".gz", &["a.txt", "b.txt"]), cold);
+    }
+    // The tree's files change at execution: a hit mapping the new files.
+    twin.write("captured/names.txt", "a.txt c.txt\n");
+    let edited = twin.same(args, &[]);
+    edited.assert_hit().assert_success();
+    check(&edited, "0", ".gz", &["a.txt", "c.txt"]);
+    // The module computing the captured struct: a miss, then a hit.
+    twin.write("captured/consts.bzl", "SUFFIX = '.xz'\n");
+    let missed = twin.same(args, &[]);
+    missed.assert_miss("consts.bzl").assert_success();
+    twin.settle(&missed, args, &[]);
+    check(&missed, "0", ".xz", &["a.txt", "c.txt"]);
+    let hit = twin.same(args, &[]);
+    hit.assert_hit();
+    check(&hit, "0", ".xz", &["a.txt", "c.txt"]);
+    // The captured instance's attribute: a miss.
+    twin.write(
+        "captured/BUILD.bazel",
+        &CAPTURED_BUILD.replace("owner = \"0\"", "owner = \"7\""),
+    );
+    let missed = twin.same(args, &[]);
+    missed.assert_miss("BUILD.bazel").assert_success();
+    check(&missed, "7", ".xz", &["a.txt", "c.txt"]);
+    twin.settle(&missed, args, &[]);
+    let hit = twin.same(args, &[]);
+    hit.assert_hit();
+    check(&hit, "7", ".xz", &["a.txt", "c.txt"]);
+    // A struct holding a depset has no portable form.
+    for _ in 0..2 {
+        twin.same(&["build", "//captured:u"], &[])
+            .assert_success()
+            .assert_not_saved("map-each-deferred");
+    }
+}
+
 /// The package prints nothing while it is analyzed (no `//:rules.bzl`,
 /// whose top level prints): its save runs under BAZEL_RS_TIMING, whose
 /// diagnostics lines are written beside the stderr capture and could land
@@ -5926,6 +6102,11 @@ mod verify_mode {
     #[test]
     fn map_each_plans_save_and_hit() {
         verified(super::map_each_plans_save_and_hit);
+    }
+
+    #[test]
+    fn map_each_closures_capturing_structs_save_and_hit() {
+        verified(super::map_each_closures_capturing_structs_save_and_hit);
     }
 
     #[test]
