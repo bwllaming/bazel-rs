@@ -1163,8 +1163,10 @@ executes:
   `allow_closure = True`): its code by name and identifier span in that file,
   plus what its `def` statement evaluated when it ran — the parameter
   defaults and the captured variables of the enclosing function — as plain
-  data: None, bool, int, string, list, tuple, dict, `File`, and other
-  functions described the same way (8 levels deep at most). The vendored
+  data: None, bool, int, string, list, tuple, dict, set, `struct()`, a
+  Starlark provider instance, `Label`, `File`, and other functions
+  described the same way (8 levels deep at most; containers 128 deep, at
+  most 2^20 values counted as a tree). The vendored
   interpreter takes a frozen function apart and instantiates it again from
   the `DefInfo` the module compiled at that span (docs/STARLARK_VENDOR.md,
   "Portable def and lambda values").
@@ -1180,10 +1182,57 @@ captured values — the same function, called by the same expansion code
 (crate::command_line) with the tree's files of this execution. Recording the
 *results* instead would need the trees' contents at analysis time, which do
 not exist yet (a directory expander lists them at execution); it is not an
-option. A function that cannot be described (a captured depset, struct,
-`ctx` or provider; a built-in such as `str`; type annotations) keeps the plan
-unsaved exactly as before, and EXPLAIN names the first one and why
-(`map_each of action '...' is not portable (k of n portable): ...`).
+option. A function that cannot be described (a captured depset, target,
+`ctx`, native provider such as `DefaultInfo`, or a container holding one; a
+built-in such as `str`; type annotations) keeps the plan unsaved exactly as
+before, and EXPLAIN names the first one and why (`map_each of action '...'
+is not portable (k of n portable): ...`).
+
+**Structs, provider instances, sets and Labels (P8, codec format 14).**
+rules_py's `py_image_layer` closures (`_make_glob_map_each`, the `pkg_map`
+lambdas) capture its `PyLayerTierInfo` provider instance — a dict of codec
+structs, a `set` of group names, strings —, which kept every rules_py plan
+unsaved (`a captured or default value of type 'struct' has no portable
+form`). These are now portable:
+
+* what is captured: a `struct()` as its fields in its own order; a Starlark
+  provider instance (crate::providers) as its provider key
+  (`<.bzl label>%<name>`, the instance's identity for `==`), name and fields
+  sorted by name; a `set` as its elements in insertion order; a `Label` as
+  its repository, package and name. A provider instance's creation location
+  (Info.getCreationLocation) is not kept: only crate::cc_features prints it,
+  in toolchain-config errors of an analysis-time API (`ctx`-taking
+  `cc_common` calls) that a `map_each` running at execution cannot reach.
+  Depsets, targets, native providers and runfiles stay unportable: a depset
+  is compared by identity and its contents can be large.
+* identity and sharing: every function-free container (list, tuple, dict,
+  set, struct, provider instance) is a shared value
+  (`snapshot::mapper::SharedValue`, an `Arc` with its contents' hash):
+  hash-consed across all descriptions one save makes, so a provider
+  instance captured by many closures of many actions is one value; written
+  once per plan section (`codec::shared_value`: later occurrences are an
+  index; indices are given after a value's contents, so nested values are
+  numbered as decoding meets them, and depend only on contents, so the
+  encoding is deterministic however memory shared them) and decoded to one
+  `Arc` per section; and allocated once per hit on a frozen heap of its own
+  that every resolved function references. All of these are immutable in
+  Bazel (frozen with the closure) and compared by contents (StructImpl,
+  StarlarkInfo, StarlarkList/Tuple, Dict, StarlarkSet equals; Starlark has
+  no identity operation), so one shared frozen value is observably the same
+  as the distinct equal values the analysis held. A container holding a
+  function (functions compare by identity) is never shared.
+* why a hit is equivalent: the description is checked as for any captured
+  value (instantiated in the creating module to the same code and the same
+  description; loaded again as a hit loads it to the same description), the
+  values are rebuilt by the same constructors the analysis used (starlark's
+  `Struct`, crate::providers' instance with the same key and sorted fields,
+  `set()` over the same elements in order, the same Label components), so
+  their repr, `==`, hashing, field access and iteration order are the
+  analysis's; and the values were computed by analysis whose inputs the
+  snapshot validates (an edit of the provider's rule attributes or the
+  module computing them is a miss), so on a hit they are what a re-analysis
+  would compute. Verify mode compares the plan's encoding (descriptions
+  included) with the full analysis's.
 
 **Checks before a description is recorded** (`snapshot::mapper::settle`, at
 the end of planning, inside the recording window, while the snapshot records):
@@ -1227,12 +1276,22 @@ lists, tuples, dicts, a `File` and another closure, a parameter default, in
 a spawn's arguments and an `actions.write`: saved, hit, a source edit that
 changes the tree's files is a hit whose expansion maps the new files, an
 edit of a module the functions read misses; a captured depset keeps the plan
-unsaved. The mutation fuzz builds the same rule (`//mapped:m`, command 11)
+unsaved; `map_each_closures_capturing_structs_save_and_hit` (and its
+verify twin): closures of two targets capturing one provider instance (a
+dict of one struct twice, a set, Labels, a list of Files, nested structs)
+and a struct around it save, hit, map new tree files on a hit, miss on an
+edit of the module computing the captured struct and of the provider
+rule's attribute; a struct holding a depset stays unsaved. The mutation
+fuzz builds the same rule (`//mapped:m`, command 11)
 under four more mutations (the tree's files, a global of the functions, the
 functions moved in their file, a captured value). Unit tests
 (`snapshot::mapper::tests`) resolve descriptions in another evaluation of the
 same source and refuse unportable captures, functions of another evaluation
-and moved code; tests/planned_request.rs round-trips the encoded request.
+and moved code, describe and resolve structs, provider instances, sets
+and Labels with the shared values allocated once
+(`structs_provider_instances_sets_and_labels_are_portable_and_shared`);
+`codec::tests::shared_captured_values_are_written_once_per_section`;
+tests/planned_request.rs round-trips the encoded request.
 
 ## The file
 
