@@ -1218,8 +1218,7 @@ form`). These are now portable:
   target's (a new provider on each read) and one without an executable
   (they would all share one description). Its runfiles and files to run
   are not kept: only analysis-time APIs read them (`ctx.actions.run(tools
-  = ...)`), which a `map_each` at execution cannot reach.
-  reach. Depsets, targets, native providers such as `DefaultInfo` and
+  = ...)`), which a `map_each` at execution cannot reach. Depsets, targets, native providers such as `DefaultInfo` and
   runfiles stay unportable: a depset is compared by identity and its
   contents can be large.
 * identity and sharing: every function-free container (list, tuple, dict,
