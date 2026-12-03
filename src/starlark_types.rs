@@ -684,6 +684,21 @@ pub(crate) fn label_parts(value: Value<'_>) -> Option<(&str, &str, &str)> {
     Some((&label.repository, &label.package, &label.name))
 }
 
+/// A Label value of these components ([`label_parts`]'s inverse; the
+/// analysis snapshot's portable `map_each` captures, crate::snapshot::mapper).
+pub(crate) fn alloc_label_parts<'v>(
+    heap: Heap<'v>,
+    repository: &str,
+    package: &str,
+    name: &str,
+) -> Value<'v> {
+    heap.alloc(LabelValue {
+        repository: repository.to_owned(),
+        package: package.to_owned(),
+        name: name.to_owned(),
+    })
+}
+
 /// Allocate a canonical label without target analysis (for repository attributes).
 pub fn alloc_label<'v>(heap: Heap<'v>, canonical: &str) -> anyhow::Result<Value<'v>> {
     Ok(heap.alloc(LabelValue::parse(canonical)?))

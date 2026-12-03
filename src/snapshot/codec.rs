@@ -100,7 +100,10 @@ pub const MAGIC: &[u8; 8] = b"BZRSPLN1";
 // carry their mapped values, actions their mapped command line.
 // 13: an action's path mapping carries the native Java actions' additional
 // artifacts, `.jdeps` rewrite and mapped compiler flags.
-pub const FORMAT: u32 = 13;
+// 14 (P8): portable `map_each` captures hold sets, structs, provider
+// instances and Labels, function-free containers shared per section
+// (shared_value).
+pub const FORMAT: u32 = 14;
 /// Actions per NODES section (fixed: the encoding must not depend on the
 /// machine).
 pub const CHUNK: usize = 1024;
@@ -1230,6 +1233,12 @@ struct PathTable {
     list_positions: crate::fast_hash::FxHashMap<usize, u32>,
     list_hashes: crate::fast_hash::FxHashMap<u64, Vec<u32>>,
     kept: Vec<crate::action::RunfilesEntries>,
+    /// The shared `map_each` captured values written so far, likewise
+    /// ([`shared_value`]).
+    shared: Vec<crate::snapshot::mapper::SharedValue>,
+    shared_positions: crate::fast_hash::FxHashMap<usize, u32>,
+    shared_hashes: crate::fast_hash::FxHashMap<u64, Vec<u32>>,
+    shared_kept: Vec<crate::snapshot::mapper::SharedValue>,
 }
 
 /// The decoded tables of one section.
@@ -1238,6 +1247,7 @@ struct DecodedTable {
     /// Runfiles names decoded from the path table, each once.
     names: Vec<Option<Arc<str>>>,
     lists: Vec<crate::action::RunfilesEntries>,
+    shared: Vec<crate::snapshot::mapper::SharedValue>,
 }
 
 thread_local! {
@@ -1437,6 +1447,7 @@ fn from_section<T: serde::de::DeserializeOwned>(section: &[u8]) -> Result<T, pos
         names: vec![None; paths.len()],
         paths,
         lists: Vec::new(),
+        shared: Vec::new(),
     };
     let _scope = TableScope;
     DECODING.with(|slot| *slot.borrow_mut() = Some(table));
@@ -1809,6 +1820,115 @@ pub(crate) mod entries {
             }
             ListIn::Seen(index) => decoded(index, "runfiles list", |table, index| {
                 table.lists.get(index).cloned()
+            }),
+        }
+    }
+}
+
+/// A shared `map_each` captured value (crate::snapshot::mapper::
+/// SharedValue): in a GROUPS or NODES section each distinct value (by
+/// contents) is written once, later occurrences as its index, and decoded
+/// once — the decoded mappers of a section share one `Arc` per value.
+/// Indices are given after a value's contents were written (so nested
+/// shared values are numbered first, as decoding meets them), and depend
+/// only on the contents: the same request gives the same bytes however its
+/// values were shared in memory. Outside a section a value is written whole.
+pub(crate) mod shared_value {
+    use super::*;
+    use crate::snapshot::mapper::{PortableValue, SharedValue};
+
+    #[derive(Serialize)]
+    enum ValueOut<'a> {
+        New(&'a PortableValue),
+        Seen(u32),
+    }
+
+    #[derive(Deserialize)]
+    enum ValueIn {
+        New(PortableValue),
+        Seen(u32),
+    }
+
+    /// The index of an equal value already written in this section.
+    fn seen(value: &SharedValue) -> Option<u32> {
+        ENCODING.with(|table| {
+            let mut table = table.borrow_mut();
+            let table = table.as_mut().expect("in a section");
+            let pointer = Arc::as_ptr(value.value()) as usize;
+            if let Some(&index) = table.shared_positions.get(&pointer) {
+                return Some(index);
+            }
+            let index = table
+                .shared_hashes
+                .get(&value.content_hash())
+                .and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&index| table.shared[index as usize] == *value)
+                })?;
+            // Kept alive by the table, so the address stays this value's.
+            table.shared_kept.push(value.clone());
+            table.shared_positions.insert(pointer, index);
+            Some(index)
+        })
+    }
+
+    /// Record `value`, just written, as the section's next value.
+    fn written(value: &SharedValue) {
+        ENCODING.with(|table| {
+            let mut table = table.borrow_mut();
+            let table = table.as_mut().expect("in a section");
+            let index = u32::try_from(table.shared.len())
+                .expect("fewer than 2^32 captured values in one section");
+            table.shared.push(value.clone());
+            table
+                .shared_hashes
+                .entry(value.content_hash())
+                .or_default()
+                .push(index);
+            table
+                .shared_positions
+                .insert(Arc::as_ptr(value.value()) as usize, index);
+        })
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &SharedValue,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let tabled = ENCODING.with(|table| table.borrow().is_some());
+        if !tabled {
+            return (**value.value()).serialize(serializer);
+        }
+        match seen(value) {
+            Some(index) => ValueOut::Seen(index).serialize(serializer),
+            None => {
+                let done = ValueOut::New(value.value()).serialize(serializer)?;
+                written(value);
+                Ok(done)
+            }
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SharedValue, D::Error> {
+        if !decoding() {
+            return PortableValue::deserialize(deserializer).map(SharedValue::new);
+        }
+        match ValueIn::deserialize(deserializer)? {
+            ValueIn::New(value) => {
+                let value = SharedValue::new(value);
+                DECODING.with(|table| {
+                    if let Some(table) = table.borrow_mut().as_mut() {
+                        table.shared.push(value.clone());
+                    }
+                });
+                Ok(value)
+            }
+            ValueIn::Seen(index) => decoded(index, "captured value", |table, index| {
+                table.shared.get(index).cloned()
             }),
         }
     }
@@ -3394,6 +3514,96 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("compiled-in")
+        );
+    }
+
+    /// P8: a `map_each` captured value shared by several descriptions (and
+    /// an equal value allocated apart) is written once per section, decodes
+    /// to one shared value, and re-encodes to the same bytes; nested shared
+    /// values are numbered before the value holding them.
+    #[test]
+    fn shared_captured_values_are_written_once_per_section() {
+        use crate::snapshot::mapper::{
+            MapperRef, ParamKind, Portable, PortableDefData, PortableValue, SharedValue,
+        };
+        let codec = |ext: &str| {
+            SharedValue::new(PortableValue::Struct(vec![
+                ("ext".into(), PortableValue::Str(ext.into())),
+                (
+                    "levels".into(),
+                    PortableValue::Shared(SharedValue::new(PortableValue::List(vec![
+                        PortableValue::Int(1),
+                        PortableValue::Label("".into(), "pkg".into(), "t".into()),
+                    ]))),
+                ),
+            ]))
+        };
+        let plan = |codec: SharedValue| {
+            PortableValue::Shared(SharedValue::new(PortableValue::Instance {
+                identity: "//pkg:defs.bzl%PlanInfo".into(),
+                name: "PlanInfo".into(),
+                fields: vec![
+                    ("codec".into(), PortableValue::Shared(codec)),
+                    (
+                        "groups".into(),
+                        PortableValue::Shared(SharedValue::new(PortableValue::Set(vec![
+                            PortableValue::Str("unique-group-name".into()),
+                        ]))),
+                    ),
+                ],
+            }))
+        };
+        let shared = plan(codec(".tar.unique-ext"));
+        let reference = |name: &str, captured: PortableValue| MapperRef {
+            module: "//pkg:defs.bzl".into(),
+            function: Portable::Def(PortableDefData {
+                name: name.into(),
+                begin: 1,
+                end: 2,
+                function_name: name.into(),
+                params: vec![("f".into(), ParamKind::Required)],
+                num_positional_only: 0,
+                num_positional: 1,
+                args: None,
+                kwargs: None,
+                captured: vec![Some(captured)],
+            }),
+        };
+        let references = vec![
+            reference("a", shared.clone()),
+            reference("b", shared.clone()),
+            // Equal contents, allocated apart.
+            reference("c", plan(codec(".tar.unique-ext"))),
+            reference("d", plan(codec(".other-ext"))),
+        ];
+        let bytes = to_section(&references).unwrap();
+        let count = |needle: &[u8]| {
+            bytes
+                .windows(needle.len())
+                .filter(|window| *window == needle)
+                .count()
+        };
+        assert_eq!(count(b".tar.unique-ext"), 1);
+        assert_eq!(count(b"unique-group-name"), 1);
+        // The shared instance once, the one with another codec once more.
+        assert_eq!(count(b"%PlanInfo"), 2);
+        let decoded: Vec<MapperRef> = from_section(&bytes).unwrap();
+        assert_eq!(decoded, references);
+        assert_eq!(to_section(&decoded).unwrap(), bytes);
+        let captured = |index: usize| match &decoded[index].function {
+            Portable::Def(def) => match def.captured[0].as_ref().unwrap() {
+                PortableValue::Shared(shared) => Arc::clone(shared.value()),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        assert!(Arc::ptr_eq(&captured(0), &captured(1)) && Arc::ptr_eq(&captured(0), &captured(2)));
+        assert!(!Arc::ptr_eq(&captured(0), &captured(3)));
+        // Outside a section every value is written whole and decodes equal.
+        let whole = postcard::to_stdvec(&references).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<Vec<MapperRef>>(&whole).unwrap(),
+            references
         );
     }
 }

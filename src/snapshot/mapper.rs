@@ -19,8 +19,21 @@
 //!   and the captured variables of the enclosing function
 //!   ([`Portable::Def`], starlark::eval::PortableDef). Those values must be
 //!   plain data ([`PortableValue`]: None, bool, int, string, list, tuple,
-//!   dict, File, another portable function); anything else keeps the plan
-//!   unsaved, as before (`map-each-deferred`).
+//!   dict, set, `struct()`, a Starlark provider instance, Label, File,
+//!   another portable function); anything else keeps the plan unsaved, as
+//!   before (`map-each-deferred`).
+//!
+//! Every function-free container (P8: rules_py's closures capture the same
+//! `PyLayerTierInfo` provider instance, its codec structs and group set) is
+//! a [`SharedValue`]: hash-consed while planning describes (one value for
+//! equal contents across all mappers), written once per plan section
+//! (crate::snapshot::codec::shared_value), and allocated once per hit on a
+//! frozen heap of its own that every resolved function references. Such
+//! values are immutable and compared by contents in Starlark (frozen list,
+//! dict, set and tuple, struct, provider instance: no identity operation),
+//! so one shared value is observably the same as the distinct equal values
+//! the analysis held. Containers holding a function (compared by identity)
+//! are never shared.
 //!
 //! Soundness: the module's source files and everything its evaluation
 //! read are inputs the snapshot validates (the analysis loaded the module;
@@ -58,14 +71,23 @@ use starlark::environment::{FrozenModule, Module};
 use starlark::eval::{PortableDef, PortableParamKind};
 use starlark::values::dict::{AllocDict, DictRef};
 use starlark::values::list::{AllocList, ListRef};
+use starlark::values::set::SetRef;
+use starlark::values::structs::{AllocStruct, StructRef};
 use starlark::values::tuple::{AllocTuple, TupleRef};
-use starlark::values::{FrozenHeapName, FrozenValue, Heap, OwnedFrozenValue, Value};
-use std::collections::{BTreeMap, HashMap};
+use starlark::values::{FrozenHeapName, FrozenValue, Heap, OwnedFrozenValue, UnpackValue, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Portable functions nested in a captured value, at most.
 const MAX_DEPTH: usize = 8;
+/// Containers nested in a captured value, at most.
+const MAX_NESTING: usize = 128;
+/// Values in one description, counted as a tree (a shared value once per
+/// reference), at most: bounds comparing and hashing descriptions whose
+/// values share parts (a DAG) however a hit's decoding shares them.
+const MAX_EXPANDED: u64 = 1 << 20;
 
 /// A `map_each` function by reference: its defining module and how the
 /// function is found or instantiated there.
@@ -121,6 +143,110 @@ pub(crate) enum PortableValue {
     Dict(Vec<(PortableValue, PortableValue)>),
     File(#[serde(with = "crate::snapshot::codec::file")] File),
     Function(Box<MapperRef>),
+    /// A `set`, its elements in insertion order (always inside a
+    /// [`PortableValue::Shared`]: never holds a function).
+    Set(Vec<PortableValue>),
+    /// A `struct()`, its fields in the struct's own order.
+    Struct(Vec<(String, PortableValue)>),
+    /// A Starlark provider instance (crate::providers): its provider's key
+    /// (`<.bzl label>%<name>`) and name, its fields sorted by name. Its
+    /// creation location is not kept (see [`alloc_value`]).
+    Instance {
+        identity: String,
+        name: String,
+        fields: Vec<(String, PortableValue)>,
+    },
+    /// A `Label`: repository, package and name.
+    Label(String, String, String),
+    /// A function-free container, shared ([`SharedValue`]).
+    Shared(#[serde(with = "crate::snapshot::codec::shared_value")] SharedValue),
+}
+
+/// A function-free container value ([`PortableValue`]'s list, tuple, dict,
+/// set, struct or provider instance) behind an `Arc`, with its contents'
+/// hash: equal values are one allocation while planning describes them
+/// ([`Interner`]) and within a decoded plan section, so a value captured
+/// by many closures is held, written and allocated once.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedValue {
+    value: Arc<PortableValue>,
+    hash: u64,
+}
+
+impl SharedValue {
+    pub(crate) fn new(value: PortableValue) -> Self {
+        let mut hasher = crate::fast_hash::FxHasher::default();
+        value.hash(&mut hasher);
+        SharedValue {
+            value: Arc::new(value),
+            hash: hasher.finish(),
+        }
+    }
+
+    pub(crate) fn value(&self) -> &Arc<PortableValue> {
+        &self.value
+    }
+
+    /// The contents' hash (computed once; nested shared values contribute
+    /// theirs).
+    pub(crate) fn content_hash(&self) -> u64 {
+        self.hash
+    }
+}
+
+impl PartialEq for SharedValue {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.value, &other.value)
+            || (self.hash == other.hash && *self.value == *other.value)
+    }
+}
+
+impl Eq for SharedValue {}
+
+impl Hash for SharedValue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl PortableValue {
+    /// Whether this value holds a portable function outside a shared value
+    /// (shared values never hold one).
+    fn holds_function(&self) -> bool {
+        match self {
+            PortableValue::Function(_) => true,
+            PortableValue::List(items)
+            | PortableValue::Tuple(items)
+            | PortableValue::Set(items) => items.iter().any(PortableValue::holds_function),
+            PortableValue::Dict(entries) => entries
+                .iter()
+                .any(|(key, value)| key.holds_function() || value.holds_function()),
+            PortableValue::Struct(fields) | PortableValue::Instance { fields, .. } => {
+                fields.iter().any(|(_, value)| value.holds_function())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Hash-consing of the shared values of every description one [`settle`]
+/// makes, and the values one top-level description met (by address: they
+/// are alive while it runs), with their expanded sizes.
+#[derive(Default)]
+struct Interner {
+    shared: HashSet<SharedValue>,
+    met: HashMap<usize, (PortableValue, u64)>,
+}
+
+impl Interner {
+    fn intern(&mut self, value: PortableValue) -> PortableValue {
+        let shared = SharedValue::new(value);
+        if let Some(existing) = self.shared.get(&shared) {
+            return PortableValue::Shared(existing.clone());
+        }
+        self.shared.insert(shared.clone());
+        PortableValue::Shared(shared)
+    }
 }
 
 /// Loads the frozen module of a label.
@@ -131,6 +257,10 @@ type LoadModule<'a> = Box<dyn FnMut(&Label) -> Result<FrozenModule, String> + 'a
 struct Modules<'a> {
     load: LoadModule<'a>,
     loaded: HashMap<String, Result<FrozenModule, String>>,
+    /// The shared values allocated so far, by address (each kept alive
+    /// here, so its address stays its own): one frozen value per shared
+    /// value, referenced by every function resolved here.
+    allocated: HashMap<usize, (Arc<PortableValue>, OwnedFrozenValue)>,
 }
 
 impl<'a> Modules<'a> {
@@ -138,6 +268,7 @@ impl<'a> Modules<'a> {
         Self {
             load: Box::new(load),
             loaded: HashMap::new(),
+            allocated: HashMap::new(),
         }
     }
 
@@ -165,12 +296,26 @@ fn module_label(file: &str) -> Result<Label, String> {
 }
 
 /// Describe the frozen function `value` against `modules` (those it was
-/// created by).
+/// created by), its shared values interned in `interner`.
 fn describe(
     value: FrozenValue,
     modules: &mut Modules<'_>,
-    depth: usize,
+    interner: &mut Interner,
 ) -> Result<MapperRef, String> {
+    interner.met.clear();
+    let described = describe_function(value, modules, interner, 0);
+    interner.met.clear();
+    described.map(|(reference, _)| reference)
+}
+
+/// [`describe`] of a function `depth` functions deep, with its expanded
+/// size.
+fn describe_function(
+    value: FrozenValue,
+    modules: &mut Modules<'_>,
+    interner: &mut Interner,
+    depth: usize,
+) -> Result<(MapperRef, u64), String> {
     if depth > MAX_DEPTH {
         return Err(format!(
             "functions captured more than {MAX_DEPTH} levels deep"
@@ -189,9 +334,15 @@ fn describe(
         .ok()
         .and_then(|(binding, _)| binding.value().unpack_frozen())
         .is_some_and(|binding| binding.to_value().ptr_eq(value.to_value()));
+    let mut size = 1u64;
     let function = if global {
         Portable::Global(def.name)
     } else {
+        let mut portable = |value: FrozenValue, size: &mut u64| {
+            let (value, expanded) = describe_value(value.to_value(), modules, interner, depth, 0)?;
+            *size = size.saturating_add(expanded);
+            Ok::<_, String>(value)
+        };
         let mut params = Vec::with_capacity(def.params.len());
         for (name, kind) in def.params {
             params.push((
@@ -200,7 +351,7 @@ fn describe(
                     PortableParamKind::Required => ParamKind::Required,
                     PortableParamKind::Optional => ParamKind::Optional,
                     PortableParamKind::Defaulted(value) => {
-                        ParamKind::Defaulted(describe_value(value.to_value(), modules, depth)?)
+                        ParamKind::Defaulted(portable(value, &mut size)?)
                     }
                     PortableParamKind::Args => ParamKind::Args,
                     PortableParamKind::Kwargs => ParamKind::Kwargs,
@@ -211,7 +362,7 @@ fn describe(
         for value in def.captured {
             captured.push(match value {
                 None => None,
-                Some(value) => Some(describe_value(value.to_value(), modules, depth)?),
+                Some(value) => Some(portable(value, &mut size)?),
             });
         }
         Portable::Def(PortableDefData {
@@ -227,65 +378,149 @@ fn describe(
             captured,
         })
     };
-    Ok(MapperRef {
-        module: def.file,
-        function,
-    })
+    if size > MAX_EXPANDED {
+        return Err(format!(
+            "function {} captures more than {MAX_EXPANDED} values (counted as a tree)",
+            value.to_value().to_repr()
+        ));
+    }
+    Ok((
+        MapperRef {
+            module: def.file,
+            function,
+        },
+        size,
+    ))
 }
 
+/// The portable form of a captured or default value and its expanded size
+/// (`depth`: functions, `nesting`: containers around it). A function-free
+/// container is interned ([`Interner`]); a value met before in this
+/// description is reused (by address: alive while the description runs,
+/// so a value shared within the captured data is described once).
 fn describe_value(
     value: Value<'_>,
     modules: &mut Modules<'_>,
+    interner: &mut Interner,
     depth: usize,
-) -> Result<PortableValue, String> {
+    nesting: usize,
+) -> Result<(PortableValue, u64), String> {
     if value.is_none() {
-        return Ok(PortableValue::None);
+        return Ok((PortableValue::None, 1));
     }
     if let Some(boolean) = value.unpack_bool() {
-        return Ok(PortableValue::Bool(boolean));
+        return Ok((PortableValue::Bool(boolean), 1));
     }
     if let Some(int) = value.unpack_i32() {
-        return Ok(PortableValue::Int(int));
+        return Ok((PortableValue::Int(int), 1));
     }
     if let Some(text) = value.unpack_str() {
-        return Ok(PortableValue::Str(text.to_owned()));
+        return Ok((PortableValue::Str(text.to_owned()), 1));
     }
     if let Some(file) = File::from_value(value) {
-        return Ok(PortableValue::File(file.clone()));
+        return Ok((PortableValue::File(file.clone()), 1));
     }
-    let items = |values: &mut dyn Iterator<Item = Value<'_>>,
-                 modules: &mut Modules<'_>|
-     -> Result<Vec<PortableValue>, String> {
-        values
-            .map(|value| describe_value(value, modules, depth))
-            .collect()
+    if let Some((repository, package, name)) = crate::starlark_types::label_parts(value) {
+        return Ok((
+            PortableValue::Label(repository.to_owned(), package.to_owned(), name.to_owned()),
+            1,
+        ));
+    }
+    if nesting >= MAX_NESTING {
+        return Err(format!(
+            "captured values nested more than {MAX_NESTING} levels deep"
+        ));
+    }
+    let address = value.unpack_frozen().map(|_| value.identity_address());
+    if let Some(met) = address.and_then(|address| interner.met.get(&address)) {
+        return Ok(met.clone());
+    }
+    let mut size = 1u64;
+    let item = |value: Value<'_>,
+                modules: &mut Modules<'_>,
+                interner: &mut Interner,
+                size: &mut u64|
+     -> Result<PortableValue, String> {
+        let (value, expanded) = describe_value(value, modules, interner, depth, nesting + 1)?;
+        *size = size.saturating_add(expanded);
+        Ok(value)
     };
-    if let Some(list) = ListRef::from_value(value) {
-        return items(&mut list.iter(), modules).map(PortableValue::List);
-    }
-    if let Some(tuple) = TupleRef::from_value(value) {
-        return items(&mut tuple.iter(), modules).map(PortableValue::Tuple);
-    }
-    if let Some(dict) = DictRef::from_value(value) {
+    let container = if let Some(list) = ListRef::from_value(value) {
+        let items = list
+            .iter()
+            .map(|value| item(value, modules, interner, &mut size))
+            .collect::<Result<_, _>>()?;
+        PortableValue::List(items)
+    } else if let Some(tuple) = TupleRef::from_value(value) {
+        let items = tuple
+            .iter()
+            .map(|value| item(value, modules, interner, &mut size))
+            .collect::<Result<_, _>>()?;
+        PortableValue::Tuple(items)
+    } else if let Some(dict) = DictRef::from_value(value) {
         let mut entries = Vec::with_capacity(dict.len());
         for (key, value) in dict.iter() {
             entries.push((
-                describe_value(key, modules, depth)?,
-                describe_value(value, modules, depth)?,
+                item(key, modules, interner, &mut size)?,
+                item(value, modules, interner, &mut size)?,
             ));
         }
-        return Ok(PortableValue::Dict(entries));
-    }
-    if let Some(frozen) = value.unpack_frozen()
+        PortableValue::Dict(entries)
+    } else if let Some(set) = SetRef::unpack_value_opt(value) {
+        let items = set
+            .iter()
+            .map(|value| item(value, modules, interner, &mut size))
+            .collect::<Result<Vec<_>, _>>()?;
+        if items.iter().any(PortableValue::holds_function) {
+            return Err("a captured set holds a function".to_owned());
+        }
+        PortableValue::Set(items)
+    } else if let Some(structure) = StructRef::from_value(value) {
+        let mut fields = Vec::with_capacity(structure.iter().len());
+        for (name, value) in structure.iter() {
+            fields.push((
+                name.as_str().to_owned(),
+                item(value, modules, interner, &mut size)?,
+            ));
+        }
+        PortableValue::Struct(fields)
+    } else if let Some((identity, name, fields, _location)) =
+        crate::providers::instance_parts(value)
+    {
+        let mut portable = Vec::with_capacity(fields.len());
+        for (field, value) in fields {
+            portable.push((field, item(value, modules, interner, &mut size)?));
+        }
+        PortableValue::Instance {
+            identity,
+            name,
+            fields: portable,
+        }
+    } else if let Some(frozen) = value.unpack_frozen()
         && PortableDef::of(frozen).is_ok()
     {
-        return describe(frozen, modules, depth + 1)
-            .map(|function| PortableValue::Function(Box::new(function)));
+        let (function, size) = describe_function(frozen, modules, interner, depth + 1)?;
+        return Ok((PortableValue::Function(Box::new(function)), size));
+    } else {
+        return Err(format!(
+            "a captured or default value of type '{}' has no portable form",
+            value.get_type()
+        ));
+    };
+    if size > MAX_EXPANDED {
+        return Err(format!(
+            "a captured value holds more than {MAX_EXPANDED} values (counted as a tree)"
+        ));
     }
-    Err(format!(
-        "a captured or default value of type '{}' has no portable form",
-        value.get_type()
-    ))
+    let portable = if container.holds_function() {
+        container
+    } else {
+        interner.intern(container)
+    };
+    if let Some(address) = address {
+        interner.met.insert(address, (portable.clone(), size));
+    }
+    Ok((portable, size))
 }
 
 /// The function `reference` describes, in `modules`.
@@ -353,6 +588,11 @@ fn resolve(reference: &MapperRef, modules: &mut Modules<'_>) -> Result<OwnedFroz
     }
 }
 
+/// `value` on `heap`. A shared value is the one frozen value allocated
+/// for it in `modules` ([`alloc_shared`]). A provider instance has no
+/// creation location (Info.getCreationLocation: only crate::cc_features'
+/// toolchain-config errors print it, an analysis-time API a `map_each`
+/// running at execution cannot reach).
 fn alloc_value<'v>(
     value: &PortableValue,
     heap: Heap<'v>,
@@ -364,6 +604,9 @@ fn alloc_value<'v>(
         PortableValue::Int(int) => heap.alloc(*int),
         PortableValue::Str(text) => heap.alloc_str(text).to_value(),
         PortableValue::File(file) => crate::starlark_types::alloc_file(heap, file.clone()),
+        PortableValue::Label(repository, package, name) => {
+            crate::starlark_types::alloc_label_parts(heap, repository, package, name)
+        }
         PortableValue::List(items) => {
             let items = items
                 .iter()
@@ -388,10 +631,106 @@ fn alloc_value<'v>(
             }
             heap.alloc(AllocDict(pairs))
         }
+        PortableValue::Set(items) => {
+            let set = alloc_set(items, modules)?;
+            heap.access_owned_frozen_value(&set)
+        }
+        PortableValue::Struct(fields) => {
+            let mut values = Vec::with_capacity(fields.len());
+            for (name, value) in fields {
+                values.push((name.as_str(), alloc_value(value, heap, modules)?));
+            }
+            let mut names = HashSet::with_capacity(values.len());
+            if !values.iter().all(|(name, _)| names.insert(*name)) {
+                return Err("a struct with a repeated field".to_owned());
+            }
+            heap.alloc(AllocStruct(values))
+        }
+        PortableValue::Instance {
+            identity,
+            name,
+            fields,
+        } => {
+            let mut values = Vec::with_capacity(fields.len());
+            for (field, value) in fields {
+                values.push((field.clone(), alloc_value(value, heap, modules)?));
+            }
+            if !values.is_sorted_by(|a, b| a.0 < b.0) {
+                return Err("a provider instance whose fields are not sorted".to_owned());
+            }
+            crate::providers::alloc_instance(heap, identity.clone(), name.clone(), values, None)
+        }
+        PortableValue::Shared(shared) => {
+            let frozen = alloc_shared(shared, modules)?;
+            heap.access_owned_frozen_value(&frozen)
+        }
         PortableValue::Function(reference) => {
             let function = resolve(reference, modules)?;
             heap.access_owned_frozen_value(&function)
         }
+    })
+}
+
+/// The frozen value of `shared`, allocated once per [`Modules`] on a heap
+/// of its own (frozen like the captured value it describes).
+fn alloc_shared(
+    shared: &SharedValue,
+    modules: &mut Modules<'_>,
+) -> Result<OwnedFrozenValue, String> {
+    let address = Arc::as_ptr(shared.value()) as usize;
+    if let Some((_, frozen)) = modules.allocated.get(&address) {
+        return Ok(frozen.clone());
+    }
+    let frozen = match &**shared.value() {
+        PortableValue::Set(items) => alloc_set(items, modules)?,
+        value => Module::with_temp_heap(|temp| {
+            let value = alloc_value(value, temp.heap(), modules)?;
+            temp.set("value", value);
+            temp.freeze_named(FrozenHeapName::User(Box::new("map_each value".to_owned())))
+                .map_err(|error| format!("cannot freeze a captured value: {error:?}"))?
+                .get_any_visibility("value")
+                .map(|(value, _)| value)
+                .map_err(|error| error.to_string())
+        })?,
+    };
+    modules
+        .allocated
+        .insert(address, (shared.value().clone(), frozen.clone()));
+    Ok(frozen)
+}
+
+/// A frozen `set` of `items` in this order (Starlark's `set()`: the
+/// interpreter has no other constructor for it).
+fn alloc_set(
+    items: &[PortableValue],
+    modules: &mut Modules<'_>,
+) -> Result<OwnedFrozenValue, String> {
+    use starlark::environment::{GlobalsBuilder, LibraryExtension};
+    use starlark::eval::Evaluator;
+    use starlark::syntax::{AstModule, Dialect};
+    Module::with_temp_heap(|temp| {
+        let items = items
+            .iter()
+            .map(|item| alloc_value(item, temp.heap(), modules))
+            .collect::<Result<Vec<_>, _>>()?;
+        temp.set("items", temp.heap().alloc(AllocList(items)));
+        {
+            let mut eval = Evaluator::new(&temp);
+            let globals = GlobalsBuilder::extended_by(&[LibraryExtension::SetType]).build();
+            let ast = AstModule::parse(
+                "map_each_set.star",
+                "value = set(items)\n".to_owned(),
+                &Dialect::Standard,
+            )
+            .map_err(|error| error.to_string())?;
+            eval.eval_module(ast, &globals)
+                .map_err(|error| format!("cannot allocate a captured set: {error}"))?;
+        }
+        temp.freeze_named(FrozenHeapName::User(Box::new("map_each set".to_owned())))
+            .map_err(|error| format!("cannot freeze a captured set: {error:?}"))?
+            .get_any_visibility("value")
+            .map(|(value, _)| value)
+            .map_err(|error| error.to_string())
     })
 }
 
@@ -407,6 +746,14 @@ fn module_labels(reference: &MapperRef, labels: &mut Vec<String>) {
                 value_labels(value, labels);
             }),
             PortableValue::Function(reference) => module_labels(reference, labels),
+            // Sets and shared values hold no function; structs and
+            // provider instances only inside a shared value when they hold
+            // none.
+            PortableValue::Struct(fields) | PortableValue::Instance { fields, .. } => {
+                fields
+                    .iter()
+                    .for_each(|(_, value)| value_labels(value, labels));
+            }
             _ => {}
         }
     }
@@ -504,6 +851,7 @@ pub(crate) fn settle(request: &PlannedRequest, repositories: &Arc<RepositorySet>
             .module(label)
             .ok_or_else(|| format!("{label} is not a module this invocation's BUILD files loaded"))
     });
+    let mut interner = Interner::default();
     let mut candidates: Vec<(&str, &Mapper, Arc<MapperRef>)> = Vec::new();
     let mut described: HashMap<MapperRef, Arc<MapperRef>> = HashMap::new();
     for (id, mapper) in &mappers {
@@ -513,14 +861,14 @@ pub(crate) fn settle(request: &PlannedRequest, repositories: &Arc<RepositorySet>
                 .value()
                 .unpack_frozen()
                 .ok_or("an unfrozen map_each function")?;
-            let reference = describe(frozen, &mut analysis, 0)?;
+            let reference = describe(frozen, &mut analysis, &mut interner)?;
             let again = resolve(&reference, &mut analysis)?;
             let again_frozen = again
                 .value()
                 .unpack_frozen()
                 .ok_or("an unfrozen function")?;
             if !starlark::eval::def_same_code(frozen, again_frozen)
-                || describe(again_frozen, &mut analysis, 0)? != reference
+                || describe(again_frozen, &mut analysis, &mut interner)? != reference
             {
                 return Err(format!(
                     "the description of {} does not instantiate to the same function",
@@ -592,7 +940,7 @@ pub(crate) fn settle(request: &PlannedRequest, repositories: &Arc<RepositorySet>
                     .value()
                     .unpack_frozen()
                     .ok_or("an unfrozen function")?;
-                if describe(frozen, &mut hit_modules, 0)? != *reference {
+                if describe(frozen, &mut hit_modules, &mut interner)? != *reference {
                     return Err(format!(
                         "the description of {} resolves to another function as a hit loads it",
                         reference.module
@@ -729,7 +1077,6 @@ pub(crate) fn report_settled(settled: &Settled) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starlark::environment::Globals;
     use starlark::eval::Evaluator;
     use starlark::syntax::{AstModule, Dialect};
 
@@ -763,7 +1110,12 @@ def make_unportable():
         let ast = AstModule::parse(LABEL, source.to_owned(), &Dialect::Standard).unwrap();
         Module::with_temp_heap(|module| {
             let mut eval = Evaluator::new(&module);
-            eval.eval_module(ast, &Globals::standard()).unwrap();
+            let globals = starlark::environment::GlobalsBuilder::extended_by(&[
+                starlark::environment::LibraryExtension::StructType,
+                starlark::environment::LibraryExtension::SetType,
+            ])
+            .build();
+            eval.eval_module(ast, &globals).unwrap();
             drop(eval);
             module.freeze().unwrap()
         })
@@ -829,7 +1181,8 @@ def make_unportable():
             first.get("top").unwrap(),
         ];
         for original in &cases {
-            let reference = describe(frozen(original), &mut created, 0).unwrap();
+            let reference =
+                describe(frozen(original), &mut created, &mut Interner::default()).unwrap();
             let resolved = resolve(&reference, &mut loaded).unwrap();
             assert_eq!(apply(original, "x"), apply(&resolved, "x"));
             assert!(!starlark::eval::def_same_code(
@@ -837,7 +1190,7 @@ def make_unportable():
                 frozen(&resolved)
             ));
             assert_eq!(
-                describe(frozen(&resolved), &mut loaded, 0).unwrap(),
+                describe(frozen(&resolved), &mut loaded, &mut Interner::default()).unwrap(),
                 reference
             );
             // In the creating module: the same code.
@@ -847,7 +1200,7 @@ def make_unportable():
                 frozen(&again)
             ));
         }
-        let closure = describe(frozen(&cases[0]), &mut created, 0).unwrap();
+        let closure = describe(frozen(&cases[0]), &mut created, &mut Interner::default()).unwrap();
         let Portable::Def(def) = &closure.function else {
             panic!("{closure:?}")
         };
@@ -872,7 +1225,7 @@ def make_unportable():
             "pre|x|{\"k\": [1, (True, None)], \"n\": -3}/PRE-x"
         );
         assert_eq!(
-            describe(frozen(&cases[2]), &mut created, 0)
+            describe(frozen(&cases[2]), &mut created, &mut Interner::default())
                 .unwrap()
                 .function,
             Portable::Global("top".into())
@@ -890,7 +1243,7 @@ def make_unportable():
         let error = describe(
             frozen(&call(&first, "make_unportable", &[])),
             &mut modules(first.clone()),
-            0,
+            &mut Interner::default(),
         )
         .unwrap_err();
         assert!(error.contains("'range'"), "{error}");
@@ -898,18 +1251,192 @@ def make_unportable():
         let error = describe(
             frozen(&call(&first, "make_lambda", &["p"])),
             &mut modules(other),
-            0,
+            &mut Interner::default(),
         )
         .unwrap_err();
         assert!(error.contains("was not created by the module"), "{error}");
         let reference = describe(
             frozen(&call(&first, "make_lambda", &["p"])),
             &mut modules(first.clone()),
-            0,
+            &mut Interner::default(),
         )
         .unwrap();
         let moved = evaluate(&format!("# moved\n{SOURCE}"));
         let error = resolve(&reference, &mut modules(moved)).unwrap_err();
         assert!(error.contains("compiled no function lambda"), "{error}");
+    }
+
+    const CAPTURING: &str = r#"
+def make(plan, label):
+    codecs = {"x": struct(ext = ".tar", level = 9, nested = (struct(z = [1, None]),))}
+    groups = set(["b", "a"])
+    pkg = lambda f: "|".join([plan.owner, f, plan.codecs["x"].ext, str(sorted(groups)), str(label), str(plan), str(type(plan))])
+    def other(f, d = codecs):
+        return d["x"].ext + f + repr(d) + str(plan == plan) + str(label.name)
+    return [pkg, other, codecs]
+"#;
+
+    /// `make(plan, label)` of CAPTURING with a provider instance `plan`
+    /// (its `codecs` field a dict of structs) and a Label: the two closures
+    /// and the codecs dict, frozen.
+    fn capturing(module: &FrozenModule) -> (OwnedFrozenValue, OwnedFrozenValue) {
+        let function = module.get("make").unwrap();
+        Module::with_temp_heap(|temp| {
+            let heap = temp.heap();
+            let mut eval = Evaluator::new(&temp);
+            let codecs = heap.alloc(AllocDict([(
+                heap.alloc_str("x").to_value(),
+                heap.alloc(AllocStruct([("ext", heap.alloc_str(".zst").to_value())])),
+            )]));
+            let plan = crate::providers::alloc_instance(
+                heap,
+                "//pkg:defs.bzl%PlanInfo".to_owned(),
+                "PlanInfo".to_owned(),
+                vec![
+                    ("codecs".to_owned(), codecs),
+                    ("owner".to_owned(), heap.alloc_str("0").to_value()),
+                ],
+                None,
+            );
+            let label = crate::starlark_types::alloc_label_parts(heap, "", "pkg", "t");
+            let function = heap.access_owned_frozen_value(&function);
+            let result = eval.eval_function(function, &[plan, label], &[]).unwrap();
+            drop(eval);
+            let list = ListRef::from_value(result).unwrap();
+            temp.set("pkg", list[0]);
+            temp.set("other", list[1]);
+            let frozen = temp.freeze().unwrap();
+            (frozen.get("pkg").unwrap(), frozen.get("other").unwrap())
+        })
+    }
+
+    /// P8: closures capturing a provider instance holding structs, a set,
+    /// a Label and a dict default: described with one interner they share
+    /// the captured values; resolved in another evaluation they give the
+    /// same results and descriptions, each shared value allocated once.
+    #[test]
+    fn structs_provider_instances_sets_and_labels_are_portable_and_shared() {
+        let first = evaluate(CAPTURING);
+        let second = evaluate(CAPTURING);
+        let (pkg, other) = capturing(&first);
+        let mut created = modules(first.clone());
+        let mut interner = Interner::default();
+        let pkg_ref = describe(frozen(&pkg), &mut created, &mut interner).unwrap();
+        let other_ref = describe(frozen(&other), &mut created, &mut interner).unwrap();
+        let captured = |reference: &MapperRef| match &reference.function {
+            Portable::Def(def) => def.clone(),
+            other => panic!("{other:?}"),
+        };
+        let plan_of = |def: &PortableDefData| {
+            def.captured
+                .iter()
+                .flatten()
+                .find_map(|value| match value {
+                    PortableValue::Shared(shared)
+                        if matches!(&**shared.value(), PortableValue::Instance { .. }) =>
+                    {
+                        Some(shared.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (pkg_def, other_def) = (captured(&pkg_ref), captured(&other_ref));
+        // The one captured provider instance: one value in both descriptions.
+        assert!(Arc::ptr_eq(
+            plan_of(&pkg_def).value(),
+            plan_of(&other_def).value()
+        ));
+        let plan = plan_of(&pkg_def);
+        let PortableValue::Instance {
+            identity,
+            name,
+            fields,
+        } = &**plan.value()
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (identity.as_str(), name.as_str()),
+            ("//pkg:defs.bzl%PlanInfo", "PlanInfo")
+        );
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["codecs", "owner"]
+        );
+        assert!(pkg_def.captured.iter().flatten().any(|value| matches!(
+            value,
+            PortableValue::Shared(shared) if matches!(&**shared.value(), PortableValue::Set(items) if items == &[PortableValue::Str("b".into()), PortableValue::Str("a".into())])
+        )));
+        assert!(
+            pkg_def.captured.iter().flatten().any(
+                |value| *value == PortableValue::Label(String::new(), "pkg".into(), "t".into())
+            )
+        );
+        let ParamKind::Defaulted(PortableValue::Shared(codecs)) = &other_def.params[1].1 else {
+            panic!("{:?}", other_def.params)
+        };
+        assert!(matches!(&**codecs.value(), PortableValue::Dict(_)));
+        // Resolved in another evaluation: the same results and descriptions.
+        let mut loaded = modules(second.clone());
+        for (original, reference) in [(&pkg, &pkg_ref), (&other, &other_ref)] {
+            let resolved = resolve(reference, &mut loaded).unwrap();
+            assert_eq!(apply(original, "f"), apply(&resolved, "f"));
+            assert_eq!(
+                describe(frozen(&resolved), &mut loaded, &mut Interner::default()).unwrap(),
+                *reference
+            );
+        }
+        assert_eq!(
+            apply(&pkg, "f"),
+            "0|f|.zst|[\"a\", \"b\"]|@@//pkg:t|struct(codecs = {\"x\": struct(ext = \".zst\")}, owner = \"0\")|struct"
+        );
+        assert_eq!(
+            apply(&other, "f"),
+            ".tarf{\"x\": struct(ext = \".tar\", level = 9, nested = (struct(z = [1, None]),))}Truet"
+        );
+        // Each shared value allocated once for both functions: the
+        // instance, its dict and struct, the set, the default dict, its
+        // struct, tuple, inner struct and list.
+        assert_eq!(loaded.allocated.len(), 9, "{:?}", loaded.allocated.keys());
+        // The encoding round-trips (outside a plan section: written whole).
+        let bytes = postcard::to_stdvec(&pkg_ref).unwrap();
+        assert_eq!(postcard::from_bytes::<MapperRef>(&bytes).unwrap(), pkg_ref);
+    }
+
+    /// A struct holding a range and a captured value nested too deep have
+    /// no portable form.
+    #[test]
+    fn unportable_captures_are_refused() {
+        let module = evaluate(
+            r#"
+def deep():
+    v = []
+    for _ in range(200):
+        v = [v]
+    return lambda f: f + str(len(v))
+
+def struct_of_range():
+    s = struct(a = struct(r = range(3)))
+    return lambda f: f + str(s)
+"#,
+        );
+        let error = describe(
+            frozen(&call(&module, "deep", &[])),
+            &mut modules(module.clone()),
+            &mut Interner::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("nested more than"), "{error}");
+        let error = describe(
+            frozen(&call(&module, "struct_of_range", &[])),
+            &mut modules(module.clone()),
+            &mut Interner::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("'range'"), "{error}");
     }
 }
