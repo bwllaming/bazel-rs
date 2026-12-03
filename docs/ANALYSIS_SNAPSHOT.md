@@ -1327,7 +1327,9 @@ verify twin): closures of two targets capturing one provider instance (a
 dict of one struct twice, a set, Labels, a list of Files, nested structs)
 and a struct around it save, hit, map new tree files on a hit, miss on an
 edit of the module computing the captured struct and of the provider
-rule's attribute; a struct holding a depset stays unsaved. The mutation
+rule's attribute; a struct holding a depset stays unsaved, and so do a
+captured list reused ~100 levels below each previous use and a function
+captured twice (refused cleanly, the build succeeds; P8 review F1, F2). The mutation
 fuzz builds the same rule (`//mapped:m`, command 11)
 under four more mutations (the tree's files, a global of the functions, the
 functions moved in their file, a captured value). Unit tests
@@ -1335,7 +1337,10 @@ functions moved in their file, a captured value). Unit tests
 same source and refuse unportable captures, functions of another evaluation
 and moved code, describe and resolve structs, provider instances, sets
 and Labels with the shared values allocated once
-(`structs_provider_instances_sets_and_labels_are_portable_and_shared`);
+(`structs_provider_instances_sets_and_labels_are_portable_and_shared`),
+check reused values' heights and refuse functions captured twice
+(`reused_values_count_their_height_where_they_are_met_again`,
+`a_function_captured_twice_is_refused_unless_global`);
 `codec::tests::shared_captured_values_are_written_once_per_section`;
 tests/planned_request.rs round-trips the encoded request.
 
