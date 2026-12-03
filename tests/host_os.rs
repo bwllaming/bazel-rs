@@ -291,6 +291,21 @@ fn inventory(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
         if let Ok(entries) = fs::read_dir(at) {
             for entry in entries {
                 let entry = entry.unwrap();
+                // A sibling name beside the trees
+                // (docs/REPOSITORY_SIBLING_NAMES.md): its link text.
+                if entry.file_type().unwrap().is_symlink() && at.ends_with("trees") {
+                    result.insert(
+                        entry.path().strip_prefix(root).unwrap().to_owned(),
+                        (
+                            fs::read_link(entry.path())
+                                .unwrap()
+                                .into_os_string()
+                                .into_encoded_bytes(),
+                            0o777,
+                        ),
+                    );
+                    continue;
+                }
                 // A repository's directory links its published tree.
                 if entry.file_type().unwrap().is_symlink() {
                     assert!(

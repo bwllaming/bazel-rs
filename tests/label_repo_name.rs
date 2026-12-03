@@ -149,6 +149,18 @@ fn inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         for entry in fs::read_dir(at).unwrap() {
             let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
+            // A sibling name beside the trees
+            // (docs/REPOSITORY_SIBLING_NAMES.md): its link text.
+            if kind.is_symlink() && at.ends_with("trees") {
+                out.insert(
+                    entry.path().strip_prefix(root).unwrap().to_owned(),
+                    fs::read_link(entry.path())
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes(),
+                );
+                continue;
+            }
             assert!(!kind.is_symlink(), "unexpected private-cache symlink");
             if kind.is_dir() {
                 visit(root, &entry.path(), out);
