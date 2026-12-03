@@ -158,7 +158,9 @@ tool environment. Absolute temporary/working paths must not enter outputs.
 Regular files and tree artifacts are supported; symlink outputs are real symlinks
 and unresolved symlinks are unsupported (docs/ACTIONS_PARAMS.md). Inputs are
 staged as read-only hardlinks to a content-addressed store and outputs are
-published by hardlink/rename, never copied per action (docs/HARDLINK_STAGING.md). On action failure,
+published by hardlink/rename, never copied per action (docs/HARDLINK_STAGING.md); repository files are
+links into their published trees, beside which every staged repository is bound by canonical name
+(docs/REPOSITORY_SIBLING_NAMES.md). On action failure,
 new scheduling stops and in-flight actions are joined. There is no process
 cancellation/timeout or persistent analysis server yet. Globs do not follow
 symlinks; potentially matching symlinks fail explicitly (Bazel can follow them).
