@@ -1,0 +1,44 @@
+load(":defs.bzl", "probe_test", "runner")
+
+# toolchains_llvm's cc_wrapper.sh run as an action input: at its relative
+# execution path (a C++ compile), at its absolute path from the execution
+# root, and at its absolute path from a subdirectory (rules_go's GoStdlib
+# runs `go build` with CC=<abs> in a cgo package directory).
+genrule(
+    name = "inputs",
+    srcs = [
+        "@wrap//:bin/wrapper",
+        "@sib//:bin/tool",
+    ],
+    outs = ["inputs.txt"],
+    cmd = """
+w=$(execpath @wrap//:bin/wrapper)
+echo "input_relative_ran=$$($$w 2>&1 || echo exit $$?)" > $@
+echo "input_absolute_ran=$$($$PWD/$$w 2>&1 || echo exit $$?)" >> $@
+out=$$PWD/$@
+abs=$$PWD/$$w
+mkdir -p probe_subdir/pkg
+cd probe_subdir/pkg
+echo "input_subdir_absolute_ran=$$($$abs 2>&1 || echo exit $$?)" >> $$out
+""",
+)
+
+# The wrapper and its sibling as runfiles of a tool and of a test.
+runner(
+    name = "runner",
+    sibling = "@sib//:bin/tool",
+    wrapper = "@wrap//:bin/wrapper",
+)
+
+genrule(
+    name = "tool_runfiles",
+    outs = ["tool_runfiles.txt"],
+    cmd = "$(execpath :runner) > $@",
+    tools = [":runner"],
+)
+
+probe_test(
+    name = "probe_test",
+    sibling = "@sib//:bin/tool",
+    wrapper = "@wrap//:bin/wrapper",
+)

@@ -1,0 +1,33 @@
+{
+ "reference": "bazel 9.3.1",
+ "process_summaries": {
+  "standalone": [
+   "INFO: 19 processes: 16 internal, 4 local."
+  ],
+  "sandboxed": [
+   "INFO: 19 processes: 16 internal, 4 processwrapper-sandbox."
+  ]
+ },
+ "rows": [
+  {
+   "strategy": "standalone",
+   "lines": [
+    "input_absolute_ran=sibling-tool-ran",
+    "input_relative_ran=sibling-tool-ran",
+    "input_subdir_absolute_ran=sibling-tool-ran",
+    "test_runfile_absolute_ran=sibling-tool-ran",
+    "tool_runfile_absolute_ran=sibling-tool-ran"
+   ]
+  },
+  {
+   "strategy": "sandboxed",
+   "lines": [
+    "input_absolute_ran=sibling-tool-ran",
+    "input_relative_ran=sibling-tool-ran",
+    "input_subdir_absolute_ran=sibling-tool-ran",
+    "test_runfile_absolute_ran=sibling-tool-ran",
+    "tool_runfile_absolute_ran=sibling-tool-ran"
+   ]
+  }
+ ]
+}

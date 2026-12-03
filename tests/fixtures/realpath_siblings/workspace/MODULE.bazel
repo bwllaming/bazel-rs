@@ -1,0 +1,12 @@
+module(name = "realpath_siblings")
+
+sibling_repo = use_repo_rule("//:repo.bzl", "sibling_repo")
+
+wrapper_repo = use_repo_rule("//:repo.bzl", "wrapper_repo")
+
+sibling_repo(name = "sib")
+
+wrapper_repo(
+    name = "wrap",
+    sibling = "@sib//:BUILD.bazel",
+)
