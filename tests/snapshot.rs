@@ -2159,7 +2159,14 @@ fn map_each_plans_save_and_hit() {
 
 const CAPTURED_RULES: &str = r#"load(":consts.bzl", "SUFFIX")
 
-PlanInfo = provider(fields = ["owner", "codecs", "groups", "label", "srcs", "nested"])
+PlanInfo = provider(fields = ["owner", "codecs", "groups", "label", "srcs", "nested", "tool", "tool_again", "other_tool"])
+
+def _tool(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(out, "exit 0\n", is_executable = True)
+    return [DefaultInfo(executable = out)]
+
+tool = rule(implementation = _tool, executable = True)
 
 def _tier(ctx):
     codec = struct(ext = ".tar" + SUFFIX, level = 9, nested = (struct(z = [1, None, True]),))
@@ -2170,19 +2177,27 @@ def _tier(ctx):
         label = ctx.label,
         srcs = ctx.files.srcs,
         nested = struct(inner = struct(labels = [ctx.label, Label("//captured:tier")])),
+        tool = ctx.attr.tool[DefaultInfo].files_to_run,
+        tool_again = ctx.attr.tool[DefaultInfo].files_to_run,
+        other_tool = ctx.attr.other_tool[DefaultInfo].files_to_run,
     )]
 
 tier = rule(implementation = _tier, attrs = {
     "owner": attr.string(),
     "groups": attr.string_list(),
     "srcs": attr.label_list(allow_files = True),
+    "tool": attr.label(executable = True, cfg = "target"),
+    "other_tool": attr.label(executable = True, cfg = "target"),
 })
 
 def _make_map(plan, which):
     def _fn(f, expander):
         if f.is_directory:
-            return ["%s:%s:%s:%s:%s:%s:%s:%s" % (
+            return ["%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s" % (
                 which,
+                plan.tool == plan.tool_again,
+                plan.tool == plan.other_tool,
+                plan.tool.executable.basename,
                 plan.owner,
                 x.basename,
                 plan.codecs["x"].ext,
@@ -2232,9 +2247,13 @@ def _unportable(ctx):
 unportable = rule(implementation = _unportable, attrs = {"names": attr.label(allow_single_file = True)})
 "#;
 
-const CAPTURED_BUILD: &str = r#"load(":defs.bzl", "layer", "tier", "unportable")
+const CAPTURED_BUILD: &str = r#"load(":defs.bzl", "layer", "tier", "tool", "unportable")
 
-tier(name = "tier", owner = "0", groups = ["b", "a"], srcs = ["names.txt"])
+tool(name = "tool")
+
+tool(name = "other_tool")
+
+tier(name = "tier", owner = "0", groups = ["b", "a"], srcs = ["names.txt"], tool = ":tool", other_tool = ":other_tool")
 
 layer(name = "one", tier = ":tier", names = "names.txt")
 
@@ -2245,7 +2264,7 @@ unportable(name = "u", names = "names.txt")
 
 /// P8 (rules_py's `py_image_layer`): Args `map_each` closures capturing a
 /// provider instance — a dict of one struct twice, a set, Labels, a list
-/// of Files, nested structs —, a struct around it and values read from it,
+/// of Files, nested structs, one FilesToRunProvider twice and another —, a struct around it and values read from it,
 /// several closures and two targets sharing the one instance: the plan is
 /// saved and hits, the hit's functions produce what the full analysis's
 /// produce (a source edit that changes the tree's files maps the new
@@ -2264,8 +2283,9 @@ fn map_each_closures_capturing_structs_save_and_hit() {
         let output = built_output(&twin, ON, &pair.on);
         for name in names {
             for which in ["a", "b"] {
-                let entry =
-                    format!("{which}:{owner}:{name}:.tar{ext}:[\"a\", \"b\"]:tier:names.txt:tier");
+                let entry = format!(
+                    "{which}:True:False:tool.sh:{owner}:{name}:.tar{ext}:[\"a\", \"b\"]:tier:names.txt:tier"
+                );
                 assert!(output.contains(&entry), "{entry} in {output}");
             }
             let lambda = format!("2.tar{ext}True{name}");

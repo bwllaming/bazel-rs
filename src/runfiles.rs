@@ -1120,6 +1120,58 @@ impl FilesToRun {
     }
 }
 
+/// What a Starlark value can observe of a FilesToRunProvider without the
+/// analysis (a `map_each` function at execution, crate::snapshot::mapper):
+/// its kind (repr, type), its three Files (attributes, `dir`, debug print)
+/// and its identity (`==`), here its process identity ([`FilesToRun::identity`]).
+/// The runfiles and files to run are read only by analysis-time APIs
+/// (`ctx.actions.run(tools = ...)`).
+pub(crate) struct FilesToRunView {
+    /// 0: FilesToRunProvider, 1: SingleExecutableFilesToRunProvider,
+    /// 2: FullFilesToRunProvider.
+    pub kind: u8,
+    pub executable: Option<File>,
+    pub runfiles_manifest: Option<File>,
+    pub repo_mapping_manifest: Option<File>,
+    pub identity: u64,
+}
+
+/// The [`FilesToRunView`] of a FilesToRunProvider value.
+pub(crate) fn files_to_run_view(value: Value<'_>) -> Option<FilesToRunView> {
+    let provider = FilesToRun::from_value(value)?;
+    Some(FilesToRunView {
+        kind: match provider.kind {
+            FilesToRunKind::Base => 0,
+            FilesToRunKind::Single => 1,
+            FilesToRunKind::Full => 2,
+        },
+        executable: provider.executable.clone(),
+        runfiles_manifest: provider.runfiles_manifest.clone(),
+        repo_mapping_manifest: provider.repo_mapping_manifest.clone(),
+        identity: provider.id,
+    })
+}
+
+/// A new FilesToRunProvider (a new identity) showing `view` (its
+/// `identity` is ignored) and nothing else: no runfiles, no files to run.
+pub(crate) fn alloc_files_to_run_view<'v>(
+    heap: Heap<'v>,
+    view: FilesToRunView,
+) -> Option<Value<'v>> {
+    Some(heap.alloc(FilesToRun {
+        kind: match view.kind {
+            0 => FilesToRunKind::Base,
+            1 => FilesToRunKind::Single,
+            2 => FilesToRunKind::Full,
+            _ => return None,
+        },
+        executable: view.executable,
+        runfiles_manifest: view.runfiles_manifest,
+        repo_mapping_manifest: view.repo_mapping_manifest,
+        ..FilesToRun::default()
+    }))
+}
+
 impl fmt::Display for FilesToRun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // StarlarkValue.repr default with the runtime class name.

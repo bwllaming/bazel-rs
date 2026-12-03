@@ -19,9 +19,10 @@
 //!   and the captured variables of the enclosing function
 //!   ([`Portable::Def`], starlark::eval::PortableDef). Those values must be
 //!   plain data ([`PortableValue`]: None, bool, int, string, list, tuple,
-//!   dict, set, `struct()`, a Starlark provider instance, Label, File,
-//!   another portable function); anything else keeps the plan unsaved, as
-//!   before (`map-each-deferred`).
+//!   dict, set, `struct()`, a Starlark provider instance, Label, File, a
+//!   FilesToRunProvider as execution observes it, another portable
+//!   function); anything else keeps the plan unsaved, as before
+//!   (`map-each-deferred`).
 //!
 //! Every function-free container (P8: rules_py's closures capture the same
 //! `PyLayerTierInfo` provider instance, its codec structs and group set) is
@@ -158,9 +159,25 @@ pub(crate) enum PortableValue {
     },
     /// A `Label`: repository, package and name.
     Label(String, String, String),
+    /// A FilesToRunProvider as a value at execution observes it
+    /// (crate::runfiles::FilesToRunView): its kind and three Files, and
+    /// its identity as a token: equal tokens are one provider (Bazel
+    /// compares them by identity), numbered in the order the save's
+    /// descriptions meet them ([`Modules::token`]).
+    FilesToRun {
+        kind: u8,
+        executable: Option<PortableFile>,
+        runfiles_manifest: Option<PortableFile>,
+        repo_mapping_manifest: Option<PortableFile>,
+        token: u32,
+    },
     /// A function-free container, shared ([`SharedValue`]).
     Shared(#[serde(with = "crate::snapshot::codec::shared_value")] SharedValue),
 }
+
+/// A File inside another portable value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct PortableFile(#[serde(with = "crate::snapshot::codec::file")] pub File);
 
 /// A function-free container value ([`PortableValue`]'s list, tuple, dict,
 /// set, struct or provider instance) behind an `Arc`, with its contents'
@@ -261,6 +278,13 @@ struct Modules<'a> {
     /// here, so its address stays its own): one frozen value per shared
     /// value, referenced by every function resolved here.
     allocated: HashMap<usize, (Arc<PortableValue>, OwnedFrozenValue)>,
+    /// The FilesToRunProvider tokens: by process identity of the providers
+    /// described here and of those allocated here for a token.
+    tokens: HashMap<u64, u32>,
+    next_token: u32,
+    /// The provider allocated for each token (one per token, so equal
+    /// tokens resolve to one provider).
+    files_to_run: HashMap<u32, OwnedFrozenValue>,
 }
 
 impl<'a> Modules<'a> {
@@ -269,7 +293,18 @@ impl<'a> Modules<'a> {
             load: Box::new(load),
             loaded: HashMap::new(),
             allocated: HashMap::new(),
+            tokens: HashMap::new(),
+            next_token: 0,
+            files_to_run: HashMap::new(),
         }
+    }
+
+    /// The token of the FilesToRunProvider of process identity `identity`.
+    fn token(&mut self, identity: u64) -> u32 {
+        *self.tokens.entry(identity).or_insert_with(|| {
+            self.next_token += 1;
+            self.next_token - 1
+        })
     }
 
     fn get(&mut self, file: &str) -> Result<FrozenModule, String> {
@@ -423,6 +458,18 @@ fn describe_value(
     if let Some((repository, package, name)) = crate::starlark_types::label_parts(value) {
         return Ok((
             PortableValue::Label(repository.to_owned(), package.to_owned(), name.to_owned()),
+            1,
+        ));
+    }
+    if let Some(view) = crate::runfiles::files_to_run_view(value) {
+        return Ok((
+            PortableValue::FilesToRun {
+                kind: view.kind,
+                executable: view.executable.map(PortableFile),
+                runfiles_manifest: view.runfiles_manifest.map(PortableFile),
+                repo_mapping_manifest: view.repo_mapping_manifest.map(PortableFile),
+                token: modules.token(view.identity),
+            },
             1,
         ));
     }
@@ -662,6 +709,45 @@ fn alloc_value<'v>(
         }
         PortableValue::Shared(shared) => {
             let frozen = alloc_shared(shared, modules)?;
+            heap.access_owned_frozen_value(&frozen)
+        }
+        PortableValue::FilesToRun {
+            kind,
+            executable,
+            runfiles_manifest,
+            repo_mapping_manifest,
+            token,
+        } => {
+            let frozen = match modules.files_to_run.get(token) {
+                Some(frozen) => frozen.clone(),
+                None => {
+                    let view = crate::runfiles::FilesToRunView {
+                        kind: *kind,
+                        executable: executable.clone().map(|file| file.0),
+                        runfiles_manifest: runfiles_manifest.clone().map(|file| file.0),
+                        repo_mapping_manifest: repo_mapping_manifest.clone().map(|file| file.0),
+                        identity: 0,
+                    };
+                    let frozen = Module::with_temp_heap(|temp| {
+                        let value = crate::runfiles::alloc_files_to_run_view(temp.heap(), view)
+                            .ok_or("a FilesToRunProvider of an unknown kind")?;
+                        temp.set("value", value);
+                        temp.freeze()
+                            .map_err(|error| {
+                                format!("cannot freeze a FilesToRunProvider: {error:?}")
+                            })?
+                            .get_any_visibility("value")
+                            .map(|(value, _)| value)
+                            .map_err(|error| error.to_string())
+                    })?;
+                    let identity = crate::runfiles::files_to_run_view(frozen.value())
+                        .ok_or("not a FilesToRunProvider")?
+                        .identity;
+                    modules.tokens.insert(identity, *token);
+                    modules.files_to_run.insert(*token, frozen.clone());
+                    frozen
+                }
+            };
             heap.access_owned_frozen_value(&frozen)
         }
         PortableValue::Function(reference) => {
@@ -1270,7 +1356,7 @@ def make_unportable():
 def make(plan, label):
     codecs = {"x": struct(ext = ".tar", level = 9, nested = (struct(z = [1, None]),))}
     groups = set(["b", "a"])
-    pkg = lambda f: "|".join([plan.owner, f, plan.codecs["x"].ext, str(sorted(groups)), str(label), str(plan), str(type(plan))])
+    pkg = lambda f: "|".join([plan.owner, f, plan.codecs["x"].ext, str(sorted(groups)), str(label), str(plan.codecs), str(type(plan)), str(plan.tool == plan.tool_again), str(plan.tool == plan.other_tool), str(plan.tool.executable), str(plan.tool)])
     def other(f, d = codecs):
         return d["x"].ext + f + repr(d) + str(plan == plan) + str(label.name)
     return [pkg, other, codecs]
@@ -1288,13 +1374,38 @@ def make(plan, label):
                 heap.alloc_str("x").to_value(),
                 heap.alloc(AllocStruct([("ext", heap.alloc_str(".zst").to_value())])),
             )]));
+            let tool = || {
+                let file = File::new(crate::starlark_types::FileData {
+                    path: "bazel-out/k8-fastbuild/bin/pkg/tool".into(),
+                    short_path: "pkg/tool".into(),
+                    owner: "//pkg:tool".into(),
+                    is_source: false,
+                    is_directory: false,
+                    is_symlink: false,
+                });
+                crate::runfiles::alloc_files_to_run_view(
+                    heap,
+                    crate::runfiles::FilesToRunView {
+                        kind: 2,
+                        executable: Some(file),
+                        runfiles_manifest: None,
+                        repo_mapping_manifest: None,
+                        identity: 0,
+                    },
+                )
+                .unwrap()
+            };
+            let (one, other) = (tool(), tool());
             let plan = crate::providers::alloc_instance(
                 heap,
                 "//pkg:defs.bzl%PlanInfo".to_owned(),
                 "PlanInfo".to_owned(),
                 vec![
                     ("codecs".to_owned(), codecs),
+                    ("other_tool".to_owned(), other),
                     ("owner".to_owned(), heap.alloc_str("0").to_value()),
+                    ("tool".to_owned(), one),
+                    ("tool_again".to_owned(), one),
                 ],
                 None,
             );
@@ -1365,8 +1476,16 @@ def make(plan, label):
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            ["codecs", "owner"]
+            ["codecs", "other_tool", "owner", "tool", "tool_again"]
         );
+        // One provider, one token; another provider of equal contents,
+        // another token.
+        let token = |name: &str| match &fields.iter().find(|(field, _)| field == name).unwrap().1 {
+            PortableValue::FilesToRun { token, .. } => *token,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(token("tool"), token("tool_again"));
+        assert_ne!(token("tool"), token("other_tool"));
         assert!(pkg_def.captured.iter().flatten().any(|value| matches!(
             value,
             PortableValue::Shared(shared) if matches!(&**shared.value(), PortableValue::Set(items) if items == &[PortableValue::Str("b".into()), PortableValue::Str("a".into())])
@@ -1392,7 +1511,7 @@ def make(plan, label):
         }
         assert_eq!(
             apply(&pkg, "f"),
-            "0|f|.zst|[\"a\", \"b\"]|@@//pkg:t|struct(codecs = {\"x\": struct(ext = \".zst\")}, owner = \"0\")|struct"
+            "0|f|.zst|[\"a\", \"b\"]|@@//pkg:t|{\"x\": struct(ext = \".zst\")}|struct|True|False|<generated file pkg/tool>|<unknown object com.google.devtools.build.lib.analysis.FilesToRunProvider$FullFilesToRunProvider>"
         );
         assert_eq!(
             apply(&other, "f"),
@@ -1402,6 +1521,7 @@ def make(plan, label):
         // instance, its dict and struct, the set, the default dict, its
         // struct, tuple, inner struct and list.
         assert_eq!(loaded.allocated.len(), 9, "{:?}", loaded.allocated.keys());
+        assert_eq!(loaded.files_to_run.len(), 2);
         // The encoding round-trips (outside a plan section: written whole).
         let bytes = postcard::to_stdvec(&pkg_ref).unwrap();
         assert_eq!(postcard::from_bytes::<MapperRef>(&bytes).unwrap(), pkg_ref);
