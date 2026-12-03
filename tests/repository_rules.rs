@@ -75,6 +75,8 @@ impl Fixture {
                 entries
                     .map(|e| e.unwrap().path())
                     .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+                    // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
+                    .filter(|p| !p.is_symlink())
                     .collect()
             })
             .unwrap_or_default()
@@ -658,6 +660,7 @@ ext = module_extension(_ext)
         let where_txt = fs::read_dir(f.0.path().join("cache/repositories/direct/trees"))
             .unwrap()
             .flatten()
+            .filter(|entry| !entry.path().is_symlink())
             .map(|entry| entry.path().join("where.txt"))
             .filter(|path| path.exists())
             .map(|path| fs::read_to_string(path).unwrap())

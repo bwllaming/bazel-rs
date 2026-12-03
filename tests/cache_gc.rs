@@ -246,9 +246,13 @@ fn the_budget_removes_the_least_recently_used_and_builds_execute_them_again() {
     assert!(after < before, "{before} -> {after}: {report}");
     assert!(!cached(&fixture, "a.txt"), "{report}");
     assert!(cached(&fixture, "b.txt") && cached(&fixture, "c.txt"));
-    // The repository tree of //:c was used now: it stays.
+    // The repository tree of //:c was used now: it stays (with its name,
+    // docs/REPOSITORY_SIBLING_NAMES.md, which is no tree).
     assert_eq!(
-        list(&fixture.cache().join("repositories/direct/trees")).len(),
+        list(&fixture.cache().join("repositories/direct/trees"))
+            .iter()
+            .filter(|path| !path.is_symlink())
+            .count(),
         1
     );
     // //:a's action went and runs again; //:b and //:c are hits.

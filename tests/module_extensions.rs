@@ -52,6 +52,8 @@ impl Fixture {
                 entries
                     .map(|e| e.unwrap().path())
                     .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+                    // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
+                    .filter(|p| !p.is_symlink())
                     .collect()
             })
             .unwrap_or_default()

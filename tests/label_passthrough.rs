@@ -220,7 +220,22 @@ fn inventory(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
             for entry in entries {
                 let entry = entry.unwrap();
                 let kind = entry.file_type().unwrap();
-                assert!(!kind.is_symlink());
+                if kind.is_symlink() {
+                    // A sibling name beside the trees
+                    // (docs/REPOSITORY_SIBLING_NAMES.md): its link text.
+                    assert_eq!(at, root.join("trees"));
+                    result.insert(
+                        entry.path().strip_prefix(root).unwrap().to_owned(),
+                        (
+                            fs::read_link(entry.path())
+                                .unwrap()
+                                .into_os_string()
+                                .into_encoded_bytes(),
+                            0o120777,
+                        ),
+                    );
+                    continue;
+                }
                 if kind.is_dir() {
                     visit(root, &entry.path(), result);
                 } else {

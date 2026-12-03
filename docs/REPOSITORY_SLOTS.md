@@ -194,6 +194,16 @@ sibling's. The cache collection keeps the link while its tree exists and
 sweeps it dangling; the next repository rule binds it again. The execution
 root still has no `external/` (docs/INFO.md).
 
+## Sibling names beside the trees
+
+The tree store directories also hold links by canonical name
+(`direct/trees/<name>` → `<identity>`), bound by the executor for the
+repositories a spawn stages, so that a repository file's resolved path has
+its siblings beside it as in genuine's `<output_base>/external`
+(docs/REPOSITORY_SIBLING_NAMES.md, B78). They are not slots: no locks, no
+markers, never a real directory, bound per spawn (slots are bound on
+repository reuse and by the repository-rule protocol).
+
 ## Locks (all flocks, `direct/locks/`)
 
 * Writers — an execution, a local rule's replay, remaking a missing mutable

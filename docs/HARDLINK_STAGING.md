@@ -542,6 +542,14 @@ alias, own path, runfile and plain input),
 repository file, a workspace source and a generated file; the genuine
 capture above).
 
+A program that goes the other way — from its resolved path up to the
+directory holding the repositories and into a SIBLING repository by its
+canonical name (toolchains_llvm's `cc_wrapper.sh` run at an absolute path,
+B78) — finds it because the executor binds every repository it stages by
+canonical name beside the trees before the process starts
+(docs/REPOSITORY_SIBLING_NAMES.md; genuine capture
+`tests/fixtures/realpath_siblings`).
+
 `PERF-STAGE staging <s> calls=<n> tree_links=<n> blobs=<n>` (after
 `execute.end`, under `BAZEL_RS_TIMING`) reports the summed wall time of input
 staging over all workers and how many files took each path.

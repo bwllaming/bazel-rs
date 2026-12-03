@@ -1,7 +1,15 @@
 # Sibling repositories by canonical name next to the trees (B78)
 
-Status: design (this file) written before the implementation; see
-"Implementation" at the end for what landed.
+Status: implemented (design written first, commit acf4a926; policy (a) for
+concurrent conflicting commands, see "Policy options"). Code:
+`src/action/sibling_names.rs` (called at the end of
+`action::stage_inputs_untimed`, so actions, tests' runfiles, Java and worker
+spawns and reused execution roots are covered), `src/cache_gc/collect.rs`
+(dangling names). Tests: `tests/tree_executables.rs`
+(`repository_scripts_find_siblings_through_their_resolved_path` against the
+genuine capture `tests/fixtures/realpath_siblings`,
+`sibling_names_follow_the_staged_trees_across_workspaces`), unit tests of
+both modules.
 
 ## The case
 
@@ -174,7 +182,9 @@ used.
 
 ### Policy options for a detected concurrent rebind (not decided)
 
-* (a) Nothing / a warning (implemented first, cheap): the residual above.
+* (a) Nothing (implemented): the residual above. A warning after the
+  process (an `lstat` of each name bound before it, compared by inode and
+  change time) would need the bindings carried to `check_staged`.
 * (b) Leases: spawns hold a shared `flock` per staged name while they run,
   a binder needing another tree waits (gate, all-or-nothing in name order,
   nothing held while waiting — the slot reader protocol). Exact; costs
@@ -201,4 +211,17 @@ used.
 
 ## Implementation
 
-(Filled in with the implementation.)
+* `sibling_names::bind_staged(root, staged)` runs after staging (also for a
+  reused execution root, whose kept tree links are in `staged` too) and
+  before the process: for each staged file that is a tree link, the store,
+  identity and tree-relative path of its target and the name before that
+  path in its destination (`external/<name>/...`, `<x>.runfiles/<name>/...`,
+  also `<x>.runfiles/_main/external/<name>/...`); aliases below `bazel-out`
+  and tree-artifact files name no repository.
+* Bind: `readlink`; equal: done; missing or different: `symlink` to
+  `.name-<pid>-<n>` in the store directory, `rename` over the name (never
+  replaces a directory); any error leaves the name as it was.
+* `PERF-STAGE parts ... names=<s> (bound <n>)` under `BAZEL_RS_TIMING`.
+* GC: a link in a tree store directory that is not a 64-hex tree, not
+  dotted, dangling and older than the collection's staleness window is
+  swept (`sibling_names_stay_while_their_tree_exists`).

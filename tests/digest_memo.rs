@@ -199,7 +199,9 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
+            // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
             path.is_dir()
+                && !path.is_symlink()
                 && !path
                     .file_name()
                     .unwrap()

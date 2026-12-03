@@ -171,6 +171,8 @@ The collector reads manifests and pointers with `O_NOATIME`.
   (`actions/`, `cas/`, `tests/`, the tree, manifest, specification and slot
   directories, downloads, `gc/`) —; an entry without its manifest or status,
   a manifest without its tree, a pointer or slot link to no tree, a
+  sibling name (`<tree store>/<canonical name>`,
+  docs/REPOSITORY_SIBLING_NAMES.md) linking no tree, a
   marker-less slot directory (each a day old: what a killed process or
   collection left); stamps of trees that are gone; and the **state of a
   deleted worktree**: `gc/worktrees/<state name>` records each workspace's
