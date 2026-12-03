@@ -1726,9 +1726,9 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   Starlark heaps, 0.89 GB of depset `struct` element snapshots
   (crate::depset_items, rules_py's `depset[struct]` layer infos over the
   aspect graph), 0.50 GB in 688,731 per-provider-result frozen heaps
-  (~725 B each), 0.19 GB configured nodes and ~0.5 GB of action planning
-  maps; genuine needs about 11 KB per configured target, bazel-rs about
-  20 KB. Nothing cheap: the per-result heaps and the struct-element
+  (~725 B each), 0.19 GB configured nodes and ~0.65 GB of action planning
+  maps; genuine's peak is about 11 KB per configured target, bazel-rs's
+  about 22 KB. Nothing cheap: the per-result heaps and the struct-element
   snapshots are the shapes MEM3/MEM4 already shrank; pooling small frozen
   heaps is the next lever (a MEM item, not P8).
 
