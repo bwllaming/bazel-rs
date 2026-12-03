@@ -240,6 +240,19 @@ B34 since java-pathmap):
   aspect-bazel-examples' tests this time, 3 in corpus-rerun3: its
   environment). Counts with these rows: identical 30, same
   failure 9, cosmetic 17, differing 7, blocked 1.
+- **b78-external (2026-12-03):** B78 fixed (docs/REPOSITORY_SIBLING_NAMES.md:
+  the executor binds every repository a spawn stages by canonical name
+  beside the published trees, where toolchains_llvm's `cc_wrapper.sh`
+  looks for clang from its own resolved path). aspect-bazel-examples was
+  rerun with the same harness on the branch's release build: `build` exits
+  0, the 686 outputs that did not build (rules_go's standard library with
+  cgo and the Go packages above it) and the 5 tests that did not build now
+  match genuine (157,188 common outputs, the 1,898 only-genuine files are
+  C2 `_javac` classes, 0 only-bazel-rs, the same 1,187 hash differences:
+  C4/C7 mypy caches and rules_ruby's bundle); tests 33 passed, 1 failed
+  (`test_container`, as before) against genuine's 32/2 (the two Angular
+  tests, its environment). Blocked → differing. Counts with this row:
+  identical 30, same failure 9, cosmetic 17, differing 8, blocked 0.
 - **p8-snapshot (2026-12-03):** P8 fixed (portable `map_each` captures of
   structs, provider instances, sets, Labels and rules' FilesToRunProviders,
   docs/ANALYSIS_SNAPSHOT.md). rules_py rerun with the same harness on the
@@ -322,7 +335,7 @@ with that run's latest row (the five parity-b95 rows: with corpus-rerun3's).
 | rules_python-bzlmod | differing | unchanged | 40.8 / 33.8 | 4.8 / 0.5 / 0.3 | 44.3 / 39.5 | 1806 / 2575 | 319, 0, 0, 2 | PASSED:31 / same | 176 | B34 |
 | protobuf | differing | better: B93 fixed (parity-b95) | 42.0† / 45.9† | 7.9† / 0.7† / 14.8† | 532.3† / 561.5† | 2491 / 2786 | 19843, 21244, 0, 21 | — | 3411 | B96, B34, C2, C5, C7 |
 | rules_kotlin | differing | better: B92 fixed (parity-b95) | 30.6 / 35.0 | 5.1 / 0.5 / 0.2 | 63.9 / 58.6 | 2207 / 1420 | 2235, 1116, 0, 6 | PASSED:268 / same | 1319 | KSP2 output, C2, C7 |
-| aspect-bazel-examples | blocked | better: B95 fixed (parity-b95) | 134.0 / 99.1 | 6.6 / 0.5 / 0.7 | 142.9 / 158.6† | 2114 / 2072 | 156502, 2584, 0, 1187 | FAILED:2 PASSED:32 / FAILED:1 FAILED TO BUILD:5 PASSED:25 | 6834 | B78, C4, C7 |
+| aspect-bazel-examples | differing | better: B78 fixed (b78-external; this row is its rerun): builds, 686 more outputs and 5 more tests | 126.6 / 98.6 | 6.3 / 0.7 / 0.6 | 142.5 / 160.1 | 2421 / 2061 | 157188, 1898, 0, 1187 | FAILED:2 PASSED:32 / FAILED:1 PASSED:33 | 6834 | C2, C4, C7, `test_container` |
 
 Notes:
 
@@ -346,9 +359,11 @@ Notes:
   (aquery), and the processor classpath holds KotlinPoet 1.13.2 and
   1.17.0; the action runs in a multiplex worker, so the generated code
   probably depends on that worker's state. Not numbered; open.
-- **aspect-bazel-examples:** still blocked by B78 (2,584 Go outputs and 5
-  tests do not build); the 3 only-bazel-rs image blobs of corpus-rerun2 are
-  gone. Of the 1,194 hash differences, the first 500 (sorted) are mypy
+- **aspect-bazel-examples:** B78 fixed on b78-external (its row is that
+  rerun): every Go output builds and the 5 tests that did not build pass
+  (corpus-rerun3's 2,584 only-genuine files were 686 such Go outputs and
+  1,898 C2 `_javac` classes); the 3 only-bazel-rs image blobs of
+  corpus-rerun2 are gone. Of the 1,194 hash differences, the first 500 (sorted) are mypy
   caches (C4: absolute sandbox paths; C7: `data_mtime`), rules_ruby's
   `bundle` repository (C4: its absolute repository path) and B95
   (`logger/cli/cli_bin.runfiles_manifest` lists 27 `__init__.py` files
@@ -1004,7 +1019,7 @@ rules_python-bzlmod, rules_pkg, rules_py, protobuf), B78 (1), B47 and B82
 | B92 | **fixed** (parity-b95, 2026-12-02; found by corpus-rerun3, 0.5.1 too) | fixed (parity-b95): genquery `buildfiles()` names a loaded `.bzl`'s package BUILD file only for a package in the scope (GenQueryPackageProvider); genuine capture tests/fixtures/genquery `qf`; rules_kotlin `dep_hygiene_tests_loadgraph` matches; was open (corpus-rerun3); 1 (rules_kotlin `dep_hygiene_tests_loadgraph`, its test passes) | genquery `buildfiles()` keeps the BUILD file of a package that only provides a loaded `.bzl` (genuine's genquery drops it; `query` lists it on both). Repro in "New bugs (corpus-rerun3)" |
 | B96 | — (known since path-mapping; numbered by corpus-rerun3) | open; 1 (protobuf `//bazel/tests:test_compile_override_progress_message`) | `repr()` of a `Target.actions` action is `action 'MNEMONIC'`; genuine prints the action's progress message |
 | B67 | 1 (rules_java: 4 tests at 0.5.1, 1 on main after it; 1 in the path-mapping run) | **fixed** (parity-b83, 2026-11-26; rules_java's 321 tests pass) | Starlark transitions on Java options: `experimental_strict_java_deps`, `java_header_compilation`, `use_ijars`, `java_deps`, `experimental_one_version_enforcement`, `one_version_enforcement_on_java_tests`, `incompatible_disallow_java_import_exports`, `java_launcher` and `host_java_launcher` are configuration options now (docs/CONFIGURATION.md; tests/fixtures/java_transition_options). `experimental_java_classpath` (the native Javac/JavacTurbine classpath modes) and `experimental_run_android_lint_on_java_rules` too, and `java_common.compile` under coverage instruments only what shouldInstrumentJar selects (parity-small; tests/fixtures/java_classpath_options). `experimental_output_paths` (12) is modelled since path-mapping (B33). Fixed on parity-b83: a testing aspect reading `ctx.var` in a configuration whose target platform was not resolved yet (`rule implementation needs the target platform`; `test_strict_java_deps_error`): an aspect application analyzed on the coordinator whose prepare saw the platform deferred resolves it at its turn and is analyzed again, as a rule's commit does (docs/PARALLEL_ANALYSIS.md; tests/fixtures/corpus_parity7 `aspectvar/`) |
-| B78 | **open**; 1 (aspect-bazel-examples: 2,587 outputs, 5 tests) | open (corpus2-rest); 1 (aspect-bazel-examples, 2,587 outputs, 5 tests) | a repository script that finds a sibling repository through its own `realpath` (toolchains_llvm's `cc_wrapper.sh`, run by rules_go's GoStdlib with an absolute path: `realpath`, `dirname` twice, then the sibling's canonical name) lands in the native repository store, whose directories are content digests: `toolchain_path_prefix=<cache>/repositories/direct/trees/toolchains_llvm++llvm+llvm_toolchain_llvm/`. Genuine's realpath is `<output_base>/external/<repo>/...`, whose siblings are named. Any fix must make the parent of a repository file's real directory hold every repository by canonical name: a staged symlink cannot (realpath resolves it into the store); a per-worktree `external/` of real directories would need hardlink mirrors of whole repositories. Smallest sound-enough design (not implemented): constant links `direct/trees/<canonical name>` → `../../external/<canonical name>` (the repository's slot, docs/REPOSITORY_SLOTS.md, which already binds names cache-wide), created with the slot; it covers repositories with slots (module extension and builtin ones, toolchains_llvm's), inherits the slots' cache-wide binding (two worktrees using different versions of one canonical repository at once could see each other's), and needs the store's directory scans and the GC to skip non-digest entries |
+| B78 | **open**; 1 (aspect-bazel-examples: 2,587 outputs, 5 tests) | **fixed** (b78-external, 2026-12-03): the executor binds every repository a spawn stages by canonical name beside the published trees (`<store>/<name>` → its tree) before the spawn runs, so a repository file's resolved path has its siblings beside it as genuine's `<output_base>/external` (docs/REPOSITORY_SIBLING_NAMES.md; genuine capture tests/fixtures/realpath_siblings: input at its relative and absolute path, from a subdirectory, tool and test runfiles, standalone and sandboxed); aspect-bazel-examples builds every output; open: concurrent commands sharing a cache that bind one canonical name to different trees (last binder wins while a spawn runs; policy options in the doc); was open (corpus2-rest); 1 (aspect-bazel-examples, 2,587 outputs, 5 tests) | a repository script that finds a sibling repository through its own `realpath` (toolchains_llvm's `cc_wrapper.sh`, run by rules_go's GoStdlib with an absolute path: `realpath`, `dirname` twice, then the sibling's canonical name) lands in the native repository store, whose directories are content digests: `toolchain_path_prefix=<cache>/repositories/direct/trees/toolchains_llvm++llvm+llvm_toolchain_llvm/`. Genuine's realpath is `<output_base>/external/<repo>/...`, whose siblings are named. Any fix must make the parent of a repository file's real directory hold every repository by canonical name: a staged symlink cannot (realpath resolves it into the store); a per-worktree `external/` of real directories would need hardlink mirrors of whole repositories. Smallest sound-enough design (not implemented): constant links `direct/trees/<canonical name>` → `../../external/<canonical name>` (the repository's slot, docs/REPOSITORY_SLOTS.md, which already binds names cache-wide), created with the slot; it covers repositories with slots (module extension and builtin ones, toolchains_llvm's), inherits the slots' cache-wide binding (two worktrees using different versions of one canonical repository at once could see each other's), and needs the store's directory scans and the GC to skip non-digest entries |
 | B47 | **open**; 1 (rules_jvm_external-simple; genuine fails too) | open, 1 (rules_jvm_external-simple; genuine fails too, no Android SDK) | rules_android's `android_split_transition` reads `//command_line_option:Android configuration distinguisher`: "transition inputs ... do not correspond to valid settings" (an unmodelled Android native option) |
 | B82 | **open**; 1 (flatbuffers; genuine fails too) | open (corpus-rerun2); 1 (flatbuffers; genuine fails too); error reporting | a BUILD file whose first `load` fails (an unknown repository) and whose second names a repository whose fetch fails: genuine evaluates every load of the file and reports both failures (the fetch's and `error loading package 'pkg': …`); bazel-rs stops at the first failing load (reported without genuine's `error loading package` prefix) and never fetches the second repository. flatbuffers' `ts/BUILD.bazel` (`@aspect_rules_ts`, then `@flatbuffers_npm`, whose rules_js `verify_node_modules_ignored` check fails). Exit codes match |
 | B83 | — (found by path-mapping) | **fixed** (parity-b83, 2026-11-26) | a repository rule that leaves `REPO.bazel` as a symlink (or anything but a regular file): repository_store's boundary check (`ensure_boundary`, src/repository_store.rs) inspects it without following the link and then fails `ERROR: cannot create REPO.bazel: File exists (os error 17)`; genuine's isValidRepoRoot follows it. Repro: `r = use_repo_rule("//:r.bzl", "r")`, `r(name = "rr")` with a rule doing `rctx.file("real", "")`, `rctx.symlink("real", "REPO.bazel")` and a `BUILD.bazel` with `filegroup(name = "t")`; `build @rr//:t` (genuine 9.3.1 builds it, checked). Not path mapping: the same with `--experimental_output_paths=off` | Fixed on parity-b83: the boundary check follows links like isValidRepoRoot (`Path.exists()`; a dangling `REPO.bazel` link gets the empty file created at its target, as genuine's createEmptyFile does), and a `REPO.bazel` or `.bazelignore` may link into another repository's published tree, as a BUILD file may (rules_py's llvm-project overlay links every top-level entry of `@llvm-raw`); tests/fixtures/corpus_parity7 `repo/`
@@ -2351,8 +2366,10 @@ identically, 16 differ only cosmetically, 9 differ, 1 is blocked.
    `test` phase re-analyses too), and the cold analysis peaks at about 6.1
    GB (killed by a 6,144 MB cap in a repeat; genuine 3.3 GB). Describing
    frozen structs of portable values would make the plan saveable.
-4. **B78** (aspect-bazel-examples, the only blocked project: toolchains_llvm's
-   `realpath` cc wrapper; 2,584 outputs, 5 tests).
+4. **B78** (aspect-bazel-examples: toolchains_llvm's `realpath` cc wrapper;
+   686 outputs, 5 tests): fixed on b78-external (docs/REPOSITORY_SIBLING_NAMES.md;
+   open there: the policy for concurrent commands that bind one canonical
+   name to different trees).
 5. **B34** (staged inputs' modes and mtimes; 4 projects with full hashing:
    rules_python-bzlmod, rules_pkg's `pkg_tar_test`, rules_py, protobuf).
 6. Smaller: B92 (genquery `buildfiles()`; fixed on parity-b95), B96 (`repr()` of an action),
