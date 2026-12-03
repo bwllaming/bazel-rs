@@ -2245,9 +2245,39 @@ def _unportable(ctx):
     return [DefaultInfo(files = depset([out]))]
 
 unportable = rule(implementation = _unportable, attrs = {"names": attr.label(allow_single_file = True)})
+
+def _chain():
+    # Item k wraps 100 new lists around item k - 1: within the size cap,
+    # ~13,000 levels deep.
+    items = [[]]
+    for _ in range(130):
+        w = items[-1]
+        for _ in range(100):
+            w = [w]
+        items.append(w)
+    return items
+
+def _refused(ctx):
+    d = ctx.actions.declare_directory(ctx.label.name + "_dir")
+    ctx.actions.run_shell(outputs = [d], command = "mkdir -p {d} && echo x > {d}/x".format(d = d.path))
+    if ctx.attr.kind == "deep":
+        items = _chain()
+        fn = lambda f: str(len(items)) + f.basename
+    else:
+        g = lambda f: f.basename
+        a = struct(f = g)
+        b = struct(f = g)
+        fn = lambda f: str(a == b) + a.f(f) + b.f(f)
+    out = ctx.actions.declare_file(ctx.label.name + ".list")
+    args = ctx.actions.args()
+    args.add_all([d], map_each = fn, allow_closure = True)
+    ctx.actions.run_shell(outputs = [out], inputs = [d], arguments = [args], command = "echo \"$@\" > " + out.path)
+    return [DefaultInfo(files = depset([out]))]
+
+refused = rule(implementation = _refused, attrs = {"kind": attr.string()})
 "#;
 
-const CAPTURED_BUILD: &str = r#"load(":defs.bzl", "layer", "tier", "tool", "unportable")
+const CAPTURED_BUILD: &str = r#"load(":defs.bzl", "layer", "refused", "tier", "tool", "unportable")
 
 tool(name = "tool")
 
@@ -2260,6 +2290,10 @@ layer(name = "one", tier = ":tier", names = "names.txt")
 layer(name = "two", tier = ":tier", names = "names.txt")
 
 unportable(name = "u", names = "names.txt")
+
+refused(name = "deep", kind = "deep")
+
+refused(name = "twice", kind = "twice")
 "#;
 
 /// P8 (rules_py's `py_image_layer`): Args `map_each` closures capturing a
@@ -2350,6 +2384,24 @@ fn map_each_closures_capturing_structs_save_and_hit() {
         twin.same(&["build", "//captured:u"], &[])
             .assert_success()
             .assert_not_saved("map-each-deferred");
+    }
+    // P8 review F1: a captured list reused ~100 levels below each previous
+    // use (~13,000 levels deep) is refused cleanly, not a stack overflow;
+    // F2: a function captured twice (`a == b` would turn False on a hit).
+    for (label, output, reason) in [
+        ("//captured:deep", "131x", "nested more than 128 levels"),
+        ("//captured:twice", "Truexx", "is captured twice"),
+    ] {
+        for _ in 0..2 {
+            let pair = twin.same(&["build", label], &[]);
+            pair.assert_success().assert_not_saved("map-each-deferred");
+            assert!(
+                pair.explain().iter().any(|line| line.contains(reason)),
+                "{label}: {:?}",
+                pair.explain()
+            );
+            assert_eq!(built_output(&twin, ON, &pair.on).trim(), output);
+        }
     }
 }
 
