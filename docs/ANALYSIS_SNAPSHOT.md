@@ -1164,8 +1164,8 @@ executes:
   plus what its `def` statement evaluated when it ran — the parameter
   defaults and the captured variables of the enclosing function — as plain
   data: None, bool, int, string, list, tuple, dict, set, `struct()`, a
-  Starlark provider instance, `Label`, `File`, a FilesToRunProvider (as
-  execution observes it, below), and other functions
+  Starlark provider instance, `Label`, `File`, a rule's
+  FilesToRunProvider (as execution observes it, below), and other functions
   described the same way (8 levels deep at most; containers 128 deep, at
   most 2^20 values counted as a tree). The vendored
   interpreter takes a frozen function apart and instantiates it again from
@@ -1204,16 +1204,21 @@ form`). These are now portable:
   (Info.getCreationLocation) is not kept: only crate::cc_features prints it,
   in toolchain-config errors of an analysis-time API (`ctx`-taking
   `cc_common` calls) that a `map_each` running at execution cannot reach.
-  A FilesToRunProvider (rules_py's custom-compressor codecs hold one) is
-  kept as what a value at execution can observe of it
-  (`runfiles::FilesToRunView`): its kind (repr, `type()`), its
-  `executable`, `runfiles_manifest` and `repo_mapping_manifest` Files, and
-  its identity (`==` compares providers by identity) as a token numbered in
-  the order the save's descriptions meet the providers: equal tokens are
-  one provider, and a hit allocates one provider per token for the whole
-  plan (across sections), so `a == b` is what it was. Its runfiles and
-  files to run are not kept: only analysis-time APIs read them
-  (`ctx.actions.run(tools = ...)`), which a `map_each` at execution cannot
+  A rule's FilesToRunProvider (rules_py's custom-compressor codecs hold
+  one) is kept as what a value at execution can observe of it
+  (`runfiles::FilesToRunView`): its `executable`, `runfiles_manifest` and
+  `repo_mapping_manifest` Files (attributes, `dir`, debug print; its repr
+  and `type()` follow from its kind, always FullFilesToRunProvider). `==`
+  compares providers by identity; a rule's provider is the one provider of
+  its executable artifact (created by that configured target), so the
+  description itself is the identity: a hit allocates one provider per
+  description for the whole plan (across sections and splices), and
+  planning refuses two providers of one description in a save (`two
+  FilesToRunProviders with the same executable ...`), as it refuses a file
+  target's (a new provider on each read) and one without an executable
+  (they would all share one description). Its runfiles and files to run
+  are not kept: only analysis-time APIs read them (`ctx.actions.run(tools
+  = ...)`), which a `map_each` at execution cannot reach.
   reach. Depsets, targets, native providers such as `DefaultInfo` and
   runfiles stay unportable: a depset is compared by identity and its
   contents can be large.
