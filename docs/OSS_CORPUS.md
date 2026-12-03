@@ -240,6 +240,18 @@ B34 since java-pathmap):
   aspect-bazel-examples' tests this time, 3 in corpus-rerun3: its
   environment). Counts with these rows: identical 30, same
   failure 9, cosmetic 17, differing 7, blocked 1.
+- **p8-snapshot (2026-12-03):** P8 fixed (portable `map_each` captures of
+  structs, provider instances, sets, Labels and rules' FilesToRunProviders,
+  docs/ANALYSIS_SNAPSHOT.md). rules_py rerun with the same harness on the
+  branch's release build, bazel-rs only (`--phases
+  nobuild_cold,nobuild_warm,query,build,test`; genuine's numbers are
+  corpus-rerun3's, outputs not re-hashed): warm `build --nobuild` 29.0 →
+  **0.4 s** (a hit; genuine's server 1.2 s), `test` 58.8 → **27.1 s** (a
+  derived hit instead of the re-analysis; genuine 13.5 s), cold 64.7 s,
+  build 240.6 s, cold peak RSS 6,070 MB; the same 2 tests fail, 413 pass.
+  `BAZEL_RS_SNAPSHOT=verify` on the warm `build --nobuild`: the full
+  analysis agrees with the snapshot (9,859 actions, 14 `map_each`
+  functions, 10 distinct).
 
 Times are wall seconds: genuine (g) against bazel-rs (rs); † marks a
 non-zero exit. Rows are grouped by class. "vs corpus-rerun2" compares
@@ -306,7 +318,7 @@ with that run's latest row (the five parity-b95 rows: with corpus-rerun3's).
 | flatbuffers | differing | unchanged | 16.5† / 7.0† | 3.9† / 0.3† / 0.5† | 3.1† / 0.5† | 871 / 196 | 0, 0, 0, 0 | — | 91 | B82 |
 | rules_jvm_external-simple | differing | unchanged | 60.8† / 34.5† | 4.2† / 0.4† / 2.0† | 4.5† / 2.0† | 1622 / 560 | 0, 0, 0, 0 | — | 2 | B47 |
 | rules_pkg | differing | unchanged | 21.1 / 22.5 | 3.5 / 0.2 / 0.2 | 94.9† / 91.6† | 1250 / 571 | 955, 1, 0, 4 | FAILED:1 PASSED:104 SKIPPED:19 / FAILED:2 PASSED:103 SKIPPED:19 | 597 | B34, C5, C7 |
-| rules_py | differing | unchanged | 36.5 / 59.8 | 8.6 / 1.2 / 29.0 | 200.0 / 238.9 | 3291 / 6067 | 4004, 0, 0, 13 | FAILED:2 PASSED:413 / same | 7996 | B34, C7 |
+| rules_py | differing | better: P8 fixed (p8-snapshot; this row's rs times are its rerun) | 36.5 / 64.7 | 8.6 / 1.2 / 0.4 | 200.0 / 240.6 | 3291 / 6070 | 4004, 0, 0, 13 | FAILED:2 PASSED:413 / same | 7996 | B34, C7 |
 | rules_python-bzlmod | differing | unchanged | 40.8 / 33.8 | 4.8 / 0.5 / 0.3 | 44.3 / 39.5 | 1806 / 2575 | 319, 0, 0, 2 | PASSED:31 / same | 176 | B34 |
 | protobuf | differing | better: B93 fixed (parity-b95) | 42.0† / 45.9† | 7.9† / 0.7† / 14.8† | 532.3† / 561.5† | 2491 / 2786 | 19843, 21244, 0, 21 | — | 3411 | B96, B34, C2, C5, C7 |
 | rules_kotlin | differing | better: B92 fixed (parity-b95) | 30.6 / 35.0 | 5.1 / 0.5 / 0.2 | 63.9 / 58.6 | 2207 / 1420 | 2235, 1116, 0, 6 | PASSED:268 / same | 1319 | KSP2 output, C2, C7 |
@@ -1653,7 +1665,7 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
 | rules_jvm_external-simple | 7–19 | 60.8† / 34.5† | 1.76 | 4.2† / 0.4† / 2.0† | 0.20 | 4.5† / 2.0† | 2.23 | 4.6† / 2.0† | 2.33 | 1622 / 560 | 2.9 |
 | rules_kotlin | 8–156 | 29.9 / 36.9 | 0.81 | 5.2 / 0.5 / 0.2 | 2.00 | 63.3 / 56.8 | 1.11 | 683.9 / 709.7 | 0.96 | 1988 / 1449 | 1.4 |
 | rules_pkg | 9–15 | 21.1 / 22.5 | 0.94 | 3.5 / 0.2 / 0.2 | 1.25 | 94.9† / 91.6† | 1.04 | 6.8† / 10.3† | 0.66 | 1250 / 571 | 2.2 |
-| rules_py | 10–26 | 36.5 / 59.8 | 0.61 | 8.6 / 1.2 / 29.0 | 0.04 | 200.0 / 238.9 | 0.84 | 13.5† / 58.8† | 0.23 | 3291 / 6067 | 0.5 |
+| rules_py (p8-snapshot) | — | 36.5 / 64.7 | 0.56 | 8.6 / 1.2 / 0.4 | 3.00 | 200.0 / 240.6 | 0.83 | 13.5† / 27.1† | 0.50 | 3291 / 6070 | 0.5 |
 | rules_python-bzlmod | 6–25 | 40.8 / 33.8 | 1.21 | 4.8 / 0.5 / 0.3 | 1.67 | 44.3 / 39.5 | 1.12 | 7.1 / 9.8 | 0.72 | 1806 / 2575 | 0.7 |
 | aspect-bazel-examples | 5–33 | 132.8 / 95.8 | 1.39 | 6.8 / 1.0 / 0.6 | 1.82 | 156.2 / 155.3† | 1.01 | 23.0† / 44.8† | 0.51 | 2236 / 2270 | 1.0 |
 
@@ -1670,7 +1682,7 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   riegeli 3.1, bazel-remote 2.9, rules_jvm_external-simple 2.0, re2 1.2),
   `--lockfile_mode=off` (rules_zig 11.9, rules_rust-sys 7.4), a printing
   repository rule (rules_ts-examples 2.7). New in the table: rules_py
-  (29.0 s against the server's 1.2 s; P8).
+  (29.0 s against the server's 1.2 s; P8; 0.4 s since p8-snapshot).
 - **Full build:** faster or even on 54 of 63 (median 1.11×). OpenROAD
   `//:openroad` is even now (1,322 against 1,273 s, 0.96×; CPU time
   10,542 against 10,380 s; 1.5× in corpus-rerun2, fixed on openroad-cpu).
@@ -1678,7 +1690,8 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   200.0 s), bb-storage (83.6 against 73.5; 0.88× in corpus-rerun2 too) and
   googletest (44.7 against 40.0).
 - **Tests:** faster or even on 47 of 61 (median 2.2×). Slower: rules_py
-  (58.8 against 13.5 s: about 28 s re-analysis, P8, and the tests
+  (58.8 against 13.5 s: about 28 s re-analysis, P8 — 27.1 s since
+  p8-snapshot, a derived snapshot hit —, and the tests
   themselves about 30 s against about 5, `//py/tools/unpack:unpack_test`
   alone over 13 s; not investigated further), aspect-bazel-examples
   (fewer tests built, B78), examples-frontend (downloads), rules_pkg,
@@ -1701,6 +1714,23 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   cold run and of the `test` command with `BAZEL_RS_SNAPSHOT_EXPLAIN=1`
   hit the 6,144 MB cap (`memory limit of 6144 MB exceeded (killed)`, exit
   33), while genuine stays at 3.3 GB under `-Xmx6g`.
+  **Fixed on p8-snapshot (1):** the closures captured `PyLayerTierInfo`
+  provider instances (a dict of codec `struct`s, a `set`, strings; a tier
+  with a `py_layer_compressor` also its `PyLayerCompressorInfo` with a
+  FilesToRunProvider), all portable now (docs/ANALYSIS_SNAPSHOT.md, "Args
+  map_each functions"): the warm `build --nobuild` hits in 0.4 s and is
+  verified, `test` derives from it (27.1 s, the tests themselves). **(2),
+  assessed, not changed:** 277,426 configured targets (genuine 287,076)
+  and 9,859 actions; `BAZEL_RS_TIMING_ALLOC` at the end of a warm analysis
+  (5.8 GB peak, 5.0 GB live, 65% attributed) holds 0.92 GB of frozen
+  Starlark heaps, 0.89 GB of depset `struct` element snapshots
+  (crate::depset_items, rules_py's `depset[struct]` layer infos over the
+  aspect graph), 0.50 GB in 688,731 per-provider-result frozen heaps
+  (~725 B each), 0.19 GB configured nodes and ~0.5 GB of action planning
+  maps; genuine needs about 11 KB per configured target, bazel-rs about
+  20 KB. Nothing cheap: the per-result heaps and the struct-element
+  snapshots are the shapes MEM3/MEM4 already shrank; pooling small frozen
+  heaps is the next lever (a MEM item, not P8).
 
 ### Performance vs genuine (corpus-rerun2, 2026-11-25)
 
