@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // The process-wide Rust allocator: jemalloc (feature "jemalloc", on by
-// default; README "Global allocator"). No `unsafe` here: the GlobalAlloc impl
+// default; docs/DEVELOPMENT.md "Global allocator"). No `unsafe` here: the GlobalAlloc impl
 // lives in tikv-jemallocator, so unsafe_code stays "deny" (its one exception
 // is the arena binding, src/alloc_arena.rs).
 /// This file's `eprintln!`: an event line (`ERROR: `, `WARNING: `, `INFO: `,

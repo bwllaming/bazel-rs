@@ -108,7 +108,7 @@ TARGETS = (
         bazelisk="linux-x86_64",
     ),
     # jemalloc fixes the page size at build time: 64 KiB covers 4/16/64 KiB
-    # kernels (README "Global allocator"). rust-lld links it (static musl
+    # kernels (docs/DEVELOPMENT.md "Global allocator"). rust-lld links it (static musl
     # needs no C driver), natively on the arm64 runner and when
     # cross-building on x86_64 alike.
     Target(
@@ -1419,8 +1419,9 @@ def render_notes(info: NotesInfo, changelog: str, prepend: str | None = None) ->
         "one shell, use `alias bazel=bazel-rs`.",
         "",
         *bazelisk_notes(info),
-        f"Documentation: [README.md]({blob}/README.md) (implemented subset, behaviour",
-        f"changes, limitations), [PLAN.md]({blob}/PLAN.md) (status and remaining work).",
+        f"Documentation: [README.md]({blob}/README.md) (features, install, compatibility),",
+        f"[docs/FEATURES.md]({blob}/docs/FEATURES.md) (the implemented subset and limitations),",
+        f"[PLAN.md]({blob}/PLAN.md) (status and remaining work).",
         "",
     ]
     if changelog.strip():  # --replace-changelog: the prepended notes say it all

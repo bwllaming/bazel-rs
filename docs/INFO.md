@@ -73,7 +73,7 @@ base `<state>` is the workspace's state directory in it,
 | `server_pid` | the server's (with `--batch`, the batch process's) pid | the bazel-rs process's pid |
 | `server_log` | `<output_base>/java.log...` | empty, like ServerLogInfoItem without a log file (bazel-rs writes none) |
 | `used-heap-size`, `committed-heap-size`, `used-heap-size-after-gc` (hidden) | JVM heap, `prettyPrintBytes` | resident set size of the process, same format |
-| `max-heap-size` | JVM `-Xmx` | the memory ceiling a build would install (`--memory-limit`, `BAZEL_RS_MAX_MEMORY_MB` or the default cap, README "Memory ceiling") |
+| `max-heap-size` | JVM `-Xmx` | the memory ceiling a build would install (`--memory-limit`, `BAZEL_RS_MAX_MEMORY_MB` or the default cap, docs/MEMORY.md) |
 | `peak-heap-size` (hidden) | `unknown` in a fresh process | `unknown` |
 | `gc-count`, `gc-time` | JVM collectors | `0`, `0ms` (no garbage collector) |
 | `java-runtime`, `java-vm` | the embedded JDK | `none (bazel-rs is a native binary without a JVM)` |
