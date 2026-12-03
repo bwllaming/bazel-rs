@@ -159,17 +159,18 @@ pub(crate) enum PortableValue {
     },
     /// A `Label`: repository, package and name.
     Label(String, String, String),
-    /// A FilesToRunProvider as a value at execution observes it
-    /// (crate::runfiles::FilesToRunView): its kind and three Files, and
-    /// its identity as a token: equal tokens are one provider (Bazel
-    /// compares them by identity), numbered in the order the save's
-    /// descriptions meet them ([`Modules::token`]).
+    /// A rule's FilesToRunProvider (FullFilesToRunProvider with an
+    /// executable) as a value at execution observes it
+    /// (crate::runfiles::FilesToRunView): its three Files. Its identity
+    /// (Bazel compares providers by identity) is its executable: the
+    /// artifact of one configured target, whose provider it is; a hit
+    /// allocates one provider per description ([`Modules::files_to_run`]),
+    /// and planning refuses two providers with one description
+    /// ([`Modules::identify`]).
     FilesToRun {
-        kind: u8,
-        executable: Option<PortableFile>,
+        executable: PortableFile,
         runfiles_manifest: Option<PortableFile>,
         repo_mapping_manifest: Option<PortableFile>,
-        token: u32,
     },
     /// A function-free container, shared ([`SharedValue`]).
     Shared(#[serde(with = "crate::snapshot::codec::shared_value")] SharedValue),
@@ -278,13 +279,15 @@ struct Modules<'a> {
     /// here, so its address stays its own): one frozen value per shared
     /// value, referenced by every function resolved here.
     allocated: HashMap<usize, (Arc<PortableValue>, OwnedFrozenValue)>,
-    /// The FilesToRunProvider tokens: by process identity of the providers
-    /// described here and of those allocated here for a token.
-    tokens: HashMap<u64, u32>,
-    next_token: u32,
-    /// The provider allocated for each token (one per token, so equal
-    /// tokens resolve to one provider).
-    files_to_run: HashMap<u32, OwnedFrozenValue>,
+    /// The process identity of the FilesToRunProvider each description
+    /// met here stands for (the first one described).
+    identities: HashMap<PortableValue, u64>,
+    /// The process identities of the providers allocated here, with the
+    /// description each stands for.
+    stand_ins: HashMap<u64, PortableValue>,
+    /// The provider allocated for each description (one per description,
+    /// so the providers equal by identity resolve to one provider).
+    files_to_run: HashMap<PortableValue, OwnedFrozenValue>,
 }
 
 impl<'a> Modules<'a> {
@@ -293,18 +296,35 @@ impl<'a> Modules<'a> {
             load: Box::new(load),
             loaded: HashMap::new(),
             allocated: HashMap::new(),
-            tokens: HashMap::new(),
-            next_token: 0,
+            identities: HashMap::new(),
+            stand_ins: HashMap::new(),
             files_to_run: HashMap::new(),
         }
     }
 
-    /// The token of the FilesToRunProvider of process identity `identity`.
-    fn token(&mut self, identity: u64) -> u32 {
-        *self.tokens.entry(identity).or_insert_with(|| {
-            self.next_token += 1;
-            self.next_token - 1
-        })
+    /// Record that `description` stands for the FilesToRunProvider of
+    /// process identity `identity`; an error when it stands for another
+    /// one already (two providers of one executable: a hit could not tell
+    /// them apart).
+    fn identify(&mut self, description: &PortableValue, identity: u64) -> Result<(), String> {
+        if let Some(stood_for) = self.stand_ins.get(&identity) {
+            return if stood_for == description {
+                Ok(())
+            } else {
+                Err("a FilesToRunProvider allocated for another description".to_owned())
+            };
+        }
+        match self.identities.get(description) {
+            Some(known) if *known != identity => Err(
+                "two FilesToRunProviders with the same executable and manifests are captured"
+                    .to_owned(),
+            ),
+            Some(_) => Ok(()),
+            None => {
+                self.identities.insert(description.clone(), identity);
+                Ok(())
+            }
+        }
     }
 
     fn get(&mut self, file: &str) -> Result<FrozenModule, String> {
@@ -462,16 +482,22 @@ fn describe_value(
         ));
     }
     if let Some(view) = crate::runfiles::files_to_run_view(value) {
-        return Ok((
-            PortableValue::FilesToRun {
-                kind: view.kind,
-                executable: view.executable.map(PortableFile),
-                runfiles_manifest: view.runfiles_manifest.map(PortableFile),
-                repo_mapping_manifest: view.repo_mapping_manifest.map(PortableFile),
-                token: modules.token(view.identity),
-            },
-            1,
-        ));
+        // Only a rule's provider is one per executable: a file target's
+        // (Single) is a new provider on each read, and providers without
+        // an executable (Base) share every description.
+        let (2, Some(executable)) = (view.kind, view.executable) else {
+            return Err(
+                "a captured FilesToRunProvider without an executable or of a file target has no portable form"
+                    .to_owned(),
+            );
+        };
+        let description = PortableValue::FilesToRun {
+            executable: PortableFile(executable),
+            runfiles_manifest: view.runfiles_manifest.map(PortableFile),
+            repo_mapping_manifest: view.repo_mapping_manifest.map(PortableFile),
+        };
+        modules.identify(&description, view.identity)?;
+        return Ok((description, 1));
     }
     if nesting >= MAX_NESTING {
         return Err(format!(
@@ -712,18 +738,16 @@ fn alloc_value<'v>(
             heap.access_owned_frozen_value(&frozen)
         }
         PortableValue::FilesToRun {
-            kind,
             executable,
             runfiles_manifest,
             repo_mapping_manifest,
-            token,
         } => {
-            let frozen = match modules.files_to_run.get(token) {
+            let frozen = match modules.files_to_run.get(value) {
                 Some(frozen) => frozen.clone(),
                 None => {
                     let view = crate::runfiles::FilesToRunView {
-                        kind: *kind,
-                        executable: executable.clone().map(|file| file.0),
+                        kind: 2,
+                        executable: Some(executable.0.clone()),
                         runfiles_manifest: runfiles_manifest.clone().map(|file| file.0),
                         repo_mapping_manifest: repo_mapping_manifest.clone().map(|file| file.0),
                         identity: 0,
@@ -743,8 +767,9 @@ fn alloc_value<'v>(
                     let identity = crate::runfiles::files_to_run_view(frozen.value())
                         .ok_or("not a FilesToRunProvider")?
                         .identity;
-                    modules.tokens.insert(identity, *token);
-                    modules.files_to_run.insert(*token, frozen.clone());
+                    // The new provider stands for the described one here.
+                    modules.stand_ins.insert(identity, value.clone());
+                    modules.files_to_run.insert(value.clone(), frozen.clone());
                     frozen
                 }
             };
@@ -1365,7 +1390,10 @@ def make(plan, label):
     /// `make(plan, label)` of CAPTURING with a provider instance `plan`
     /// (its `codecs` field a dict of structs) and a Label: the two closures
     /// and the codecs dict, frozen.
-    fn capturing(module: &FrozenModule) -> (OwnedFrozenValue, OwnedFrozenValue) {
+    fn capturing(
+        module: &FrozenModule,
+        other_executable: &str,
+    ) -> (OwnedFrozenValue, OwnedFrozenValue) {
         let function = module.get("make").unwrap();
         Module::with_temp_heap(|temp| {
             let heap = temp.heap();
@@ -1374,11 +1402,11 @@ def make(plan, label):
                 heap.alloc_str("x").to_value(),
                 heap.alloc(AllocStruct([("ext", heap.alloc_str(".zst").to_value())])),
             )]));
-            let tool = || {
+            let tool = |name: &str| {
                 let file = File::new(crate::starlark_types::FileData {
-                    path: "bazel-out/k8-fastbuild/bin/pkg/tool".into(),
-                    short_path: "pkg/tool".into(),
-                    owner: "//pkg:tool".into(),
+                    path: format!("bazel-out/k8-fastbuild/bin/pkg/{name}"),
+                    short_path: format!("pkg/{name}"),
+                    owner: format!("//pkg:{name}"),
                     is_source: false,
                     is_directory: false,
                     is_symlink: false,
@@ -1395,7 +1423,7 @@ def make(plan, label):
                 )
                 .unwrap()
             };
-            let (one, other) = (tool(), tool());
+            let (one, other) = (tool("tool"), tool(other_executable));
             let plan = crate::providers::alloc_instance(
                 heap,
                 "//pkg:defs.bzl%PlanInfo".to_owned(),
@@ -1429,7 +1457,7 @@ def make(plan, label):
     fn structs_provider_instances_sets_and_labels_are_portable_and_shared() {
         let first = evaluate(CAPTURING);
         let second = evaluate(CAPTURING);
-        let (pkg, other) = capturing(&first);
+        let (pkg, other) = capturing(&first, "other");
         let mut created = modules(first.clone());
         let mut interner = Interner::default();
         let pkg_ref = describe(frozen(&pkg), &mut created, &mut interner).unwrap();
@@ -1478,14 +1506,12 @@ def make(plan, label):
                 .collect::<Vec<_>>(),
             ["codecs", "other_tool", "owner", "tool", "tool_again"]
         );
-        // One provider, one token; another provider of equal contents,
-        // another token.
-        let token = |name: &str| match &fields.iter().find(|(field, _)| field == name).unwrap().1 {
-            PortableValue::FilesToRun { token, .. } => *token,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(token("tool"), token("tool_again"));
-        assert_ne!(token("tool"), token("other_tool"));
+        // One provider twice: one description; another provider (another
+        // executable): another description.
+        let field = |name: &str| &fields.iter().find(|(field, _)| field == name).unwrap().1;
+        assert!(matches!(field("tool"), PortableValue::FilesToRun { .. }));
+        assert_eq!(field("tool"), field("tool_again"));
+        assert_ne!(field("tool"), field("other_tool"));
         assert!(pkg_def.captured.iter().flatten().any(|value| matches!(
             value,
             PortableValue::Shared(shared) if matches!(&**shared.value(), PortableValue::Set(items) if items == &[PortableValue::Str("b".into()), PortableValue::Str("a".into())])
@@ -1527,10 +1553,19 @@ def make(plan, label):
         assert_eq!(postcard::from_bytes::<MapperRef>(&bytes).unwrap(), pkg_ref);
     }
 
-    /// A struct holding a range and a captured value nested too deep have
-    /// no portable form.
+    /// A struct holding a range, a captured value nested too deep and two
+    /// FilesToRunProviders of one executable have no portable form.
     #[test]
     fn unportable_captures_are_refused() {
+        let first = evaluate(CAPTURING);
+        let (pkg, _) = capturing(&first, "tool");
+        let error = describe(
+            frozen(&pkg),
+            &mut modules(first.clone()),
+            &mut Interner::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("the same executable"), "{error}");
         let module = evaluate(
             r#"
 def deep():
