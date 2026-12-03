@@ -248,13 +248,20 @@ impl PortableValue {
 }
 
 /// Hash-consing of the shared values of every description one [`settle`]
-/// makes, and the values one top-level description met (by address: they
-/// are alive while it runs), with their expanded sizes.
+/// makes; the function-free containers one top-level description met (by
+/// address: they are alive while it runs), with their expanded sizes and
+/// heights; and the (non-global) functions it met.
 #[derive(Default)]
 struct Interner {
     shared: HashSet<SharedValue>,
-    met: HashMap<usize, (PortableValue, u64)>,
+    met: HashMap<usize, Described>,
+    functions: HashSet<usize>,
 }
+
+/// A described value, its expanded size (values counted as a tree) and
+/// height (the containers and functions on its longest path down: 0 for a
+/// scalar).
+type Described = (PortableValue, u64, usize);
 
 impl Interner {
     fn intern(&mut self, value: PortableValue) -> PortableValue {
@@ -358,19 +365,22 @@ fn describe(
     interner: &mut Interner,
 ) -> Result<MapperRef, String> {
     interner.met.clear();
-    let described = describe_function(value, modules, interner, 0);
+    interner.functions.clear();
+    let described = describe_function(value, modules, interner, 0, 0);
     interner.met.clear();
-    described.map(|(reference, _)| reference)
+    interner.functions.clear();
+    described.map(|(reference, _, _)| reference)
 }
 
-/// [`describe`] of a function `depth` functions deep, with its expanded
-/// size.
+/// [`describe`] of a function `depth` functions deep and `nesting`
+/// containers and functions down, with its expanded size and height.
 fn describe_function(
     value: FrozenValue,
     modules: &mut Modules<'_>,
     interner: &mut Interner,
     depth: usize,
-) -> Result<(MapperRef, u64), String> {
+    nesting: usize,
+) -> Result<(MapperRef, u64, usize), String> {
     if depth > MAX_DEPTH {
         return Err(format!(
             "functions captured more than {MAX_DEPTH} levels deep"
@@ -390,12 +400,30 @@ fn describe_function(
         .and_then(|(binding, _)| binding.value().unpack_frozen())
         .is_some_and(|binding| binding.to_value().ptr_eq(value.to_value()));
     let mut size = 1u64;
+    let mut height = 0usize;
     let function = if global {
+        // A module global resolves to the module's one binding: the same
+        // function however often it is captured.
         Portable::Global(def.name)
     } else {
+        // F2: Starlark compares functions by identity, and a hit
+        // instantiates one function per occurrence in a description: a
+        // function met twice (`struct(f = g)` and `struct(f = g)`) would
+        // come back as two.
+        if !interner
+            .functions
+            .insert(value.to_value().identity_address())
+        {
+            return Err(format!(
+                "function {} is captured twice (a hit would make two functions of it)",
+                def.name
+            ));
+        }
         let mut portable = |value: FrozenValue, size: &mut u64| {
-            let (value, expanded) = describe_value(value.to_value(), modules, interner, depth, 0)?;
+            let (value, expanded, below) =
+                describe_value(value.to_value(), modules, interner, depth, nesting + 1)?;
             *size = size.saturating_add(expanded);
+            height = height.max(below + 1);
             Ok::<_, String>(value)
         };
         let mut params = Vec::with_capacity(def.params.len());
@@ -445,40 +473,47 @@ fn describe_function(
             function,
         },
         size,
+        height,
     ))
 }
 
-/// The portable form of a captured or default value and its expanded size
-/// (`depth`: functions, `nesting`: containers around it). A function-free
-/// container is interned ([`Interner`]); a value met before in this
-/// description is reused (by address: alive while the description runs,
-/// so a value shared within the captured data is described once).
+/// The portable form of a captured or default value, its expanded size and
+/// height (`depth`: functions, `nesting`: containers and functions around
+/// it). A function-free container is interned ([`Interner`]); one met
+/// before in this description is reused (by address: alive while the
+/// description runs, so a value shared within the captured data is
+/// described once) when its height fits below `nesting` — a reused value
+/// is as deep as where it was first met, and every container of the
+/// description counts (F1: lists of lists reused ~100 levels apart at each
+/// step would otherwise nest thousands of levels within the size cap, and
+/// overflow the stack of whatever walks the description).
 fn describe_value(
     value: Value<'_>,
     modules: &mut Modules<'_>,
     interner: &mut Interner,
     depth: usize,
     nesting: usize,
-) -> Result<(PortableValue, u64), String> {
+) -> Result<Described, String> {
     if value.is_none() {
-        return Ok((PortableValue::None, 1));
+        return Ok((PortableValue::None, 1, 0));
     }
     if let Some(boolean) = value.unpack_bool() {
-        return Ok((PortableValue::Bool(boolean), 1));
+        return Ok((PortableValue::Bool(boolean), 1, 0));
     }
     if let Some(int) = value.unpack_i32() {
-        return Ok((PortableValue::Int(int), 1));
+        return Ok((PortableValue::Int(int), 1, 0));
     }
     if let Some(text) = value.unpack_str() {
-        return Ok((PortableValue::Str(text.to_owned()), 1));
+        return Ok((PortableValue::Str(text.to_owned()), 1, 0));
     }
     if let Some(file) = File::from_value(value) {
-        return Ok((PortableValue::File(file.clone()), 1));
+        return Ok((PortableValue::File(file.clone()), 1, 0));
     }
     if let Some((repository, package, name)) = crate::starlark_types::label_parts(value) {
         return Ok((
             PortableValue::Label(repository.to_owned(), package.to_owned(), name.to_owned()),
             1,
+            0,
         ));
     }
     if let Some(view) = crate::runfiles::files_to_run_view(value) {
@@ -497,25 +532,30 @@ fn describe_value(
             repo_mapping_manifest: view.repo_mapping_manifest.map(PortableFile),
         };
         modules.identify(&description, view.identity)?;
-        return Ok((description, 1));
+        return Ok((description, 1, 0));
     }
+    let too_deep = || format!("captured values nested more than {MAX_NESTING} levels deep");
     if nesting >= MAX_NESTING {
-        return Err(format!(
-            "captured values nested more than {MAX_NESTING} levels deep"
-        ));
+        return Err(too_deep());
     }
     let address = value.unpack_frozen().map(|_| value.identity_address());
     if let Some(met) = address.and_then(|address| interner.met.get(&address)) {
+        if nesting + met.2 > MAX_NESTING {
+            return Err(too_deep());
+        }
         return Ok(met.clone());
     }
     let mut size = 1u64;
-    let item = |value: Value<'_>,
-                modules: &mut Modules<'_>,
-                interner: &mut Interner,
-                size: &mut u64|
+    let mut height = 0usize;
+    let mut item = |value: Value<'_>,
+                    modules: &mut Modules<'_>,
+                    interner: &mut Interner,
+                    size: &mut u64|
      -> Result<PortableValue, String> {
-        let (value, expanded) = describe_value(value, modules, interner, depth, nesting + 1)?;
+        let (value, expanded, below) =
+            describe_value(value, modules, interner, depth, nesting + 1)?;
         *size = size.saturating_add(expanded);
+        height = height.max(below + 1);
         Ok(value)
     };
     let container = if let Some(list) = ListRef::from_value(value) {
@@ -572,8 +612,9 @@ fn describe_value(
     } else if let Some(frozen) = value.unpack_frozen()
         && PortableDef::of(frozen).is_ok()
     {
-        let (function, size) = describe_function(frozen, modules, interner, depth + 1)?;
-        return Ok((PortableValue::Function(Box::new(function)), size));
+        let (function, size, height) =
+            describe_function(frozen, modules, interner, depth + 1, nesting)?;
+        return Ok((PortableValue::Function(Box::new(function)), size, height));
     } else {
         return Err(format!(
             "a captured or default value of type '{}' has no portable form",
@@ -585,15 +626,19 @@ fn describe_value(
             "a captured value holds more than {MAX_EXPANDED} values (counted as a tree)"
         ));
     }
-    let portable = if container.holds_function() {
-        container
-    } else {
-        interner.intern(container)
-    };
-    if let Some(address) = address {
-        interner.met.insert(address, (portable.clone(), size));
+    // A container holding a function is described again where it is met
+    // again (its function then is met twice: refused), so MAX_DEPTH and
+    // F2's check apply to every occurrence.
+    if container.holds_function() {
+        return Ok((container, size, height));
     }
-    Ok((portable, size))
+    let portable = interner.intern(container);
+    if let Some(address) = address {
+        interner
+            .met
+            .insert(address, (portable.clone(), size, height));
+    }
+    Ok((portable, size, height))
 }
 
 /// The function `reference` describes, in `modules`.
@@ -1593,5 +1638,144 @@ def struct_of_range():
         )
         .unwrap_err();
         assert!(error.contains("'range'"), "{error}");
+    }
+
+    const REUSED: &str = r#"
+def _chain(depth):
+    # Item k wraps `depth` new lists around item k - 1: within the size
+    # cap, but ~depth * 130 levels deep.
+    items = [[]]
+    for _ in range(130):
+        w = items[-1]
+        for _ in range(depth):
+            w = [w]
+        items.append(w)
+    return items
+
+def reused(depth):
+    items = _chain(depth)
+    return lambda f: f + str(len(items))
+
+def reused_in_function(depth):
+    items = _chain(depth)
+    inner = lambda: len(items)
+    return lambda f: f + str(inner())
+
+def shallow_shared():
+    leaf = struct(a = [1, 2])
+    pair = [leaf, leaf]
+    return lambda f: f + str(pair) + str(leaf)
+
+def _g(f):
+    return f
+
+def twice():
+    g = lambda f: f
+    a = struct(f = g)
+    b = struct(f = g)
+    return lambda f: str(a == b) + f
+
+def nested_twice():
+    g = lambda f: f
+    h = lambda f: g(f)
+    return lambda f: g(h(f))
+
+def global_twice():
+    a = struct(f = _g)
+    b = struct(f = _g)
+    return lambda f: str(a == b) + f
+"#;
+
+    /// F1: a value met again counts its height where it is met again: a
+    /// list reused ~100 levels below each previous use (13,000 levels
+    /// within the size cap) is refused cleanly — also below a function —,
+    /// while a value shared at a shallow depth still describes once.
+    #[test]
+    fn reused_values_count_their_height_where_they_are_met_again() {
+        let module = evaluate(REUSED);
+        for (function, depth) in [
+            ("reused", "100"),
+            ("reused", "2"),
+            ("reused_in_function", "100"),
+        ] {
+            let error = describe(
+                frozen(&call(&module, function, &[depth])),
+                &mut modules(module.clone()),
+                &mut Interner::default(),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("nested more than 128 levels"),
+                "{function}: {error}"
+            );
+        }
+        // 130 items each 0 lists deeper than the last: 2 levels.
+        describe(
+            frozen(&call(&module, "reused", &["0"])),
+            &mut modules(module.clone()),
+            &mut Interner::default(),
+        )
+        .unwrap();
+        let mut interner = Interner::default();
+        let reference = describe(
+            frozen(&call(&module, "shallow_shared", &[])),
+            &mut modules(module.clone()),
+            &mut interner,
+        )
+        .unwrap();
+        let Portable::Def(def) = &reference.function else {
+            panic!("{reference:?}")
+        };
+        let shared = def
+            .captured
+            .iter()
+            .flatten()
+            .filter_map(|value| match value {
+                PortableValue::Shared(shared) => Some(shared.value().clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let PortableValue::List(pair) = &*shared
+            .iter()
+            .find(|value| matches!(&***value, PortableValue::List(_)))
+            .unwrap()
+            .clone()
+        else {
+            unreachable!()
+        };
+        let leaf = shared
+            .iter()
+            .find(|value| matches!(&***value, PortableValue::Struct(_)))
+            .unwrap();
+        for item in pair {
+            let PortableValue::Shared(item) = item else {
+                panic!("{item:?}")
+            };
+            assert!(Arc::ptr_eq(item.value(), leaf));
+        }
+    }
+
+    /// F2: a function met twice in one description is refused (a hit would
+    /// instantiate it twice: `a == b` would turn False); a module global
+    /// resolves to its one binding, so it may be met twice.
+    #[test]
+    fn a_function_captured_twice_is_refused_unless_global() {
+        let module = evaluate(REUSED);
+        for function in ["twice", "nested_twice"] {
+            let error = describe(
+                frozen(&call(&module, function, &[])),
+                &mut modules(module.clone()),
+                &mut Interner::default(),
+            )
+            .unwrap_err();
+            assert!(error.contains("is captured twice"), "{function}: {error}");
+        }
+        let mut created = modules(module.clone());
+        let original = call(&module, "global_twice", &[]);
+        let reference =
+            describe(frozen(&original), &mut created, &mut Interner::default()).unwrap();
+        let resolved = resolve(&reference, &mut modules(evaluate(REUSED))).unwrap();
+        assert_eq!(apply(&original, "x"), "Truex");
+        assert_eq!(apply(&resolved, "x"), "Truex");
     }
 }
