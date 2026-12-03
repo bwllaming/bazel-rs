@@ -160,14 +160,36 @@ fn bind(directory: &Path, name: &OsStr, target: &Path) {
 pub(super) fn bind_staged(root: &Path, staged: &[StagedFile]) {
     let mut names: BTreeMap<&OsStr, Option<(&'static str, &OsStr)>> = BTreeMap::new();
     let mut stores = BTreeSet::new();
+    // The files of one repository come in a run (staging goes in
+    // destination order): the tree root and the destination's base of the
+    // run's first file settle the rest of it with two prefix comparisons.
+    let mut run: Option<(&[u8], &[u8])> = None;
     for file in staged {
         if file.tree_link.is_none() {
+            continue;
+        }
+        let (blob, destination) = (
+            file.blob.as_os_str().as_bytes(),
+            file.destination.as_os_str().as_bytes(),
+        );
+        if let Some((tree, base)) = run
+            && let (Some(below_tree), Some(below_base)) =
+                (blob.strip_prefix(tree), destination.strip_prefix(base))
+            && below_tree == below_base
+        {
             continue;
         }
         let Some((store, identity, rest)) = tree_file(root, &file.blob) else {
             continue;
         };
         stores.insert(store);
+        let rest_length = rest.as_os_str().len();
+        run = (blob.len() > rest_length && destination.len() > rest_length).then(|| {
+            (
+                &blob[..blob.len() - rest_length],
+                &destination[..destination.len() - rest_length],
+            )
+        });
         let Some(name) = repository_name(&file.destination, rest).filter(|name| bindable(name))
         else {
             continue;
