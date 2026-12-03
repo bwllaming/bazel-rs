@@ -28,8 +28,9 @@
 //! `PyLayerTierInfo` provider instance, its codec structs and group set) is
 //! a [`SharedValue`]: hash-consed while planning describes (one value for
 //! equal contents across all mappers), written once per plan section
-//! (crate::snapshot::codec::shared_value), and allocated once per hit on a
-//! frozen heap of its own that every resolved function references. Such
+//! (crate::snapshot::codec::shared_value), decoded to one `Arc` per
+//! section, and allocated once per decoded value (so once per section) on a
+//! frozen heap of its own that every function resolved from it references. Such
 //! values are immutable and compared by contents in Starlark (frozen list,
 //! dict, set and tuple, struct, provider instance: no identity operation),
 //! so one shared value is observably the same as the distinct equal values
@@ -184,7 +185,8 @@ pub(crate) struct PortableFile(#[serde(with = "crate::snapshot::codec::file")] p
 /// set, struct or provider instance) behind an `Arc`, with its contents'
 /// hash: equal values are one allocation while planning describes them
 /// ([`Interner`]) and within a decoded plan section, so a value captured
-/// by many closures is held, written and allocated once.
+/// by many closures is held once, and written and allocated once per
+/// section.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedValue {
     value: Arc<PortableValue>,

@@ -1218,9 +1218,22 @@ form`). These are now portable:
   target's (a new provider on each read) and one without an executable
   (they would all share one description). Its runfiles and files to run
   are not kept: only analysis-time APIs read them (`ctx.actions.run(tools
-  = ...)`), which a `map_each` at execution cannot reach. Depsets, targets, native providers such as `DefaultInfo` and
-  runfiles stay unportable: a depset is compared by identity and its
-  contents can be large.
+  = ...)`), which a `map_each` at execution cannot reach. Depsets, targets,
+  native providers such as `DefaultInfo` and runfiles stay unportable: a
+  depset is compared by identity and its contents can be large.
+  Across an incremental splice (`snapshot::incremental::splice`) the saved
+  and the re-analyzed actions' descriptions come from two saves, so the
+  refusal above does not see both; this is not checked, by the following
+  argument (P8 review F3). Identity is observable only between values one
+  function can reach: each `map_each` function's description, with every
+  value and function it captures, is made by one save in one process (a
+  splice replaces whole actions, never part of a description), where the
+  refusal applies. Two descriptions of one executable in different actions'
+  functions resolve to one provider on a hit, but no function holds both
+  (a `map_each` receives only a File and the expander, returns strings,
+  and module globals are frozen), so no `==` can tell one provider from
+  two. Within one analysis a rule's executable artifact belongs to one
+  configured target's provider anyway.
 * identity and sharing: every function-free container (list, tuple, dict,
   set, struct, provider instance) is a shared value
   (`snapshot::mapper::SharedValue`, an `Arc` with its contents' hash):
@@ -1230,13 +1243,30 @@ form`). These are now portable:
   index; indices are given after a value's contents, so nested values are
   numbered as decoding meets them, and depend only on contents, so the
   encoding is deterministic however memory shared them) and decoded to one
-  `Arc` per section; and allocated once per hit on a frozen heap of its own
-  that every resolved function references. All of these are immutable in
+  `Arc` per section; and allocated once per decoded value — once per plan
+  section, the allocation cache is keyed by the decoded `Arc` — on a frozen
+  heap of its own that every function resolved from that section
+  references. All of these are immutable in
   Bazel (frozen with the closure) and compared by contents (StructImpl,
   StarlarkInfo, StarlarkList/Tuple, Dict, StarlarkSet equals; Starlark has
   no identity operation), so one shared frozen value is observably the same
   as the distinct equal values the analysis held. A container holding a
-  function (functions compare by identity) is never shared.
+  function (functions compare by identity) is never shared, and a
+  function met twice in one description (`a = struct(f = g)`, `b =
+  struct(f = g)`, or `g` captured by a closure and by a function it
+  captures) is refused (`function g is captured twice`): a hit
+  instantiates a function once per occurrence, so `a == b` would turn
+  False. A module global may occur twice: it resolves to the module's one
+  binding (P8 review F2).
+* bounds: every container and function on the way down counts towards the
+  128 levels, including a value reused from earlier in the description
+  (its height is kept with it and checked where it is met again: a list
+  reused ~100 levels below each previous use would otherwise nest
+  ~13,000 levels within the 2^20-values size cap and overflow the stack of
+  whatever walks the description — the save's checks, the encoder, a hit's
+  decoding thread; P8 review F1). A container holding a function is
+  described again at every occurrence (so the 8-level function bound and
+  the captured-twice check see each).
 * why a hit is equivalent: the description is checked as for any captured
   value (instantiated in the creating module to the same code and the same
   description; loaded again as a hit loads it to the same description), the
