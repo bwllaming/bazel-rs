@@ -483,3 +483,199 @@ fn sibling_names_follow_the_staged_trees_across_workspaces() {
         ["input_absolute_ran=sibling-tool-ran"]
     );
 }
+
+/// The CLI started on `ws` with `args` and the cache `cache`, not waited
+/// for.
+fn start(ws: &Workspace, cache: &str, args: &[&str]) -> std::process::Child {
+    Command::new(TIMEOUT)
+        .args(["--kill-after=5s", "180s", env!("CARGO_BIN_EXE_bazel-rs")])
+        .args(["--ignore_all_rc_files", &format!("--cache-dir={cache}")])
+        .args(args)
+        .current_dir(ws.path())
+        .seeded_archives()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits (at most two minutes) for `path` to exist.
+fn wait_for(path: &Path) {
+    for _ in 0..1200 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("{} never appeared", path.display());
+}
+
+/// The concurrency policy of docs/REPOSITORY_SIBLING_NAMES.md: a spawn of
+/// one workspace waits (deterministically, on a file) while another
+/// workspace sharing the cache, with another tree under the same canonical
+/// name, executes an action and so rebinds the name. The waiting spawn then
+/// resolves its sibling to the other tree (exactly the hazard): its result
+/// is used by its command, with a warning, but persisted nowhere — not in
+/// the action cache, not in the disk cache, not as a test result — so the
+/// next command executes it again and gets its own sibling. Standalone, so
+/// the spawns can touch the test's files.
+#[test]
+fn results_of_spawns_whose_sibling_names_were_rebound_are_not_persisted() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/realpath_siblings");
+    let first = realpath_siblings_workspace(&fixture);
+    let second = realpath_siblings_workspace(&fixture);
+    let repo = second.path().join("repo.bzl");
+    let text = fs::read_to_string(&repo).unwrap();
+    fs::write(
+        &repo,
+        text.replace("echo sibling-tool-ran", "echo sibling-tool-ran-v2"),
+    )
+    .unwrap();
+    let signals = first.path().join("signals");
+    fs::create_dir(&signals).unwrap();
+    let wait = |name: &str| {
+        format!(
+            "touch {s}/{name}.started; i=0; while [ ! -e {s}/{name}.go ] && [ $$i -lt 1200 ]; do sleep 0.1; i=$$((i+1)); done",
+            s = signals.display()
+        )
+    };
+    let build_file = first.path().join("BUILD.bazel");
+    let text = fs::read_to_string(&build_file).unwrap();
+    fs::write(
+        &build_file,
+        format!(
+            "{text}\ngenrule(\n    name = \"slow\",\n    srcs = [\"@wrap//:bin/wrapper\", \"@sib//:bin/tool\"],\n    outs = [\"slow.txt\"],\n    cmd = \"{}; echo input_absolute_ran=$$($$PWD/$(execpath @wrap//:bin/wrapper) 2>&1 || echo exit $$?) > $@\",\n)\n",
+            wait("action")
+        ),
+    )
+    .unwrap();
+    // The test waits too (its script is the probe's, after the wait).
+    let defs = first.path().join("defs.bzl");
+    let text = fs::read_to_string(&defs).unwrap();
+    fs::write(
+        &defs,
+        text.replace(
+            "root=\"{root}\"",
+            &format!("{}\nroot=\"{{root}}\"", wait("test").replace("$$", "$")),
+        ),
+    )
+    .unwrap();
+    let cache = first.path().join("shared-cache");
+    seed_module_archives(&cache, &["platforms@1.0.0"]);
+    let disk_cache = first.path().join("disk-cache");
+    let disk = format!("--disk_cache={}", disk_cache.display());
+    let cache = cache.to_str().unwrap();
+    let registry = builtin_registry_flag();
+    let finish = |child: std::process::Child| {
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        format!("{}{stderr}", String::from_utf8_lossy(&output.stdout))
+    };
+    let slow = |name: &str| -> String {
+        let path = first.path().join(format!("bazel-bin/{name}"));
+        // bazel-bin may be the convenience link or absent: the published
+        // output by name otherwise.
+        fs::read_to_string(&path)
+            .unwrap_or_else(|_| find_output(&Path::new(cache).join("actions"), name))
+    };
+    let first_args = |command: &str, target: &str| -> Vec<String> {
+        vec![
+            command.to_owned(),
+            registry.clone(),
+            "--spawn_strategy=standalone".to_owned(),
+            disk.clone(),
+            "--test_output=all".to_owned(),
+            target.to_owned(),
+        ]
+    };
+    let run_first = |command: &str, target: &str| {
+        let args = first_args(command, target);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        finish(start(&first, cache, &args))
+    };
+    let run_second = |target: &str| {
+        let args = ["build".to_owned(), registry.clone(), target.to_owned()];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        finish(start(&second, cache, &args))
+    };
+
+    // An action.
+    let args = first_args("build", "//:slow");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let waiting = start(&first, cache, &args);
+    wait_for(&signals.join("action.started"));
+    run_second("//:inputs");
+    fs::write(signals.join("action.go"), "").unwrap();
+    let text = finish(waiting);
+    assert!(
+        text.contains("WARNING: action '")
+            && text.contains("@@+sibling_repo+sib")
+            && text.contains("bound to another tree by a concurrent command"),
+        "{text}"
+    );
+    assert_eq!(slow("slow.txt"), "input_absolute_ran=sibling-tool-ran-v2\n");
+    // Neither the action cache nor the disk cache kept it.
+    let text = run_first("build", "//:slow");
+    assert!(text.contains("1 actions executed, 0 cache hits"), "{text}");
+    assert!(!text.contains("disk cache hit"), "{text}");
+    assert!(!text.contains("WARNING: action"), "{text}");
+    assert_eq!(slow("slow.txt"), "input_absolute_ran=sibling-tool-ran\n");
+    let text = run_first("build", "//:slow");
+    assert!(text.contains("0 actions executed, 1 cache hits"), "{text}");
+
+    // A test.
+    let args = first_args("test", "//:probe_test");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let waiting = start(&first, cache, &args);
+    wait_for(&signals.join("test.started"));
+    run_second("//:tool_runfiles");
+    fs::write(signals.join("test.go"), "").unwrap();
+    let text = finish(waiting);
+    assert!(
+        text.contains("WARNING: the test in")
+            && text.contains("@@+sibling_repo+sib")
+            && text.contains("bound to another tree by a concurrent command"),
+        "{text}"
+    );
+    assert!(
+        text.contains("test_runfile_absolute_ran=sibling-tool-ran-v2"),
+        "{text}"
+    );
+    let text = run_first("test", "//:probe_test");
+    assert!(!text.contains("(cached)"), "{text}");
+    assert!(
+        text.contains("test_runfile_absolute_ran=sibling-tool-ran\n"),
+        "{text}"
+    );
+    let text = run_first("test", "//:probe_test");
+    assert!(text.contains("(cached)"), "{text}");
+}
+
+/// `run` executes from the published runfiles tree, where nothing was
+/// staged: the repositories in it are bound by canonical name before the
+/// target runs (a fresh cache: no action staged them before), so the
+/// wrapper among its runfiles finds its sibling as in genuine.
+#[test]
+fn run_binds_the_sibling_names_of_its_runfiles() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/realpath_siblings");
+    let ws = realpath_siblings_workspace(&fixture);
+    seed_module_archives(&ws.path().join("cache"), &["platforms@1.0.0"]);
+    let args = [
+        "run".to_owned(),
+        builtin_registry_flag(),
+        "//:runner".to_owned(),
+    ];
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = ws.run("cache", &args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("tool_runfile_absolute_ran=sibling-tool-ran\n"),
+        "{text}"
+    );
+}
