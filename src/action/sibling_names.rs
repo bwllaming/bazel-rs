@@ -66,6 +66,15 @@ enum Evidence {
     ExecutionPath,
 }
 
+/// What a spawn's staged files say about one name: the tree it names, or
+/// two trees with the same [`Evidence`] (a conflict that only stronger
+/// evidence resolves).
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    Bound(&'static str, &'a OsStr, Evidence),
+    Conflict(Evidence),
+}
+
 /// The canonical name of the repository whose file `rest` is staged at
 /// `destination`, and how strongly the destination says so ([`Evidence`]);
 /// `None` for any other destination (an `actions.symlink` alias below
@@ -166,14 +175,18 @@ fn link_id(link: &Path) -> Option<LinkId> {
 fn bind(directory: &Path, name: &OsStr, target: &Path) -> Result<Option<LinkId>, ()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let link = directory.join(name);
+    // Called after this process saw the link name `target` (its own
+    // rename, or a matching read): a link gone meanwhile was removed by
+    // another process (the cache's collection) — contested, so a spawn
+    // whose sibling lookup fell back to something else is not persisted
+    // (review).
     let confirmed = || -> Result<Option<LinkId>, ()> {
         let Some(before) = link_id(&link) else {
-            return Ok(None);
+            return Err(());
         };
         match fs::read_link(&link) {
             Ok(current) if current == target => {}
-            Ok(_) => return Err(()),
-            Err(_) => return Ok(None),
+            Ok(_) | Err(_) => return Err(()),
         }
         match link_id(&link) {
             Some(after) if after == before => Ok(Some(before)),
@@ -185,6 +198,38 @@ fn bind(directory: &Path, name: &OsStr, target: &Path) -> Result<Option<LinkId>,
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         // Not a link (EINVAL): never replaced.
+        Err(_) => return Ok(None),
+    }
+    // The slow path, serialized per name within this process: spawns of one
+    // command binding a fresh name at once would otherwise each rename a new
+    // link over the other's, and the first would see its link replaced (a
+    // new inode with the same text) as a concurrent rebind and not persist
+    // its result. Under the lock the link is read again.
+    let _stripe = name_stripe(&link)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match fs::read_link(&link) {
+        Ok(current) if current == target => return confirmed(),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            // A missing name is created in place: another process creating
+            // it at the same moment makes ours fail (EEXIST), and its link,
+            // if it names the same tree, is taken as is.
+            match std::os::unix::fs::symlink(target, &link) {
+                Ok(()) => {
+                    BOUND.fetch_add(1, Ordering::Relaxed);
+                    return confirmed();
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    match fs::read_link(&link) {
+                        Ok(current) if current == target => return confirmed(),
+                        Ok(_) => {}
+                        Err(_) => return Ok(None),
+                    }
+                }
+                Err(_) => return Ok(None),
+            }
+        }
         Err(_) => return Ok(None),
     }
     for _ in 0..8 {
@@ -315,6 +360,17 @@ impl Bindings {
 /// `PERF-STAGE`.
 pub(super) static REBOUND: AtomicU64 = AtomicU64::new(0);
 
+/// The lock serializing this process's binds of the name `link` (64
+/// stripes by the link path's hash).
+fn name_stripe(link: &Path) -> &'static std::sync::Mutex<()> {
+    use std::hash::{Hash, Hasher};
+    static STRIPES: std::sync::LazyLock<[std::sync::Mutex<()>; 64]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|_| std::sync::Mutex::new(())));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    link.hash(&mut hasher);
+    &STRIPES[(hasher.finish() % 64) as usize]
+}
+
 /// Bind every repository `staged` holds as tree links by its canonical name
 /// in every tree store directory of those links (below the canonical cache
 /// root `root`), to the tree staged for it.
@@ -337,7 +393,7 @@ pub(crate) fn bind_files<'a>(
     root: &Path,
     files: impl Iterator<Item = (&'a Path, &'a Path)>,
 ) -> Bindings {
-    let mut names: BTreeMap<&OsStr, Option<(&'static str, &OsStr, Evidence)>> = BTreeMap::new();
+    let mut names: BTreeMap<&OsStr, Seen> = BTreeMap::new();
     let mut stores = BTreeSet::new();
     // The files of one repository come in a run (staging goes in
     // destination order): the tree root and the destination's base of the
@@ -373,17 +429,22 @@ pub(crate) fn bind_files<'a>(
         };
         names
             .entry(name)
-            .and_modify(|bound| match *bound {
-                Some((_, _, known)) if known > evidence => {}
-                Some((known_store, known_identity, known))
+            .and_modify(|seen| match *seen {
+                Seen::Bound(_, _, known) if known > evidence => {}
+                Seen::Bound(known_store, known_identity, known)
                     if known == evidence && (known_store, known_identity) != (store, identity) =>
                 {
-                    *bound = None;
+                    *seen = Seen::Conflict(evidence);
                 }
-                Some(_) => *bound = Some((store, identity, evidence)),
-                None => {}
+                Seen::Bound(..) => *seen = Seen::Bound(store, identity, evidence),
+                // Two trees at this evidence: only stronger evidence (this
+                // spawn's own execution path after two runfiles aliases)
+                // names the tree (review: a sticky conflict left a declared
+                // sibling unbound and untracked).
+                Seen::Conflict(known) if known >= evidence => {}
+                Seen::Conflict(_) => *seen = Seen::Bound(store, identity, evidence),
             })
-            .or_insert(Some((store, identity, evidence)));
+            .or_insert(Seen::Bound(store, identity, evidence));
     }
     let mut chosen = Vec::new();
     {
@@ -391,8 +452,8 @@ pub(crate) fn bind_files<'a>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let command = names_of.entry(root.to_path_buf()).or_default();
-        for (name, tree) in &names {
-            let Some((store, identity, evidence)) = *tree else {
+        for (name, seen) in &names {
+            let Seen::Bound(store, identity, evidence) = *seen else {
                 continue;
             };
             match command.get_mut(*name) {
@@ -674,6 +735,59 @@ mod tests {
             );
         }
         assert!(bindings.rebound().is_empty());
+    }
+
+    /// Spawns of one command binding a fresh name at once all see their
+    /// link (none replaced by another's identical one: no false rebind).
+    #[test]
+    fn spawns_binding_a_fresh_name_at_once_see_no_rebind() {
+        let store = Store::new();
+        let target = PathBuf::from(id(1));
+        let ids: Vec<_> = std::thread::scope(|scope| {
+            (0..16)
+                .map(|_| scope.spawn(|| bind(&store.direct, OsStr::new("fresh+"), &target)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let first = ids[0].unwrap().unwrap();
+        assert!(ids.iter().all(|id| id.unwrap() == Some(first)));
+        assert_eq!(store.link("fresh+"), target);
+    }
+
+    /// Two runfiles paths naming two trees are a conflict that the spawn's
+    /// own execution path resolves, though staging (destination order)
+    /// puts `bazel-out/…` runfiles before `external/…` (review).
+    #[test]
+    fn an_execution_path_resolves_a_runfiles_conflict_staged_before_it() {
+        let store = Store::new();
+        let bindings = store.bind(&[
+            (
+                store.file(1, "bin/wrapper"),
+                "bazel-out/k8-fastbuild/bin/t.runfiles/dup+/bin/wrapper",
+            ),
+            (
+                store.file(2, "bin/clang"),
+                "bazel-out/k8-fastbuild/bin/u.runfiles/dup+/bin/clang",
+            ),
+            (store.file(2, "bin/clang"), "external/dup+/bin/clang"),
+        ]);
+        assert_eq!(store.link("dup+"), Path::new(&id(2)));
+        assert!(bindings.rebound().is_empty());
+        // Without the execution path the conflict stays unbound.
+        let other = Store::new();
+        other.bind(&[
+            (
+                other.file(1, "bin/wrapper"),
+                "bazel-out/k8-fastbuild/bin/t.runfiles/dup+/bin/wrapper",
+            ),
+            (
+                other.file(2, "bin/clang"),
+                "bazel-out/k8-fastbuild/bin/u.runfiles/dup+/bin/clang",
+            ),
+        ]);
+        assert!(fs::symlink_metadata(other.direct.join("dup+")).is_err());
     }
 
     #[test]

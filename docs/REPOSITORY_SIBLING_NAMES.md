@@ -235,6 +235,33 @@ number within one tick of the change-time clock (both renames in another
 command within milliseconds, and the inode number reused); undeclared
 siblings (not bound by the spawn).
 
+Also treated as contested: a name that vanishes right after this process
+bound it or saw it bound (the cache's collection removed it in that
+instant), so a program whose sibling lookup then fell back to something
+else is not persisted either. Within one spawn, two runfiles paths naming
+two trees are a conflict that only the spawn's own execution path
+(`external/<name>/…`, staged after `bazel-out/…`) resolves; without one the
+name is not bound for that spawn.
+
+Agreeing binds do not look like rebinds: within a process, binds that
+must create or change a name are serialized per name and read the link
+again under the lock; a missing name is created in place (`symlink`, so a
+process creating it at the same moment fails with EEXIST and takes the
+other's link when it names the same tree). Only two processes replacing a
+stale link with the same new text at the same moment can still make one of
+them see a new link and not persist that spawn's result (found on the
+review branch: parallel compiles of one command binding
+`local_config_cc` for the first time reported a rebind).
+
+Residuals beyond these:
+
+* **Persistent workers** keep state across requests: a worker that
+  resolved a sibling through a name in an earlier request and caches what
+  it found is outside the per-request window.
+* **Shared caches on network file systems** (NFS): clock skew and cached
+  attributes can make a changed store directory look settled, so a rebind
+  there may go undetected. Keep the cache on a local file system.
+
 ### Policy options considered
 
 * (a) Nothing: the residual above.

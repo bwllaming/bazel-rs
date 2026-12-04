@@ -6014,7 +6014,7 @@ pub fn report_staging() {
         .each_ref()
         .map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s names={:.3}s (bound {})",
+        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s names={:.3}s (bound {}, not persisted after a rebind {})",
         parts[0],
         parts[1],
         parts[2],
@@ -6027,7 +6027,8 @@ pub fn report_staging() {
         parts[9],
         parts[10],
         parts[11],
-        sibling_names::BOUND.load(Ordering::Relaxed)
+        sibling_names::BOUND.load(Ordering::Relaxed),
+        sibling_names::REBOUND.load(Ordering::Relaxed)
     ));
     let [setup, prepare, lock, check, hits, misses] =
         CHECKS.each_ref().map(|n| n.load(Ordering::Relaxed));
