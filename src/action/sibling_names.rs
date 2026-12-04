@@ -17,13 +17,14 @@
 //! snapshot observations.
 
 use super::StagedFile;
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// The repository tree stores below the cache root
 /// ([`super::REPOSITORY_TREE_STORES`]), as paths.
@@ -49,17 +50,28 @@ fn tree_file<'a>(root: &Path, path: &'a Path) -> Option<(&'static str, &'a OsStr
             return None;
         };
         let rest = components.as_path();
-        (!rest.as_os_str().is_empty() && !identity.as_bytes().starts_with(b"."))
+        (!rest.as_os_str().is_empty() && hex64(identity.as_bytes()))
             .then_some((*store, identity, rest))
     })
 }
 
+/// How a destination names a repository: by an execution path at the top of
+/// the execution root (`external/<name>/<rest>`, a source artifact of the
+/// repository: no output can lie there), or by a runfiles path
+/// (`<x>.runfiles/<name>/<rest>`, `<x>.runfiles/_main/external/<name>/<rest>`),
+/// which `root_symlinks`/`symlinks` can also spell for another tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Evidence {
+    Runfiles,
+    ExecutionPath,
+}
+
 /// The canonical name of the repository whose file `rest` is staged at
-/// `destination`: the component before `rest` when that lies below an
-/// `external` directory (an execution path, `external/<name>/<rest>`) or a
-/// runfiles directory (`<x>.runfiles/<name>/<rest>`); `None` for any other
-/// destination (an `actions.symlink` alias, a tree artifact's file).
-fn repository_name<'a>(destination: &'a Path, rest: &Path) -> Option<&'a OsStr> {
+/// `destination`, and how strongly the destination says so ([`Evidence`]);
+/// `None` for any other destination (an `actions.symlink` alias below
+/// `bazel-out/`, a tree artifact's file, an `external/` deeper in the
+/// execution root).
+fn repository_name<'a>(destination: &'a Path, rest: &Path) -> Option<(&'a OsStr, Evidence)> {
     if !destination.ends_with(rest) {
         return None;
     }
@@ -68,8 +80,24 @@ fn repository_name<'a>(destination: &'a Path, rest: &Path) -> Option<&'a OsStr> 
         base = base.parent()?;
     }
     let name = base.file_name()?;
-    let parent = base.parent()?.file_name()?;
-    (parent == "external" || parent.as_bytes().ends_with(b".runfiles")).then_some(name)
+    let above = base.parent()?;
+    if above == Path::new("external") {
+        return Some((name, Evidence::ExecutionPath));
+    }
+    let runfiles = |directory: &Path| {
+        directory
+            .file_name()
+            .is_some_and(|name| name.as_bytes().ends_with(b".runfiles"))
+    };
+    if runfiles(above)
+        || (above.file_name() == Some(OsStr::new("external"))
+            && above.parent().is_some_and(|main| {
+                main.file_name() == Some(OsStr::new("_main")) && main.parent().is_some_and(runfiles)
+            }))
+    {
+        return Some((name, Evidence::Runfiles));
+    }
+    None
 }
 
 fn hex64(bytes: &[u8]) -> bool {
@@ -115,18 +143,49 @@ fn link_target(from: &str, to: &str, identity: &OsStr) -> PathBuf {
     target
 }
 
+/// The identity of a link: a rebind renames a new link over it.
+type LinkId = (u64, i64, i64);
+
+fn link_id(link: &Path) -> Option<LinkId> {
+    let stat = rustix::fs::lstat(link).ok()?;
+    #[allow(clippy::unnecessary_cast)]
+    Some((
+        stat.st_ino as u64,
+        stat.st_ctime as i64,
+        stat.st_ctime_nsec as i64,
+    ))
+}
+
 /// Bind `name` in the store directory `directory` to `target`: nothing when
 /// it links there already; a missing link or one naming something else is
 /// replaced by renaming a new link over it; a real entry is left alone.
-fn bind(directory: &Path, name: &OsStr, target: &Path) {
+/// Returns the link's identity once it is seen naming `target` (the same
+/// link before and after its text was read), `Err(())` when another process
+/// bound it elsewhere meanwhile, `Ok(None)` when it cannot be bound (a real
+/// entry, an I/O error: the lookup fails as without names).
+fn bind(directory: &Path, name: &OsStr, target: &Path) -> Result<Option<LinkId>, ()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let link = directory.join(name);
+    let confirmed = || -> Result<Option<LinkId>, ()> {
+        let Some(before) = link_id(&link) else {
+            return Ok(None);
+        };
+        match fs::read_link(&link) {
+            Ok(current) if current == target => {}
+            Ok(_) => return Err(()),
+            Err(_) => return Ok(None),
+        }
+        match link_id(&link) {
+            Some(after) if after == before => Ok(Some(before)),
+            _ => Err(()),
+        }
+    };
     match fs::read_link(&link) {
-        Ok(current) if current == target => return,
+        Ok(current) if current == target => return confirmed(),
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         // Not a link (EINVAL): never replaced.
-        Err(_) => return,
+        Err(_) => return Ok(None),
     }
     for _ in 0..8 {
         // A dotted name: the stores' temporaries, never a tree
@@ -142,35 +201,152 @@ fn bind(directory: &Path, name: &OsStr, target: &Path) {
                 // rename(2) never replaces a directory by a link.
                 if fs::rename(&temporary, &link).is_ok() {
                     BOUND.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    let _ = fs::remove_file(&temporary);
+                    return confirmed();
                 }
-                return;
+                let _ = fs::remove_file(&temporary);
+                return Ok(None);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(_) => return,
+            Err(_) => return Ok(None),
         }
+    }
+    Ok(None)
+}
+
+/// What this command bound each canonical name to (store, identity, how
+/// the first spawn named it): one canonical name is one repository in one
+/// command, so a later spawn naming another tree under it (an alias
+/// spelled as a runfiles path) never rebinds it — except an execution path
+/// over a runfiles path.
+type CommandNames = HashMap<PathBuf, HashMap<OsString, (&'static str, OsString, Evidence)>>;
+
+/// [`CommandNames`] of this process, by cache root.
+fn command_names() -> &'static Mutex<CommandNames> {
+    static NAMES: OnceLock<Mutex<CommandNames>> = OnceLock::new();
+    NAMES.get_or_init(Default::default)
+}
+
+/// A store directory's modification and change times.
+type Stamp = ((i64, i64), (i64, i64));
+
+fn stamp(directory: &Path) -> Option<Stamp> {
+    let stat = rustix::fs::stat(directory).ok()?;
+    #[allow(clippy::unnecessary_cast)]
+    Some((
+        (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+        (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+    ))
+}
+
+/// A change time older than this before the stamp was taken proves that no
+/// entry was renamed since, if the stamp is unchanged: a later rename moves
+/// it past the file system's coarse clock.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The names a spawn was given (crate::action::stage_inputs): per store
+/// directory, its stamp after binding and each bound name's link. A rename
+/// of any of them by another command while the spawn runs — a worktree
+/// using another tree under that canonical name — means the spawn may have
+/// resolved a sibling to that tree: its result must not be persisted
+/// ([`Bindings::unchanged`], docs/REPOSITORY_SIBLING_NAMES.md "Concurrent
+/// commands").
+#[derive(Debug, Default)]
+pub(crate) struct Bindings {
+    directories: Vec<BoundDirectory>,
+    /// A name seen bound elsewhere right after binding it.
+    contested: Vec<OsString>,
+}
+
+#[derive(Debug)]
+struct BoundDirectory {
+    path: PathBuf,
+    /// The stamp after binding, when settled ([`SETTLED`]).
+    settled: Option<Stamp>,
+    names: Vec<(OsString, LinkId)>,
+}
+
+impl Bindings {
+    /// The names rebound since the spawn's binding (none: every sibling it
+    /// could resolve by name was the tree it staged). One `stat` per store
+    /// directory whose stamp was settled and is unchanged; one `lstat` per
+    /// name otherwise.
+    pub(crate) fn rebound(&self) -> Vec<&OsStr> {
+        let mut rebound: Vec<&OsStr> = self.contested.iter().map(OsString::as_os_str).collect();
+        for directory in &self.directories {
+            if directory
+                .settled
+                .is_some_and(|settled| stamp(&directory.path) == Some(settled))
+            {
+                continue;
+            }
+            for (name, id) in &directory.names {
+                if link_id(&directory.path.join(name)) != Some(*id) {
+                    rebound.push(name);
+                }
+            }
+        }
+        rebound.sort();
+        rebound.dedup();
+        rebound
+    }
+
+    /// Whether the result of `what` (an action, a test), which ran with
+    /// these names, may be persisted (action cache, disk and remote cache,
+    /// test results); a warning names the rebound repositories otherwise.
+    pub(crate) fn unchanged(&self, what: &str) -> bool {
+        let rebound = self.rebound();
+        if rebound.is_empty() {
+            return true;
+        }
+        let names: Vec<String> = rebound
+            .iter()
+            .map(|name| format!("@@{}", name.to_string_lossy()))
+            .collect();
+        crate::note!(
+            "WARNING: {what}: {} bound to another tree by a concurrent command sharing this cache while it ran; its result is used but not cached (docs/REPOSITORY_SIBLING_NAMES.md)",
+            names.join(", ")
+        );
+        REBOUND.fetch_add(1, Ordering::Relaxed);
+        false
     }
 }
 
+/// Spawns whose results were not persisted because a name was rebound, for
+/// `PERF-STAGE`.
+pub(super) static REBOUND: AtomicU64 = AtomicU64::new(0);
+
 /// Bind every repository `staged` holds as tree links by its canonical name
 /// in every tree store directory of those links (below the canonical cache
-/// root `root`), to the tree staged for it. A name staged from two trees is
-/// not bound.
-pub(super) fn bind_staged(root: &Path, staged: &[StagedFile]) {
-    let mut names: BTreeMap<&OsStr, Option<(&'static str, &OsStr)>> = BTreeMap::new();
+/// root `root`), to the tree staged for it.
+pub(super) fn bind_staged(root: &Path, staged: &[StagedFile]) -> Bindings {
+    bind_files(
+        root,
+        staged
+            .iter()
+            .filter(|file| file.tree_link.is_some())
+            .map(|file| (file.blob.as_path(), file.destination.as_path())),
+    )
+}
+
+/// [`bind_staged`] for `(tree file, destination)` pairs (a published
+/// runfiles tree's entries, `<x>.runfiles/<path>`). A name the pairs give
+/// two trees with the same [`Evidence`] is not bound (an execution path wins
+/// over a runfiles path), nor one this command bound to another tree
+/// ([`command_names`]).
+pub(crate) fn bind_files<'a>(
+    root: &Path,
+    files: impl Iterator<Item = (&'a Path, &'a Path)>,
+) -> Bindings {
+    let mut names: BTreeMap<&OsStr, Option<(&'static str, &OsStr, Evidence)>> = BTreeMap::new();
     let mut stores = BTreeSet::new();
     // The files of one repository come in a run (staging goes in
     // destination order): the tree root and the destination's base of the
     // run's first file settle the rest of it with two prefix comparisons.
     let mut run: Option<(&[u8], &[u8])> = None;
-    for file in staged {
-        if file.tree_link.is_none() {
-            continue;
-        }
+    for (tree_file_path, destination_path) in files {
         let (blob, destination) = (
-            file.blob.as_os_str().as_bytes(),
-            file.destination.as_os_str().as_bytes(),
+            tree_file_path.as_os_str().as_bytes(),
+            destination_path.as_os_str().as_bytes(),
         );
         if let Some((tree, base)) = run
             && let (Some(below_tree), Some(below_base)) =
@@ -179,7 +355,7 @@ pub(super) fn bind_staged(root: &Path, staged: &[StagedFile]) {
         {
             continue;
         }
-        let Some((store, identity, rest)) = tree_file(root, &file.blob) else {
+        let Some((store, identity, rest)) = tree_file(root, tree_file_path) else {
             continue;
         };
         stores.insert(store);
@@ -190,52 +366,183 @@ pub(super) fn bind_staged(root: &Path, staged: &[StagedFile]) {
                 &destination[..destination.len() - rest_length],
             )
         });
-        let Some(name) = repository_name(&file.destination, rest).filter(|name| bindable(name))
+        let Some((name, evidence)) =
+            repository_name(destination_path, rest).filter(|(name, _)| bindable(name))
         else {
             continue;
         };
         names
             .entry(name)
-            .and_modify(|bound| {
-                if *bound != Some((store, identity)) {
+            .and_modify(|bound| match *bound {
+                Some((_, _, known)) if known > evidence => {}
+                Some((known_store, known_identity, known))
+                    if known == evidence && (known_store, known_identity) != (store, identity) =>
+                {
                     *bound = None;
                 }
+                Some(_) => *bound = Some((store, identity, evidence)),
+                None => {}
             })
-            .or_insert(Some((store, identity)));
+            .or_insert(Some((store, identity, evidence)));
     }
+    let mut chosen = Vec::new();
+    {
+        let mut names_of = command_names()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let command = names_of.entry(root.to_path_buf()).or_default();
+        for (name, tree) in &names {
+            let Some((store, identity, evidence)) = *tree else {
+                continue;
+            };
+            match command.get_mut(*name) {
+                Some((known_store, known_identity, known))
+                    if (*known_store, known_identity.as_os_str()) == (store, identity) =>
+                {
+                    *known = (*known).max(evidence);
+                }
+                Some((_, _, known)) if *known >= evidence => continue,
+                _ => {
+                    command.insert(
+                        name.to_os_string(),
+                        (store, identity.to_os_string(), evidence),
+                    );
+                }
+            }
+            chosen.push((*name, store, identity));
+        }
+    }
+    let mut bindings = Bindings::default();
     for store in &stores {
         let directory = root.join(store);
-        for (name, tree) in &names {
-            if let Some((to, identity)) = tree {
-                bind(&directory, name, &link_target(store, to, identity));
+        let mut bound = Vec::new();
+        for (name, to, identity) in &chosen {
+            match bind(&directory, name, &link_target(store, to, identity)) {
+                Ok(Some(id)) => bound.push((name.to_os_string(), id)),
+                Ok(None) => {}
+                Err(()) => bindings.contested.push(name.to_os_string()),
+            }
+        }
+        if bound.is_empty() {
+            continue;
+        }
+        let taken = std::time::SystemTime::now();
+        let settled = stamp(&directory).filter(|(_, (seconds, nanos))| {
+            let changed = std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    u64::try_from(*seconds).unwrap_or(0),
+                    u32::try_from(*nanos).unwrap_or(0),
+                );
+            taken.duration_since(changed).is_ok_and(|age| age > SETTLED)
+        });
+        bindings.directories.push(BoundDirectory {
+            path: directory,
+            settled,
+            names: bound,
+        });
+    }
+    bindings
+}
+
+/// Before `bazel run` executes from a published runfiles tree `directory`
+/// (`<x>.runfiles`, links to their artifacts: a repository file's to its
+/// tree file): bind every repository in it by canonical name
+/// ([`bind_files`]), as an action's staging does. Each repository directory
+/// (`<name>/`, `_main/external/<name>/`) is searched only for its first
+/// link into a tree (at most [`RUN_PROBES`] entries), not walked.
+pub(crate) fn bind_runfiles_tree(root: &Path, directory: &Path) {
+    let Some(base) = directory.file_name().map(Path::new) else {
+        return;
+    };
+    let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut repositories: Vec<PathBuf> = Vec::new();
+    let list = |relative: &Path| -> Vec<OsString> {
+        fs::read_dir(directory.join(relative))
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default()
+    };
+    for name in list(Path::new("")) {
+        if name == "_main" {
+            for name in list(Path::new("_main/external")) {
+                repositories.push(Path::new("_main/external").join(name));
+            }
+        } else {
+            repositories.push(PathBuf::from(name));
+        }
+    }
+    for repository in repositories {
+        let mut pending = vec![repository];
+        let mut probes = 0;
+        'search: while let Some(relative) = pending.pop() {
+            for name in list(&relative) {
+                probes += 1;
+                if probes > RUN_PROBES {
+                    break 'search;
+                }
+                let path = directory.join(&relative).join(&name);
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    pending.push(relative.join(&name));
+                } else if metadata.file_type().is_symlink()
+                    && let Ok(target) = fs::read_link(&path)
+                    && tree_file(root, &target).is_some()
+                {
+                    pairs.push((target, base.join(&relative).join(&name)));
+                    break 'search;
+                }
             }
         }
     }
+    bind_files(
+        root,
+        pairs
+            .iter()
+            .map(|(target, destination)| (target.as_path(), destination.as_path())),
+    );
 }
+
+/// The entries [`bind_runfiles_tree`] inspects per repository at most.
+const RUN_PROBES: usize = 256;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn id(n: u8) -> String {
+        format!("{n:02x}").repeat(32)
+    }
+
     #[test]
-    fn names_come_from_execution_paths_and_runfiles_only() {
-        let rest = Path::new("bin/clang");
+    fn names_come_from_top_level_execution_paths_and_runfiles_only() {
+        fn named(destination: &str) -> Option<(&OsStr, Evidence)> {
+            repository_name(Path::new(destination), Path::new("bin/clang"))
+        }
+        let name = named;
         assert_eq!(
-            repository_name(Path::new("external/llvm+/bin/clang"), rest),
-            Some(OsStr::new("llvm+"))
+            name("external/llvm+/bin/clang"),
+            Some((OsStr::new("llvm+"), Evidence::ExecutionPath))
         );
         assert_eq!(
-            repository_name(
-                Path::new("bazel-out/k8/bin/t.runfiles/llvm+/bin/clang"),
-                rest
-            ),
-            Some(OsStr::new("llvm+"))
+            name("bazel-out/k8/bin/t.runfiles/llvm+/bin/clang"),
+            Some((OsStr::new("llvm+"), Evidence::Runfiles))
         );
         assert_eq!(
-            repository_name(Path::new("t.runfiles/_main/external/llvm+/bin/clang"), rest),
-            Some(OsStr::new("llvm+"))
+            name("t.runfiles/_main/external/llvm+/bin/clang"),
+            Some((OsStr::new("llvm+"), Evidence::Runfiles))
         );
-        // An alias below bazel-out, another file, a bare path.
+        // A runfiles alias (root_symlinks) is only a runfiles path.
+        assert_eq!(
+            name("t.runfiles/alias/bin/clang"),
+            Some((OsStr::new("alias"), Evidence::Runfiles))
+        );
+        // actions.symlink aliases below bazel-out, `external/` deeper in
+        // the execution root, `external/` of another runfiles workspace,
+        // another file, a bare path.
+        assert_eq!(name("bazel-out/k8/bin/external/x+/bin/clang"), None);
+        assert_eq!(name("pkg/external/x+/bin/clang"), None);
+        assert_eq!(name("t.runfiles/other/external/x+/bin/clang"), None);
         assert_eq!(
             repository_name(
                 Path::new("bazel-out/k8/bin/external/x+/py/python3"),
@@ -243,11 +550,8 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            repository_name(Path::new("bazel-out/k8/bin/pkg/bin/clang"), rest),
-            None
-        );
-        assert_eq!(repository_name(Path::new("llvm+/bin/clang"), rest), None);
+        assert_eq!(name("bazel-out/k8/bin/pkg/bin/clang"), None);
+        assert_eq!(name("llvm+/bin/clang"), None);
     }
 
     #[test]
@@ -282,70 +586,131 @@ mod tests {
         );
     }
 
+    struct Store {
+        _temp: tempfile::TempDir,
+        root: PathBuf,
+        direct: PathBuf,
+        registry: PathBuf,
+    }
+
+    impl Store {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().to_path_buf();
+            let direct = root.join(STORES[1]);
+            let registry = root.join(STORES[0]);
+            for (store, n) in [(&direct, 1), (&direct, 2), (&registry, 3)] {
+                fs::create_dir_all(store.join(id(n)).join("bin")).unwrap();
+            }
+            Self {
+                _temp: temp,
+                root,
+                direct,
+                registry,
+            }
+        }
+
+        /// A tree file of the direct store (`n` 1, 2) or the registry (3).
+        fn file(&self, n: u8, path: &str) -> PathBuf {
+            let store = if n == 3 { &self.registry } else { &self.direct };
+            store.join(id(n)).join(path)
+        }
+
+        fn bind(&self, files: &[(PathBuf, &str)]) -> Bindings {
+            bind_files(
+                &self.root,
+                files
+                    .iter()
+                    .map(|(blob, destination)| (blob.as_path(), Path::new(*destination))),
+            )
+        }
+
+        fn link(&self, name: &str) -> PathBuf {
+            fs::read_link(self.direct.join(name)).unwrap()
+        }
+    }
+
     #[test]
     fn binding_links_names_to_the_staged_trees_and_never_replaces_directories() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let direct = root.join(STORES[1]);
-        let registry = root.join(STORES[0]);
-        for (store, id) in [(&direct, "a1"), (&direct, "b2"), (&registry, "c3")] {
-            fs::create_dir_all(store.join(id).join("bin")).unwrap();
-        }
-        let file = |blob: PathBuf, destination: &str| StagedFile {
-            destination: PathBuf::from(destination),
-            blob,
-            state: super::super::InodeState {
-                inode: 0,
-                size: 0,
-                mtime: (0, 0),
-                mode: 0,
-            },
-            tree_link: Some(super::super::Sha256Digest([0; 32])),
-            ctime: (0, 0),
-            tree_directory: None,
-        };
+        let store = Store::new();
+        let (direct, registry) = (&store.direct, &store.registry);
         // A real entry under a bindable name stays.
         fs::create_dir(direct.join("busy+")).unwrap();
         // A stale binding is replaced.
         std::os::unix::fs::symlink("zz", direct.join("wrap+")).unwrap();
-        let staged = vec![
-            file(direct.join("a1/bin/wrapper"), "external/wrap+/bin/wrapper"),
-            file(direct.join("a1/bin/other"), "external/wrap+/bin/other"),
-            file(direct.join("b2/bin/clang"), "t.runfiles/llvm+/bin/clang"),
-            file(registry.join("c3/bin/x"), "external/mod+/bin/x"),
-            file(direct.join("b2/bin/clang"), "external/busy+/bin/clang"),
-            // Two trees under one name: not bound.
-            file(direct.join("a1/bin/wrapper"), "external/twice+/bin/wrapper"),
-            file(direct.join("b2/bin/clang"), "external/twice+/bin/clang"),
-        ];
-        bind_staged(root, &staged);
+        let bindings = store.bind(&[
+            (store.file(1, "bin/wrapper"), "external/wrap+/bin/wrapper"),
+            (store.file(1, "bin/other"), "external/wrap+/bin/other"),
+            (store.file(2, "bin/clang"), "t.runfiles/llvm+/bin/clang"),
+            (store.file(3, "bin/x"), "external/mod+/bin/x"),
+            (store.file(2, "bin/clang"), "external/busy+/bin/clang"),
+            // Two trees under one name by execution paths: not bound.
+            (store.file(1, "bin/wrapper"), "external/twice+/bin/wrapper"),
+            (store.file(2, "bin/clang"), "external/twice+/bin/clang"),
+            // An alias of another tree under a runfiles path: the execution
+            // path wins.
+            (store.file(2, "bin/clang"), "t.runfiles/wrap+/bin/clang"),
+        ]);
+        assert_eq!(store.link("wrap+"), Path::new(&id(1)));
+        assert_eq!(store.link("llvm+"), Path::new(&id(2)));
         assert_eq!(
-            fs::read_link(direct.join("wrap+")).unwrap(),
-            Path::new("a1")
-        );
-        assert_eq!(
-            fs::read_link(direct.join("llvm+")).unwrap(),
-            Path::new("b2")
-        );
-        assert_eq!(
-            fs::read_link(direct.join("mod+")).unwrap(),
-            Path::new("../../trees/c3")
+            store.link("mod+"),
+            Path::new(&format!("../../trees/{}", id(3)))
         );
         assert_eq!(
             fs::read_link(registry.join("wrap+")).unwrap(),
-            Path::new("../direct/trees/a1")
+            Path::new(&format!("../direct/trees/{}", id(1)))
         );
         assert!(direct.join("busy+").is_dir() && !direct.join("busy+").is_symlink());
         assert!(fs::symlink_metadata(direct.join("twice+")).is_err());
         assert!(direct.join("llvm+/bin").is_dir());
         assert!(registry.join("mod+/bin").is_dir());
         // No temporaries left.
-        for store in [&direct, &registry] {
+        for store in [direct, registry] {
             assert!(
                 fs::read_dir(store)
                     .unwrap()
                     .all(|entry| { !entry.unwrap().file_name().as_bytes().starts_with(b".") })
             );
         }
+        assert!(bindings.rebound().is_empty());
+    }
+
+    #[test]
+    fn one_command_binds_a_name_to_the_first_tree_unless_an_execution_path_corrects_it() {
+        let store = Store::new();
+        // A runfiles alias first: bound (nothing better is known yet).
+        store.bind(&[(store.file(2, "bin/clang"), "t.runfiles/alias+/bin/clang")]);
+        assert_eq!(store.link("alias+"), Path::new(&id(2)));
+        // Another spawn's runfiles path under that name to another tree:
+        // not rebound within the command.
+        store.bind(&[(
+            store.file(1, "bin/wrapper"),
+            "u.runfiles/alias+/bin/wrapper",
+        )]);
+        assert_eq!(store.link("alias+"), Path::new(&id(2)));
+        // The repository's own execution path: rebound.
+        store.bind(&[(store.file(1, "bin/wrapper"), "external/alias+/bin/wrapper")]);
+        assert_eq!(store.link("alias+"), Path::new(&id(1)));
+        // Then never back to a runfiles alias.
+        store.bind(&[(store.file(2, "bin/clang"), "v.runfiles/alias+/bin/clang")]);
+        assert_eq!(store.link("alias+"), Path::new(&id(1)));
+    }
+
+    #[test]
+    fn a_name_rebound_while_the_spawn_runs_is_reported() {
+        let store = Store::new();
+        let bindings = store.bind(&[
+            (store.file(1, "bin/wrapper"), "external/wrap+/bin/wrapper"),
+            (store.file(2, "bin/clang"), "external/llvm+/bin/clang"),
+        ]);
+        assert!(bindings.rebound().is_empty());
+        assert!(bindings.unchanged("test"));
+        // Another command binds llvm+ to its own tree, as `bind` does.
+        let temporary = store.direct.join(".name-other");
+        std::os::unix::fs::symlink(id(1), &temporary).unwrap();
+        fs::rename(&temporary, store.direct.join("llvm+")).unwrap();
+        assert_eq!(bindings.rebound(), [OsStr::new("llvm+")]);
+        assert!(!bindings.unchanged("test"));
     }
 }

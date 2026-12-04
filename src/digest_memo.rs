@@ -1509,10 +1509,10 @@ mod tests {
         let recorded = [
             "actions/k1/outputs/bin/out",
             "cas/0123-444",
-            "repositories/trees/abc/BUILD.bazel",
-            "repositories/direct/trees/abc/sub/file",
-            "repositories/git/trees/abc/file",
-            "repositories/builtins/trees/id/tools/x.sh",
+            "repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/BUILD.bazel",
+            "repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000/sub/file",
+            "repositories/git/trees/abc0000000000000000000000000000000000000000000000000000000000000/file",
+            "repositories/builtins/trees/0000000000000000000000000000000000000000000000000000000000000333/tools/x.sh",
         ];
         let ignored = [
             "work/k1-1-0/execroot/out",
@@ -1526,7 +1526,7 @@ mod tests {
             "repositories/external/trees/x/file",
             "repositories/modextwd/trees/x/file",
             "repositories/downloads/trees/x/file",
-            "repositories/trees/abc.json",
+            "repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000.json",
             "actions/k1",
             "locks/k1.lock",
             "digests/v2.dmemo",
@@ -1576,7 +1576,7 @@ mod tests {
         let spelled = |name: &str| PathBuf::from(format!("{}//{name}/", root.display()));
         assert_eq!(reader.area(&spelled("cas/0123-444")), Area::Owned);
         assert_eq!(
-            reader.area(&spelled("repositories/trees/abc/BUILD.bazel")),
+            reader.area(&spelled("repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/BUILD.bazel")),
             Area::Tree
         );
         assert_eq!(reader.area(&spelled("work/k1-1-0/x")), Area::Transient);
@@ -1591,7 +1591,7 @@ mod tests {
     fn repository_tree_files_are_recorded_by_change_time_only() {
         let cache = temp();
         let root = fs::canonicalize(cache.path()).unwrap();
-        let tree_file = root.join("repositories/direct/trees/abc/value");
+        let tree_file = root.join("repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000/value");
         let blob = root.join("cas/0123-444");
         let (owned, external) = (key(1), key(2));
         let table = Table::new(cache.path());
@@ -1648,8 +1648,8 @@ mod tests {
             root.join("repositories/downloads/trees/x/file"),
             root.join("repositories/direct/stages/slug/file"),
             root.join("repositories/external/+r+n/file"),
-            root.join("repositories/trees/abc/BUILD.bazel"),
-            root.join("repositories/git/trees/abc/file"),
+            root.join("repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/BUILD.bazel"),
+            root.join("repositories/git/trees/abc0000000000000000000000000000000000000000000000000000000000000/file"),
             root.join("work/k1-1-0/execroot/out"),
             outside_path().to_path_buf(),
         ];

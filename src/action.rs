@@ -129,6 +129,24 @@ const FORMAT: &str = "native-action-v10";
 /// it could tell. An entry of any other format is a cache miss, never an
 /// error: the action runs once more and its entry is replaced.
 const MANIFEST_FORMAT: &str = "native-action-v9";
+
+/// The manifest format of an entry this process published without
+/// persisting it (a sibling name rebound while its spawn ran,
+/// sibling_names): valid only for this process — later commands and other
+/// binaries see another format and execute the action again.
+fn transient_manifest_format() -> &'static str {
+    static FORMAT: OnceLock<String> = OnceLock::new();
+    FORMAT.get_or_init(|| {
+        let started = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!(
+            "{MANIFEST_FORMAT} transient {}-{started}",
+            std::process::id()
+        )
+    })
+}
 /// The content-addressed store below the cache root.
 const CAS: &str = "cas";
 /// Read and copy buffer for streamed digests.
@@ -1247,11 +1265,12 @@ fn checked_path(
 /// Cache-owned directories verified by lstat to be real directories, each
 /// together with every directory between it and the cache root. They stay
 /// real directories while this process runs: the cache root is canonical,
-/// and below `actions/`, `cas/` and the repository tree stores
-/// ([`REPOSITORY_TREE_STORES`]) bazel-rs only creates real directories
-/// (published outputs move into place by rename; repository trees are
-/// content-addressed and only ever replaced as a whole by a tree of the same
-/// content). The execution roots under `work/` and the rest of
+/// and below `actions/`, `cas/` and the published trees of the repository
+/// tree stores ([`REPOSITORY_TREE_STORES`], [`repository_tree_rest`]: a
+/// 64-hex identity, never a sibling name beside the trees, which is a link)
+/// bazel-rs only creates real directories (published outputs move into
+/// place by rename; repository trees are content-addressed and only ever
+/// replaced as a whole by a tree of the same content). The execution roots under `work/` and the rest of
 /// `repositories/` (where repository rules and module extensions run
 /// arbitrary code: `modextwd/`, the repository directories `external/`) are
 /// never remembered.
@@ -1433,8 +1452,10 @@ const REPOSITORY_TREE_STORES: [&[u8]; 4] = [
 /// For the `/`-separated names `rest` of a path below the cache root: the
 /// names below `<identity>` when the path lies in a published tree of a
 /// repository tree store ([`REPOSITORY_TREE_STORES`]; empty for the tree's
-/// root itself; never for the stores' temporary entries `.stage-*`,
-/// `.trash-*`), else `None`.
+/// root itself), else `None`. A tree is named by its 64-hex identity: never
+/// the stores' temporary entries (`.stage-*`, `.trash-*`), registry tree
+/// manifests (`<identity>.json`) or the sibling names beside the trees
+/// (links by canonical name, docs/REPOSITORY_SIBLING_NAMES.md).
 pub(crate) fn repository_tree_rest(rest: &[u8]) -> Option<&[u8]> {
     let below = REPOSITORY_TREE_STORES
         .iter()
@@ -1443,7 +1464,11 @@ pub(crate) fn repository_tree_rest(rest: &[u8]) -> Option<&[u8]> {
         Some(at) => (&below[..at], &below[at + 1..]),
         None => (below, &below[below.len()..]),
     };
-    (!identity.is_empty() && !identity.starts_with(b".")).then_some(below)
+    (identity.len() == 64
+        && identity
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)))
+    .then_some(below)
 }
 
 /// Whether the names `rest` (below the cache root, no `..`) lie where the
@@ -5633,6 +5658,33 @@ fn inode_state(metadata: &fs::Metadata) -> InodeState {
     }
 }
 
+/// What staging placed ([`stage_inputs`]): the staged files, and the
+/// sibling names bound for them, whose rebinding by a concurrent command
+/// while the process runs keeps its result from being persisted
+/// ([`Staging::names_unchanged`]).
+#[derive(Default)]
+struct Staging {
+    files: Vec<StagedFile>,
+    names: sibling_names::Bindings,
+}
+
+impl std::ops::Deref for Staging {
+    type Target = Vec<StagedFile>;
+
+    fn deref(&self) -> &Vec<StagedFile> {
+        &self.files
+    }
+}
+
+impl Staging {
+    /// After the process of `what`: whether no sibling name its inputs were
+    /// given was rebound meanwhile (crate::action::sibling_names), i.e.
+    /// whether its result may be persisted.
+    fn names_unchanged(&self, what: &str) -> bool {
+        self.names.unchanged(what)
+    }
+}
+
 /// A staged input file: its destination, the file it shares its inode with
 /// (a store blob, or the repository tree file a link names) and its state.
 struct StagedFile {
@@ -6053,7 +6105,7 @@ fn stage_inputs(
     root: &Path,
     inputs: &BTreeMap<PathBuf, Staged>,
     execroot: &Path,
-) -> Result<Vec<StagedFile>, String> {
+) -> Result<Staging, String> {
     stage_inputs_kept(cas, root, inputs, execroot, None, false)
 }
 
@@ -6072,7 +6124,7 @@ fn stage_inputs_kept(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
-) -> Result<Vec<StagedFile>, String> {
+) -> Result<Staging, String> {
     let clock = std::time::Instant::now();
     let staged = stage_inputs_untimed(cas, root, inputs, execroot, kept, link_source_directories);
     STAGING[0].fetch_add(1, Ordering::Relaxed);
@@ -6151,7 +6203,7 @@ fn stage_inputs_untimed(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
-) -> Result<Vec<StagedFile>, String> {
+) -> Result<Staging, String> {
     let _ensured = EnsuredDirectories::enter();
     let mut staged = Vec::new();
     let mut distinct = DistinctInodes::default();
@@ -6238,9 +6290,12 @@ fn stage_inputs_untimed(
     // the trees, as genuine's `<output_base>/external/<name>` is beside a
     // repository file's resolved path (docs/REPOSITORY_SIBLING_NAMES.md).
     let mut clock = std::time::Instant::now();
-    sibling_names::bind_staged(root, &staged);
+    let names = sibling_names::bind_staged(root, &staged);
     staging_part(PART_NAMES, &mut clock);
-    Ok(staged)
+    Ok(Staging {
+        files: staged,
+        names,
+    })
 }
 
 /// After a sandboxed spawn that saw its source directory inputs through
@@ -6690,7 +6745,7 @@ fn cache_valid(
     let mut check = || -> Result<Option<(Listings, bool)>, String> {
         let bytes = read_manifest(&manifest_path, root)?;
         let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if manifest.format != MANIFEST_FORMAT
+        if (manifest.format != MANIFEST_FORMAT && manifest.format != transient_manifest_format())
             || manifest.key != key
             || manifest.outputs.len() != outputs.len()
         {
@@ -7855,6 +7910,10 @@ pub struct LiveInput {
     /// A source directory: `digest` is its framed listing's
     /// ([`ContentInput::digest`]).
     directory: bool,
+    /// Instead of a file: the sibling names bound for the test's staged
+    /// repository files (`path` is the test's execution root), unchanged
+    /// when no concurrent command rebound one (sibling_names).
+    names: Option<sibling_names::Bindings>,
 }
 
 impl LiveInput {
@@ -7862,6 +7921,9 @@ impl LiveInput {
     /// test's key took (read through the digest memo); a directory is read
     /// again in full (not from the per-process source directory memo).
     pub fn unchanged(&self, cache_root: &Path) -> bool {
+        if let Some(names) = &self.names {
+            return names.unchanged(&format!("the test in {}", self.path.display()));
+        }
         let Ok((root, _)) = cache_store(cache_root) else {
             return false;
         };
@@ -7919,6 +7981,7 @@ pub fn link_live_directory(
         digest: Sha256Digest(hash.finalize().into()),
         executable: 0,
         directory: true,
+        names: None,
     })
 }
 
@@ -7990,9 +8053,16 @@ pub fn stage_test_inputs(
             }
         }
     }
-    stage_inputs(&cas, &root, &staged, execroot)?;
+    let names = stage_inputs(&cas, &root, &staged, execroot)?.names;
     drop(staged);
-    let mut sources = Vec::with_capacity(live.len());
+    let mut sources = Vec::with_capacity(live.len() + 1);
+    sources.push(LiveInput {
+        path: execroot.to_path_buf(),
+        digest: Sha256Digest([0; 32]),
+        executable: 0,
+        directory: false,
+        names: Some(names),
+    });
     let symlink = |target: &Path, destination: &Path| -> Result<(), String> {
         let path = execroot.join(destination);
         if let Some(parent) = path.parent() {
@@ -8008,6 +8078,7 @@ pub fn stage_test_inputs(
             digest: file.digest,
             executable: file.executable,
             directory: false,
+            names: None,
         });
     }
     for (destination, exec) in links {
@@ -8016,6 +8087,16 @@ pub fn stage_test_inputs(
         symlink(&execroot.join(exec), destination)?;
     }
     Ok(sources)
+}
+
+/// Before `run` executes a target from its published runfiles tree
+/// `directory`: its repositories bound by canonical name beside their trees
+/// (docs/REPOSITORY_SIBLING_NAMES.md), as for an action's staged inputs.
+/// Best effort; nothing is persisted from a run.
+pub fn bind_runfiles_names(cache_root: &Path, directory: &Path) {
+    if let Ok((root, _)) = cache_store(cache_root) {
+        sibling_names::bind_runfiles_tree(&root, directory);
+    }
 }
 
 pub fn execute(cache_root: &Path, action: &Action) -> Result<ActionResult, String> {
@@ -9350,7 +9431,7 @@ pub fn execute_with_remote(
             link_source_directories,
         )?
     } else {
-        Vec::new()
+        Staging::default()
     };
     drop(kept);
     // The directories as staging left them, before anything else in the
@@ -9392,6 +9473,11 @@ pub fn execute_with_remote(
     let mut additional_spawns = 0;
     // A Java compilation whose last spawn was a spawn cache hit.
     let mut java_remote_hit = false;
+    // Whether the result may be persisted (the action cache, the disk and
+    // remote cache): false when a concurrent command rebound a sibling name
+    // the spawn was given while it ran (sibling_names). The command still
+    // uses the outputs.
+    let mut persist = true;
     // Whether the spawn ran in a sandboxed worker (`--worker_sandboxing`).
     let worker_sandboxed = worker.as_ref().is_some_and(|(lease, _)| lease.sandboxed());
     if let Some(write) = &action.write {
@@ -9504,6 +9590,7 @@ pub fn execute_with_remote(
                 runner = Some(outcome.runner);
                 additional_spawns = u8::from(outcome.fallback);
                 java_remote_hit = outcome.remote_hit;
+                persist &= outcome.persist;
             }
             Err(error) => {
                 if strategy == crate::sandbox::Strategy::Sandboxed && crate::sandbox::debug() {
@@ -9548,6 +9635,7 @@ pub fn execute_with_remote(
         let response =
             response.map_err(|error| format!("action '{}' failed: {error}", action.id))?;
         check_staged(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
+        persist &= staged.names_unchanged(&format!("action '{}'", action.id));
         if crate::exec_log::active() {
             log_spawn(
                 spawn,
@@ -9701,6 +9789,7 @@ pub fn execute_with_remote(
             return Err(message);
         }
         check_staged(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
+        persist &= staged.names_unchanged(&format!("action '{}'", action.id));
         if link_source_directories {
             check_linked_source_directories(inputs, Some(root))
                 .map_err(|e| format!("action '{}': {e}", action.id))?;
@@ -9789,7 +9878,11 @@ pub fn execute_with_remote(
     let completed = work.0.join("completed");
     ensure_directory(&completed.join("outputs"))?;
     let mut manifest = Manifest {
-        format: MANIFEST_FORMAT.into(),
+        format: if persist {
+            MANIFEST_FORMAT.into()
+        } else {
+            transient_manifest_format().to_owned()
+        },
         key: key.clone(),
         outputs: Vec::new(),
     };
@@ -10091,6 +10184,7 @@ pub fn execute_with_remote(
         return Ok(done);
     }
     if let (Some(remote), Some(spec)) = (remote, &remote_spec)
+        && persist
         && remote_write(remote_exec, fallback, write).any()
     {
         let uploads = action
@@ -12946,10 +13040,10 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // Exactly the repository tree stores (registry modules, repository
         // rules, Git sources, the embedded bazel_tools) and blobs.
         for path in [
-            root.join("repositories/trees/abc/pkg/file.go"),
-            root.join("repositories/direct/trees/def/file.go"),
-            root.join("repositories/git/trees/ghi/file.go"),
-            root.join("repositories/builtins/trees/jkl/tools/file.sh"),
+            root.join("repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/pkg/file.go"),
+            root.join("repositories/direct/trees/def0000000000000000000000000000000000000000000000000000000000000/file.go"),
+            root.join("repositories/git/trees/0000000000000000000000000000000000000000000000000000000000000111/file.go"),
+            root.join("repositories/builtins/trees/0000000000000000000000000000000000000000000000000000000000000222/tools/file.sh"),
             root.join("cas/0123-444"),
         ] {
             create(&path);
@@ -12975,7 +13069,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             root.join("repositories/external/+r+n/file"),
             root.join("repositories/downloads/trees/x/file"),
             root.join("repositories/direct/manifests/x/file"),
-            root.join("repositories/trees/abc/pkg/./file.go"),
+            root.join("repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/pkg/./file.go"),
             root.join("cas/.tmp-0123-1-2"),
             fixture.0.join("source.go"),
         ] {
@@ -12986,7 +13080,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         }
         assert!(!store_file(
             Some(&root),
-            &root.join("repositories/trees/abc")
+            &root.join("repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000")
         ));
         assert!(!store_file(None, &root.join("cas/0123-444")));
     }
@@ -13013,22 +13107,22 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             "/cas/0123-444/",
             "/cas/0123-444/.",
             "/cas/a/b",
-            "/repositories/trees/abc/pkg/file.go",
-            "/repositories/trees/abc/pkg/./file.go",
-            "/repositories/trees/abc//file.go",
-            "/repositories/trees/abc/../x/file.go",
-            "/repositories/trees/abc",
+            "/repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/pkg/file.go",
+            "/repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/pkg/./file.go",
+            "/repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000//file.go",
+            "/repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/../x/file.go",
+            "/repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000",
             "/repositories/trees",
             "/repositories/trees/.stage-x/file",
-            "/repositories/direct/trees/def/file.go",
-            "/repositories/direct/trees/def",
+            "/repositories/direct/trees/def0000000000000000000000000000000000000000000000000000000000000/file.go",
+            "/repositories/direct/trees/def0000000000000000000000000000000000000000000000000000000000000",
             "/repositories/direct/trees/.trash-x/tree/file",
             "/repositories/direct/stages/slug/file",
             "/repositories/direct/stages/trees/x/file",
             "/repositories/external/+r+n/file",
             "/repositories/external/trees/x/file",
-            "/repositories/git/trees/ghi/sub/file",
-            "/repositories/builtins/trees/jkl/tools/file.sh",
+            "/repositories/git/trees/0000000000000000000000000000000000000000000000000000000000000111/sub/file",
+            "/repositories/builtins/trees/0000000000000000000000000000000000000000000000000000000000000222/tools/file.sh",
             "/repositories/builtins/treesx/jkl/file",
             "/repositories/modextwd/x/file",
             "/repositories/modextwd/trees/x/file",
@@ -13112,7 +13206,9 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.cache()).unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
-        let tree = root.join("repositories/trees/x");
+        let tree = root.join(
+            "repositories/trees/000000000000000000000000000000000000000000000000000000000000000e",
+        );
         fs::create_dir_all(tree.join("a/b")).unwrap();
         fs::write(tree.join("a/b/file"), b"x").unwrap();
         let file = tree.join("a/b/file");
@@ -13121,7 +13217,10 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             assert!(no_linked_ancestor(&file, Some(&root)).unwrap().is_file());
         }
         assert_eq!(full_ancestor_walks(), walks);
-        for directory in ["repositories", "repositories/trees/x/a/b"] {
+        for directory in [
+            "repositories",
+            "repositories/trees/000000000000000000000000000000000000000000000000000000000000000e/a/b",
+        ] {
             assert!(directory_verified(&root.join(directory)), "{directory}");
         }
         // Paths outside the cache take their own memo (source_directories):
@@ -13213,9 +13312,9 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // replaced only as a whole, by bazel-rs), only by the next one,
         // whose memo starts empty.
         for store in [
-            "repositories/direct/trees/y",
-            "repositories/git/trees/y",
-            "repositories/builtins/trees/y",
+            "repositories/direct/trees/000000000000000000000000000000000000000000000000000000000000000f",
+            "repositories/git/trees/000000000000000000000000000000000000000000000000000000000000000f",
+            "repositories/builtins/trees/000000000000000000000000000000000000000000000000000000000000000f",
         ] {
             let directory = root.join(store);
             fs::create_dir_all(directory.join("d")).unwrap();
@@ -13249,11 +13348,31 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             ("actions/k/outputs/file", true, false),
             ("cas/0123-444", true, true),
             ("cas/.tmp-0123-1-2", true, false),
-            ("repositories/trees/abc/file", true, true),
-            ("repositories/trees/abc", true, false),
-            ("repositories/direct/trees/def/sub/file", true, true),
-            ("repositories/git/trees/ghi/file", true, true),
-            ("repositories/builtins/trees/jkl/tools/file.sh", true, true),
+            (
+                "repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000/file",
+                true,
+                true,
+            ),
+            (
+                "repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000",
+                true,
+                false,
+            ),
+            (
+                "repositories/direct/trees/def0000000000000000000000000000000000000000000000000000000000000/sub/file",
+                true,
+                true,
+            ),
+            (
+                "repositories/git/trees/0000000000000000000000000000000000000000000000000000000000000111/file",
+                true,
+                true,
+            ),
+            (
+                "repositories/builtins/trees/0000000000000000000000000000000000000000000000000000000000000222/tools/file.sh",
+                true,
+                true,
+            ),
             ("repositories/trees/.stage-x/file", false, false),
             ("repositories/git/trees/.stage-x/file", false, false),
             ("repositories/direct/trees/.trash-x/tree/file", false, false),
@@ -13267,8 +13386,15 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             ("repositories/download_ids/sha256/x", false, false),
             ("repositories/direct/manifests/x.json", false, false),
             ("repositories/locks/x", false, false),
-            // A tree's manifest, next to it: its directories are the store's.
-            ("repositories/trees/abc.json", true, false),
+            // A tree's manifest, next to it, and a sibling name beside the
+            // trees (a link by canonical name): no trees.
+            (
+                "repositories/trees/abc0000000000000000000000000000000000000000000000000000000000000.json",
+                false,
+                false,
+            ),
+            ("repositories/direct/trees/llvm+/bin/clang", false, false),
+            ("repositories/trees/rules_go+/go.mod", false, false),
             ("repositories/trees", false, false),
             ("repositories", false, false),
             ("work/k/execroot/file", false, false),
@@ -13949,7 +14075,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.cache()).unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
-        let tree = root.join("repositories/direct/trees/abc");
+        let tree = root.join("repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000");
         fs::create_dir_all(tree.join("lib")).unwrap();
         fs::create_dir_all(tree.join("bin")).unwrap();
         fs::write(tree.join("lib/landmark"), b"in the tree\n").unwrap();
@@ -14069,7 +14195,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.cache()).unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
-        let tool = root.join("repositories/direct/trees/abc/bin/tool");
+        let tool = root.join("repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000/bin/tool");
         fs::create_dir_all(tool.parent().unwrap()).unwrap();
         write_executable_script(&tool, "#!/bin/sh\necho AAAA > out/result\n", 0o755);
         // Settled, so that the first read also enters the per-process digest
@@ -14104,7 +14230,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.cache()).unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
-        let bin = root.join("repositories/direct/trees/abc/bin");
+        let bin = root.join("repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000/bin");
         fs::create_dir_all(&bin).unwrap();
         // Each script finds its tree file through the link.
         for (name, body) in [
@@ -14198,7 +14324,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.cache()).unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
-        let module = root.join("repositories/direct/trees/abc/lib/python3.12/os.py");
+        let module = root.join("repositories/direct/trees/abc0000000000000000000000000000000000000000000000000000000000000/lib/python3.12/os.py");
         fs::create_dir_all(module.parent().unwrap()).unwrap();
         fs::write(&module, b"# stdlib\n").unwrap();
         fs::set_permissions(&module, fs::Permissions::from_mode(0o444)).unwrap();
@@ -14226,7 +14352,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             fs::write(path, text).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
         };
-        let tree = root.join("repositories/git/trees/abc");
+        let tree = root.join("repositories/git/trees/abc0000000000000000000000000000000000000000000000000000000000000");
         let header = tree.join("pkg/hdr.h");
         create(&header, "store\n");
         create(&tree.join("dir/a"), "a");

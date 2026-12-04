@@ -50,6 +50,9 @@ pub(super) struct Outcome {
     pub remote_hit: bool,
     /// The last spawn ran under the sandbox (its execroot is not reused).
     pub sandboxed: bool,
+    /// No attempt saw a sibling name rebound by a concurrent command while
+    /// it ran (crate::action::sibling_names): the result may be persisted.
+    pub persist: bool,
 }
 
 /// The remote/disk spawn cache of one attempt (RemoteSpawnCache): its
@@ -122,6 +125,7 @@ pub(super) fn run(
             None => name.to_path_buf(),
         }
     };
+    let mut persist = true;
     for fallback in [false, true] {
         cancelled(logical)?;
         if fallback {
@@ -243,6 +247,7 @@ pub(super) fn run(
                     started,
                     wall: clock.elapsed(),
                     logs: (hit.stdout, hit.stderr),
+                    persist: true,
                 },
                 runner,
                 execroot.to_path_buf(),
@@ -271,8 +276,9 @@ pub(super) fn run(
                     ensure_directory(parent)?;
                 }
             }
-            let result = spawn(&attempt, work, execroot, tmp, strategy, &info)?;
+            let mut result = spawn(&attempt, work, execroot, tmp, strategy, &info)?;
             check_staged(&staged, execroot).map_err(|e| format!("action '{}': {e}", logical.id))?;
+            result.persist = staged.names_unchanged(&format!("action '{}'", logical.id));
             (
                 result,
                 strategy.runner_name(),
@@ -331,7 +337,9 @@ pub(super) fn run(
             ));
         }
         // RemoteSpawnCache.store: a successful executed spawn's outputs.
+        persist &= result.persist;
         if !remote_hit
+            && result.persist
             && let (Some(cache), Some((remote_spec, _))) = (cache, &remote_spec)
             && cache.write.any()
         {
@@ -390,6 +398,7 @@ pub(super) fn run(
             runner,
             remote_hit,
             sandboxed,
+            persist,
         });
     }
     unreachable!("fallback attempt is terminal")
@@ -465,6 +474,7 @@ fn run_worker(
     crate::sandbox::count(crate::sandbox::Strategy::Worker);
     let response = response.map_err(|error| format!("action '{}' failed: {error}", attempt.id))?;
     check_staged(&staged, &worker_root).map_err(|e| format!("action '{}': {e}", attempt.id))?;
+    let persist = staged.names_unchanged(&format!("action '{}'", attempt.id));
     // The worker's outputs become the action's (published from execroot).
     for output in &attempt.outputs {
         let from = worker_root.join(output);
@@ -485,6 +495,7 @@ fn run_worker(
         started,
         wall: clock.elapsed(),
         logs: (Vec::new(), response.output.into_bytes()),
+        persist,
     })
 }
 
@@ -538,6 +549,9 @@ struct AttemptResult {
     wall: std::time::Duration,
     /// The spawn's raw stdout and stderr (a remote cache upload's).
     logs: (Vec<u8>, Vec<u8>),
+    /// No sibling name the spawn was given was rebound while it ran
+    /// (crate::action::sibling_names): its result may be stored.
+    persist: bool,
 }
 
 fn spawn(
@@ -622,6 +636,7 @@ fn spawn(
         started,
         wall: clock.elapsed(),
         logs,
+        persist: true,
     })
 }
 

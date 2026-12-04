@@ -233,6 +233,10 @@ struct Sweep {
     slot: Option<String>,
     /// Remove this too (a worktree's record).
     also: Option<PathBuf>,
+    /// A sibling name (docs/REPOSITORY_SIBLING_NAMES.md): removed only if
+    /// it is still dangling and stale right before (a concurrent spawn may
+    /// have bound it again since the scan).
+    sibling_name: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -495,6 +499,7 @@ impl Context<'_> {
                     category,
                     slot: None,
                     also: None,
+                    sibling_name: false,
                 });
             }
         }
@@ -589,6 +594,7 @@ fn scan(context: &Context<'_>) -> Scan {
                         category: "repositories",
                         slot: None,
                         also: None,
+                        sibling_name: true,
                     });
                 }
             }
@@ -615,6 +621,7 @@ fn scan(context: &Context<'_>) -> Scan {
                         category: "repositories",
                         slot: None,
                         also: None,
+                        sibling_name: false,
                     });
                 }
             }
@@ -646,6 +653,7 @@ fn scan(context: &Context<'_>) -> Scan {
                             category: kind.category(),
                             slot: None,
                             also: None,
+                            sibling_name: false,
                         });
                 }
                 return;
@@ -778,6 +786,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     category: "repositories",
                     slot: None,
                     also: None,
+                    sibling_name: false,
                 });
             }
         }
@@ -841,6 +850,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 category: "repositories",
                 slot: None,
                 also: None,
+                sibling_name: false,
             }),
             _ => {}
         }
@@ -870,6 +880,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     category: "temporaries",
                     slot: None,
                     also: None,
+                    sibling_name: false,
                 });
             }
             continue;
@@ -905,6 +916,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     category: "repositories",
                     slot: Some(name),
                     also: None,
+                    sibling_name: false,
                 }),
             }
         } else if file_type.is_dir() {
@@ -950,6 +962,7 @@ fn scan(context: &Context<'_>) -> Scan {
                             category: "repositories",
                             slot: Some(name),
                             also: None,
+                            sibling_name: false,
                         });
                     }
                 }
@@ -975,6 +988,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 category: "worktrees",
                 slot: None,
                 also: None,
+                sibling_name: false,
             });
             continue;
         }
@@ -1001,6 +1015,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 category: "worktrees",
                 slot: None,
                 also: Some(record),
+                sibling_name: false,
             });
         }
     }
@@ -1473,6 +1488,15 @@ fn remove_sweep(context: &Context<'_>, sweep: &Sweep, trash: &Trash) -> bool {
         }
         _ => None,
     };
+    // A sibling name a spawn bound again since the scan stays.
+    if sweep.sibling_name
+        && (fs::metadata(&sweep.path).is_ok()
+            || !fs::symlink_metadata(&sweep.path).is_ok_and(|metadata| {
+                metadata.file_type().is_symlink() && context.stale(&metadata)
+            }))
+    {
+        return false;
+    }
     let removed = match fs::symlink_metadata(&sweep.path) {
         Ok(metadata) if metadata.is_dir() => trash.take(&sweep.path),
         Ok(_) => {

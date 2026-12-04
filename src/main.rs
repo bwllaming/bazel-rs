@@ -3987,6 +3987,11 @@ fn run_tail(
             "--nobuild_runfile_manifests is incompatible with the \"run\" command".into(),
         ));
     }
+    // A repository script run from the runfiles finds its sibling
+    // repositories through its resolved path (docs/REPOSITORY_SIBLING_NAMES.md).
+    if let Some(tree) = &target.runfiles {
+        bazel_rs::action::bind_runfiles_names(cache, &tree.directory);
+    }
     if target.settings.test {
         return run_test(RunTest {
             test_info,
