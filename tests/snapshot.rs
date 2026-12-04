@@ -1036,6 +1036,8 @@ fn generated_tree(root: &Path) -> PathBuf {
         .unwrap()
         .flatten()
         .map(|entry| entry.path())
+        // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
+        .filter(|path| !path.is_symlink())
         .find(|path| path.join("sub/data.txt").exists())
         .expect("the generated repository's tree")
 }
@@ -2934,7 +2936,9 @@ fn a_store_input_staged_by_the_test_runner_heals() {
         fs::read_dir(root.join("cache/repositories/direct/trees"))
             .unwrap()
             .flatten()
-            .map(|entry| entry.path().join("data.txt"))
+            .map(|entry| entry.path())
+            .filter(|path| !path.is_symlink())
+            .map(|path| path.join("data.txt"))
             .find(|path| path.exists())
             .expect("the generated repository's data.txt")
     };
@@ -3361,6 +3365,8 @@ fn tools_tree(root: &Path) -> PathBuf {
         .unwrap()
         .flatten()
         .map(|entry| entry.path())
+        // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
+        .filter(|path| !path.is_symlink())
         .find(|path| path.join("tool.sh").exists())
         .expect("the published tree of @tools")
 }
@@ -3920,6 +3926,8 @@ fn fuzz_tree(root: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
+        // Sibling names (docs/REPOSITORY_SIBLING_NAMES.md) are no trees.
+        .filter(|path| !path.is_symlink())
         .find(|path| {
             fs::read_to_string(path.join("BUILD.bazel"))
                 .is_ok_and(|build| build.contains("sub/data.txt"))
@@ -3934,6 +3942,9 @@ fn fuzz_trees(root: &Path) -> Vec<PathBuf> {
             entries
                 .flatten()
                 .map(|entry| entry.path())
+                // A sibling name (docs/REPOSITORY_SIBLING_NAMES.md) would
+                // list a tree twice (a mode toggled twice is no tamper).
+                .filter(|path| !path.is_symlink())
                 .filter(|path| {
                     fs::read_to_string(path.join("BUILD.bazel"))
                         .is_ok_and(|build| build.contains("sub/data.txt"))
