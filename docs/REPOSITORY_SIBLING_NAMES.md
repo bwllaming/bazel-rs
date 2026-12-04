@@ -1,15 +1,19 @@
 # Sibling repositories by canonical name next to the trees (B78)
 
-Status: implemented (design written first, commit acf4a926; policy (a) for
-concurrent conflicting commands, see "Policy options"). Code:
+Status: implemented (design written first; after the oracle review policy
+(c) for concurrent conflicting commands: "Concurrent commands"). Code:
 `src/action/sibling_names.rs` (called at the end of
 `action::stage_inputs_untimed`, so actions, tests' runfiles, Java and worker
-spawns and reused execution roots are covered), `src/cache_gc/collect.rs`
+spawns and reused execution roots are covered; `run`: `main.rs` before the
+target executes), `src/action.rs` (`Staging`, the transient manifest
+format, `LiveInput`), `src/action/java.rs`, `src/cache_gc/collect.rs`
 (dangling names). Tests: `tests/tree_executables.rs`
 (`repository_scripts_find_siblings_through_their_resolved_path` against the
 genuine capture `tests/fixtures/realpath_siblings`,
-`sibling_names_follow_the_staged_trees_across_workspaces`), unit tests of
-both modules.
+`sibling_names_follow_the_staged_trees_across_workspaces`,
+`results_of_spawns_whose_sibling_names_were_rebound_are_not_persisted`,
+`run_binds_the_sibling_names_of_its_runfiles`), unit tests of both
+modules.
 
 ## The case
 
@@ -119,15 +123,31 @@ used.
   `<hex>.json`, a leading `.`, `/`, longer than 255 bytes) is never bound.
 * **When / by whom**: by the executor, for every action and test it stages
   locally, right after staging and before the process starts: for every
-  repository whose files the spawn stages as tree links (its inputs at
-  `external/<name>/<path>`, its tools' and its own runfiles at
-  `<x>.runfiles/<name>/<path>`; the name is the destination component
-  before the tree-relative path, under `external` or a `*.runfiles`
-  directory), each name is bound to the tree staged for it, in each store
-  directory the spawn's tree files live in. A link that already names that
-  tree is left alone (one `readlink`); a missing or different one is
-  replaced by renaming a new link over it (atomic); a real entry is never
-  touched. A name staged from two trees in one spawn is not bound.
+  repository whose files the spawn stages as tree links, each name is bound
+  to the tree staged for it, in each store directory the spawn's tree files
+  live in. A link that already names that tree is left alone; a missing or
+  different one is replaced by renaming a new link over it (atomic); a real
+  entry is never touched. `run` binds the repositories of the published
+  runfiles tree it executes from (one link into a tree per repository
+  directory is enough to know its tree; at most 256 entries are inspected
+  per repository).
+* **Which name a staged file gives** (the alias rule): the destination
+  component before the file's tree-relative path, only where it is the
+  repository's own name:
+  * `external/<name>/<path>` at the TOP of the execution root — a source
+    artifact's execution path (no output can lie there): strong evidence;
+  * `<x>.runfiles/<name>/<path>` and `<x>.runfiles/_main/external/<name>/<path>`
+    — runfiles paths, which `root_symlinks`/`symlinks` can also spell for
+    another tree: weak evidence.
+
+  `actions.symlink` aliases (`bazel-out/<cfg>/bin/external/<R>/<path>`), an
+  `external/` deeper in the execution root and tree-artifact files name
+  nothing. Within a spawn an execution path wins over a runfiles path; two
+  trees with equally strong evidence leave the name unbound. Within a
+  command (one process) the first tree bound under a name stays bound: a
+  later spawn naming another tree under it is skipped, unless it is an
+  execution path correcting a runfiles path. So one command never rebinds a
+  name back and forth.
 * **What it resolves**: the declared sibling the spawn staged — exactly the
   tree whose files are its keyed inputs — at the path genuine's
   `<output_base>/external/<name>` has, relative to the realpath of any
@@ -152,15 +172,10 @@ used.
 * **Concurrent commands sharing the cache that need different trees under
   one canonical name** (two worktrees on branches with different versions
   of `gazelle++go_deps+com_github_x`, building at the same time): a spawn
-  of one may rebind a name while a spawn of the other runs. A spawn that
-  then resolves that sibling through its realpath may see the other
-  version. This is the residual: it needs a realpath-relative sibling
-  lookup (toolchains_llvm's absolute-path wrapper; nothing on ~/code,
-  which uses hermetic_cc_toolchain) AND a concurrent conflicting command.
-  Detecting it exactly (an `lstat` of each bound name after the process)
-  is possible; what to do then is a policy question (below). Repository
-  rules' relative `../<name>` paths through slots accept the same "last
-  binder wins" for concurrent worktrees (docs/REPOSITORY_SLOTS.md).
+  of one may rebind a name while a spawn of the other runs, and a spawn
+  that then resolves that sibling through its realpath may see the other
+  version. Exact or not persisted (policy (c), "Concurrent commands"
+  below).
 * **Undeclared siblings** (a name the spawn does not stage): resolved
   through whatever the last spawn staging that name bound — genuine resolves
   them through `<output_base>/external`, i.e. whatever was fetched. Not
@@ -170,9 +185,16 @@ used.
   and a remote result of one key are the same.
 * **GC** (docs/CACHE_GC.md): the collector lists tree store directories and
   takes only 64-hex directories as trees; name links are ignored by the
-  accounting and swept when dangling (their tree removed). A name link
-  keeps nothing alive. Temporary links are `.name-*` (swept as dotted
+  accounting and swept when dangling (their tree removed) and stale. A
+  name link keeps nothing alive. Right before removing one the collector
+  checks again that it is still a dangling, stale link (a spawn may have
+  bound it again since the scan); the window left between that check and
+  the removal can only make a spawn's lookup fail and its result not
+  persisted, never wrong. Temporary links are `.name-*` (swept as dotted
   temporaries).
+* **The stores' own readers**: `action::repository_tree_rest` (staging,
+  the digest memo, the directory memo) takes only 64-hex identities as
+  trees, so a path through a name link is never a store file.
 * **Other readers of the tree store directories**: the store-path scan
   (`repository_slots::EmbeddedPaths`) records `<store>/<64 hex>` only, so
   a repository rule that embeds a path through a name link records no
@@ -180,11 +202,42 @@ used.
   directory listings in tests filter dotted entries; they now must also
   skip links.
 
-### Policy options for a detected concurrent rebind (not decided)
+### Concurrent commands
 
-* (a) Nothing (implemented): the residual above. A warning after the
-  process (an `lstat` of each name bound before it, compared by inode and
-  change time) would need the bindings carried to `check_staged`.
+The lead chose (c). After binding, each bound link's identity (inode and
+change time; read `lstat`, `readlink`, `lstat`, so the identity is that of
+the link whose text was checked) and each store directory's stamp
+(modification and change time) are kept with the staged files
+(`action::Staging`, a test's `LiveInput`). After the process:
+
+* a store directory whose stamp was settled (its change time more than 2 s
+  older than the moment it was read, so a later rename must move it past
+  the file system's coarse clock) and is unchanged: nothing in it was
+  renamed (one `stat`);
+* otherwise each bound name is `lstat`ed: another inode or change time is a
+  rebind (also a rebind back to the same text: a new link).
+
+A rebind — or a name found bound elsewhere right after binding it — makes
+the result transient: the command uses its outputs, a warning names the
+repositories, and nothing is persisted:
+
+* the action cache entry is published with the manifest format
+  `native-action-v9 transient <pid>-<start>`, valid only in this process
+  (every later command, and older binaries, see another format and execute
+  the action again);
+* no disk or remote cache upload (also for a Java attempt's spawn-cache
+  store and a local fallback of remote execution);
+* a test's result is neither stored in the spawn cache nor cached locally
+  (its sibling names are one of the test's live inputs).
+
+Not detected: a rebind and a rebind back that reuse the first link's inode
+number within one tick of the change-time clock (both renames in another
+command within milliseconds, and the inode number reused); undeclared
+siblings (not bound by the spawn).
+
+### Policy options considered
+
+* (a) Nothing: the residual above.
 * (b) Leases: spawns hold a shared `flock` per staged name while they run,
   a binder needing another tree waits (gate, all-or-nothing in name order,
   nothing held while waiting — the slot reader protocol). Exact; costs
@@ -192,8 +245,7 @@ used.
   two concurrent conflicting commands that stage the conflicting name.
 * (c) Detected after the process: keep the result for this command but
   never persist it (a transient action-cache entry, no remote upload).
-  Exact-or-not-persisted; needs a manifest flag and plumbing through the
-  executor, the test runner and the remote cache.
+  Exact-or-not-persisted. **Implemented** ("Concurrent commands").
 * (d) Detected after the process: fail the spawn like a modified input
   (genuine's `input dependency ... was modified during execution`). Exact,
   but fails innocent spawns of concurrent conflicting commands (on ~/code:
@@ -201,8 +253,11 @@ used.
 
 ## Cost
 
-* Per staged spawn: one `readlink` per (staged repository, store directory
-  of its tree files) — typically 1-2 store directories; a ~/code Next.js
+* Per staged spawn: `readlink` plus two `lstat`s per (staged repository,
+  store directory of its tree files) — typically 1-2 store directories —,
+  one `stat` per store directory after binding and after the process, and
+  one `lstat` per name after the process when a directory's stamp is not
+  settled or changed (a cold build binding names); a ~/code Next.js
   action stages ~2,000 npm repositories, i.e. a few milliseconds beside
   the tens of thousands of links its staging creates. Warm builds (cache
   hits) stage nothing.
@@ -221,7 +276,12 @@ used.
 * Bind: `readlink`; equal: done; missing or different: `symlink` to
   `.name-<pid>-<n>` in the store directory, `rename` over the name (never
   replaces a directory); any error leaves the name as it was.
+* Then the per-command record (`command_names`, by cache root), the
+  binding with its confirmation, the directory stamps.
+* After the process: `Staging::names_unchanged` (actions, Java attempts,
+  workers), `LiveInput::unchanged` (tests).
 * `PERF-STAGE parts ... names=<s> (bound <n>)` under `BAZEL_RS_TIMING`.
 * GC: a link in a tree store directory that is not a 64-hex tree, not
   dotted, dangling and older than the collection's staleness window is
-  swept (`sibling_names_stay_while_their_tree_exists`).
+  swept (`sibling_names_stay_while_their_tree_exists`), after the same
+  check right before its removal.
