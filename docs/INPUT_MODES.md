@@ -1,0 +1,236 @@
+# What an action sees of its inputs: modes, times, links (B34)
+
+Bazel 9.3.1 presents a source input to a spawn as a symlink to the live
+source file, so a tool that copies or archives its inputs (`cp`, `tar`,
+`zip`, rules_pkg's `build_tar.py`, rules_python's zipper, `@bazel_tools`'
+zipper) records the source's own mode and modification time. bazel-rs
+staged every source as a hardlink of a read-only store blob
+(docs/HARDLINK_STAGING.md), so the same tool recorded `0444`/`0555` and the
+time the blob was created. With full output hashing (corpus-rerun3,
+docs/OSS_CORPUS.md) this was the last difference of rules_py (10 wheels),
+rules_pkg (`pkg_tar_test` fails: `test-tar-preserve_mode-True.tar` holds
+0444; `test-tar-preserve_mtime-True.tar` the blob's time), protobuf
+(`*_mvn-lib-resources.jar`) and rules_python-bzlmod (its zipapp, whose
+entries are mostly files of the downloaded Python toolchain).
+
+## What genuine presents (capture)
+
+`tests/fixtures/input_modes` (capture.py, reference_receipt.json): sources
+with the modes 0644, 0664, 0755 and 0444 and a source that is a relative
+symlink; a repository rule's files (0644, 0755, 0664 and a relative symlink,
+as an extracted archive has them); a generated file; a tree artifact's
+file; an `actions.symlink` alias of a source; an unresolved symlink. Every
+source and repository file has the modification time 1000000000. They are
+an action's inputs, an action tool's runfiles and a test's runfiles, under
+genuine's `local` and `processwrapper-sandbox` strategies and native's
+`standalone` and `sandboxed` (Landlock). The action `stat`s each input,
+copies it with `cp` and `cp -p`, and archives the sources and repository
+files with Python's `tarfile`/`zipfile` (following links, like rules_pkg
+and zippers).
+
+| input | genuine 9.3.1 (both strategies) | bazel-rs 0.5.9 |
+|---|---|---|
+| source file | symlink to the source (sandboxed: to the execroot's symlink to it); `stat`: the source's mode (0644, 0664, 0755, 0444) and mtime | hardlink of a store blob: 0444/0555, the blob's mtime |
+| source that is a relative symlink | symlink to the source path, which is the relative link (sandboxed: one more absolute link before it) | the resolved file's blob |
+| `actions.symlink` alias of a source | symlink chain to the source: its mode and mtime | the source's blob |
+| repository file | the repository's file (local: through the execroot's `external/<repo>` directory link; sandboxed: a symlink to it): its own mode (0644/0664/0755) and mtime | symlink into the sealed repository tree: the mode without write bits (0444/0555), the mtime kept |
+| relative symlink of a repository | `readlink(readlink(p))` is the relative text (`real.txt`) | symlink to the resolved tree file |
+| generated file, tree file | file or symlink to it; 0555, its write time | hardlink of its blob; 0555, its write time (equal) |
+| unresolved symlink | symlink with its text | the same |
+| test runfile of a source | symlink to the source | the same (B15) |
+
+So `cp` (`umask` 022 in both) keeps 0644/0755 and `cp -p` also the mtime
+on genuine, 0444/0555 and the blob's time on bazel-rs; the tar and zip
+differ in every source and repository member's mode, the tar also in the
+sources' mtimes.
+
+## Constraints
+
+* **The store stays immutable through a staged input.** A store file
+  (`cas/` blob, repository tree file) is shared by every action, command and
+  worktree on the cache. Hardlinks share the inode, so the inode's mode is
+  what every link shows: a blob that shows 0644 is writable by its owner,
+  and an action could rewrite it in place for everyone. The read-only blob
+  mode is what makes an accidental in-place write fail with `EACCES`
+  (forged writes are out of scope, as before: docs/HARDLINK_STAGING.md
+  "Trade-offs").
+* **Snapshot guarantee.** Whatever the action reads must be the bytes its
+  key was computed from, or the action must not produce a cache entry.
+* **Cost.** ~/code runs thousands of actions and ~60k processes per build;
+  staging must not get noticeably slower, and the store must not grow per
+  action.
+
+## Options
+
+1. **Writable copies only where needed.** Nothing tells which action copies
+   its inputs' metadata (any `cp -p`, `tar`, `zip`, `jar`, wheel builder).
+   Copying every source per action is the pre-N36 executor (20.97 s against
+   3.29 s on the staging benchmark). Rejected.
+2. **Symlinks to store blobs.** `stat` follows the link to the blob, whose
+   mode is the inode's: still 0444. Gives genuine's link-ness, not its
+   modes. Rejected on its own.
+3. **Store blobs with the source's mode (and mtime).** Name blobs
+   `cas/<digest>-<mode>` with the source's mode (0644) and key them by the
+   source's mtime too (one content with two mtimes needs two inodes).
+   Presents genuine's mode and mtime and keeps the snapshot, but every such
+   blob is writable: an action's accidental in-place write succeeds and
+   changes the blob for all concurrent and later stagings until the check
+   after the process removes it (prevention becomes detection, against the
+   first constraint), a group-writable source (0664) gives a group-writable
+   store file, and every `touch`/checkout of a source copies it again into
+   the store. Rejected.
+4. **Read-only bind mounts / immutable inodes.** A read-only bind of each
+   staged file needs a mount namespace (unavailable on hosts without user
+   namespaces, this one included, and per file far too slow); `chattr +i`
+   needs `CAP_LINUX_IMMUTABLE`. Rejected.
+5. **Live source links (chosen for sources).** Stage a source like genuine:
+   an absolute symlink to the live source file. No store file is involved,
+   so the store's protection is unchanged; mode, mtime and link-ness are
+   genuine's by construction. The snapshot guarantee is kept by checking
+   instead of copying (below).
+6. **Repository files: keep the files' write bits in sealed trees.**
+   Genuine's repository modes need writable tree files (option 3's problem
+   for the repository store). Not implemented; see "Repository files".
+
+## Design: live source links
+
+An input file outside the cache (a workspace source, a local repository's
+file, what an `actions.symlink` alias of one resolves to) is staged as an
+absolute symlink to its path (`stage_live_link`, crate::action) when, at
+staging:
+
+* it is a regular file with the keyed size and mode, whose content is the
+  keyed digest (hashed by its change-time key, so the digest memo answers
+  only for exactly the state that was hashed, never for a same-size rewrite
+  that restored the mtime);
+* its state is **settled**: modification and change time at least the
+  digest memo's racy margin (2 s) older than the staging clock
+  (crate::digest_memo::settled);
+* its filesystem stamps times from this host's clock (not NFS, SMB, FUSE,
+  9p, Ceph, AFS or a cluster filesystem: statfs, as for reused execution
+  roots, once per device).
+
+Otherwise it is staged as before, as its blob's hardlink. A content that
+changed since the key fails the action (`input '<path>' changed while it was
+being staged`), as a blob copy did.
+
+After the process (and every process it left, docs/PROCESS_WRAPPER.md) the
+source path is checked like a repository tree link's file
+(`check_staged`): the same inode in the staged state (size, mtime, mode)
+with the staged change time is unchanged; another state of it fails the
+action with genuine's `input dependency <path> was modified during
+execution.`; a change time alone (a tool hardlinked or `chmod`ed and
+restored it) or another file at the path (an editor's atomic save) is
+accepted only when the path holds the keyed content and mode, hashed anew.
+
+Everything else is unchanged: generated files and tree files stay blob
+hardlinks (genuine shows 0555 and the write time for them too), repository
+files stay links into their trees, test runfiles of sources were live links
+already (B15, checked by `LiveInput::unchanged`). Reused execution roots
+keep a live link like a tree link (a symlink whose text is the source
+path). Test runfiles staged through `stage_test_inputs` and
+`stage_content_inputs` keep their own handling (those paths never call the
+check after the process).
+
+### Soundness
+
+The claim: an action whose process completes without a staging or check
+error read exactly the keyed bytes of every live-linked source.
+
+1. At staging the file at the path held the keyed digest in the state `S`
+   (size, mtime, mode, inode, change time `C`), established by hashing that
+   state or by the digest memo, which answers for a non-cache file only by
+   its full stat key including the change time.
+2. `S` is settled: its mtime and change time are at least 2 s older than
+   the staging clock, on a filesystem stamped by this host's clock. Any
+   write to the inode after that (`write`, `truncate`, a shared writable
+   mapping) sets mtime and change time to the current time, which is later
+   than both, so it shows another mtime, whatever the timestamp
+   granularity up to 2 s. `chmod`, `chown`, `link`, `utimensat` (a forged
+   mtime) set the change time, which no unprivileged process can choose.
+   Replacing the path (rename over it, delete and recreate) gives another
+   inode at the path.
+3. After the process and all its descendants are gone, the path is
+   inspected: the same inode in state `S` with change time `C` means no
+   write, metadata change or replacement happened since staging, so every
+   read the process made returned the keyed bytes. Any other observation
+   either fails the action (no output is published and nothing is cached)
+   or, for a change time alone or a new inode, requires the path to hold the
+   keyed content and mode now — the case of an atomic save with identical
+   bytes, or of a `link`/`chmod`-and-restore by the tool. (A tool that
+   rewrote the file and wrote the original bytes back would pass this
+   check; that is a deliberate act on its own input, as forging a blob's
+   metadata is today.)
+4. Reads happen only while the process runs: the supervisor reaps every
+   descendant before the check, so nothing reads the source after it.
+
+What changes for users:
+
+* **A source edited while an action that reads it runs fails that action**
+  (`input dependency ... was modified during execution.`) where the blob
+  copy hid the edit. Only actions running at the moment of the edit and
+  staging that file are affected; the next build re-runs them with the new
+  content. Before, an edit between the key and the blob copy already failed
+  (`changed while it was being staged`). Genuine does not check at all
+  under `local`/`processwrapper-sandbox` (its local action cache may then
+  hold an entry for content the action did not read;
+  `--guard_against_concurrent_changes=lite` only keeps such results out of
+  the remote cache).
+* **An action can reach the source through the link**, as on genuine:
+  under `standalone` (and in the Landlock sandbox when the workspace lies
+  below a writable root such as `/tmp`) a write through the link changes
+  the user's file instead of failing with `EACCES` on a blob, and
+  `chmod`/`touch` change it under every strategy (Landlock does not
+  restrict metadata operations); each of these then fails the action.
+  Outside writable roots the sandbox denies the write as before.
+* The store is never written through a staged source: no store file is
+  staged for it.
+
+### Keys, caches, remote
+
+Action keys are unchanged: genuine keys neither modes (beyond the
+executable bit) nor mtimes, and the REAPI digest stays genuine's. An
+output that depends on a source's mode or mtime therefore depends on
+unkeyed state, exactly as on genuine (a checkout with umask 002 shows 0664,
+a fresh clone new mtimes); a remote or disk cache hit returns whatever the
+first executor saw. Manifests are unchanged too: entries that older
+binaries produced from 0444 blobs stay valid until their actions run again
+(`bazel clean` or a new cache rebuilds them with the sources' modes).
+
+### Cost
+
+Per live-linked source and action: one `lstat` and a digest-memo lookup at
+staging, a `symlink`, one `lstat` after the process — in place of a blob
+validation (`lstat` + memo lookup), a `link` and an `lstat` of the link
+before and after. No store copy is ever made for a source, and the distinct
+inode copies (`cas/<digest>-<mode>.<n>`) are no longer needed for sources.
+Measurements: below.
+
+## Repository files
+
+Repository trees are sealed (docs/REPOSITORY_SLOTS.md "Sealed trees"):
+files and directories lose their write bits, and the manifest and identity
+record the sealed modes. Genuine shows the repository rule's own modes
+(0644/0664/0755), so rules_python-bzlmod's zipapp (mostly toolchain files)
+still differs after the source change. Showing them needs writable tree
+files: sealing only the directories (which already prevents what sealing
+was introduced for — `pip` writing `__pycache__/` into a tree — since
+creating, removing and renaming entries needs the directory's write bit)
+and keeping the files' modes. An in-place rewrite of a tree file would
+then succeed and be detected afterwards (the tree link check after the
+process, the store's verification by the next command) instead of failing
+with `EACCES`, every repository would get a new identity once, and
+repository rules that copy trees would see writable copies. This is the
+same prevention-to-detection trade as option 3, for the repository store,
+and is left to a decision.
+
+## Relative symlinks in repository trees
+
+A repository's relative symlink (`bin/python3 -> python3.11`) is kept as a
+symlink in its tree, but the executor stages a link to the resolved tree
+file, so rules_python's zipper stores a file where genuine's sees the
+relative link through its sandbox symlink. See "Status" below.
+
+## Status
+
+See the end of this document for what is implemented and measured.
