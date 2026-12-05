@@ -41,6 +41,15 @@ chooses hardlinks because:
   distinct inodes" below);
 * no input byte is copied after the first time its content is seen.
 
+**Since B34 (docs/INPUT_MODES.md) a settled source file is staged as a link
+to the live file instead**, as genuine stages it, so a process sees the
+source's own mode, modification time and link; the snapshot guarantee is
+kept by verifying the file at staging and checking it after the process
+(a change fails the action). Blob staging stays for generated files, for
+sources modified less than 2 s before staging and for sources on
+filesystems stamped by another host's clock (`BAZEL_RS_LIVE_SOURCES=0`:
+every source, as before). What follows describes blob staging.
+
 Bytes from outside the cache (sources, external repositories) are copied into
 the store **once** (a streamed, digest-verified copy; the user's files are
 never linked, chmod'ed or otherwise touched). Files the cache already owns
@@ -345,10 +354,12 @@ never trusted, so every cache executes its actions once more; the keys stay
 
 ## Trade-offs and limits
 
-* Staged inputs are `0444`/`0555`, not the source's mode: a source `0644`
-  header reads as `0444` inside the action (Bazel: `0644`, writable under
-  local execution and processwrapper-sandbox, read-only mount under
-  linux-sandbox). Executable bits are unchanged and keyed. Actions that write
+* Staged blobs are `0444`/`0555`, not the source's mode: a source `0644`
+  header staged as a blob reads as `0444` inside the action (Bazel: `0644`,
+  writable under local execution and processwrapper-sandbox, read-only
+  mount under linux-sandbox). Since B34 settled sources are live links and
+  show their own modes (docs/INPUT_MODES.md); blobs remain for generated
+  files (Bazel: `0555` too) and for just-modified sources. Executable bits are unchanged and keyed. Actions that write
   their inputs in place fail (Bazel's sandboxes also forbid or discard this);
   so do metadata changes of a staged input (`touch`, `chmod`), which Bazel's
   hermetic sandbox also reports, while its symlinking sandboxes pass them on
@@ -373,7 +384,8 @@ never trusted, so every cache executes its actions once more; the keys stay
   namespace), so a background process the action started cannot change a
   published output whose digest this command and, through the persistent
   digest memo, later commands trust.
-* Inside the action every input is a regular file; Bazel's sandboxes show
+* Inside the action every input staged as a blob is a regular file (settled
+  sources are links to the live file since B34); Bazel's sandboxes show
   symlinks (a test's runfiles are symlinks since B15, to their staged exec
   paths and to live sources, docs/RUNFILES_TREES.md "Test runfiles") (a source directory's dangling symlinks stay symlinks,
   docs/SOURCE_DIRECTORIES.md). `readlink` of a published symlink output names a native path
@@ -503,8 +515,9 @@ local and processwrapper-sandbox): the runfiles are symlinks and every
 wrapper runs its sibling.
 
 Blob staging stays for everything else, where the digest guarantee needs a
-copy of the keyed bytes: workspace sources (live files a symlink would
-expose to edits during the build; genuine links them too — a declared
+copy of the keyed bytes: workspace sources that are not settled (settled
+ones are live links checked after the process since B34,
+docs/INPUT_MODES.md; before, every source was a blob — a declared
 difference since N36), published outputs (already store inodes) and every
 other path outside the repository tree stores (`REPOSITORY_TREE_STORES`; a
 repository rule's working area, a symlinked-in source directory).

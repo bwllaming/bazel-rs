@@ -6432,6 +6432,10 @@ fn stage_inputs_untimed(
                 }
                 for (file, input) in &directory.files {
                     let destination = name.join(file);
+                    // Blobs: the files of a real directory, as genuine's
+                    // execroot shows the source directory (regular files
+                    // and its links; tests/source_directories.rs
+                    // `view_local`), not links to each file.
                     stage_input_file(
                         cas,
                         root,
@@ -6441,7 +6445,7 @@ fn stage_inputs_untimed(
                         &mut staged,
                         &mut distinct,
                         kept,
-                        live_sources,
+                        false,
                     )?;
                 }
                 for (link, target) in &directory.dangling {
@@ -13998,6 +14002,126 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let executable = execute(&fixture.cache(), &action).unwrap();
         assert_eq!(fs::read_to_string(&executable.outputs[0]).unwrap(), "555\n");
         assert!(blob(&fixture, b"hello\n", 0o555).is_file());
+    }
+
+    /// Registers `root` in LIVE_SOURCE_ROOTS for one test: its sources are
+    /// staged as live links (stage_live_link) when settled.
+    struct LiveRoot(PathBuf);
+
+    impl LiveRoot {
+        fn register(root: &Path) -> Self {
+            LIVE_SOURCE_ROOTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(root.to_path_buf());
+            Self(root.to_path_buf())
+        }
+    }
+
+    impl Drop for LiveRoot {
+        fn drop(&mut self) {
+            LIVE_SOURCE_ROOTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|root| *root != self.0);
+        }
+    }
+
+    /// Moves `path`'s modification time 10 s back: a settled source for
+    /// stage_live_link (its change time does not matter there).
+    fn backdate(path: &Path) {
+        let then = SystemTime::now() - Duration::from_secs(10);
+        let since = then.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        let time = rustix::fs::Timespec {
+            tv_sec: i64::try_from(since.as_secs()).unwrap(),
+            tv_nsec: i64::from(since.subsec_nanos()),
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            path,
+            &rustix::fs::Timestamps {
+                last_access: time,
+                last_modification: time,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
+    }
+
+    /// B34 (docs/INPUT_MODES.md): a settled source is staged as a link to
+    /// the live file, so the process sees its own mode, and no store copy
+    /// is made; after the process the source must be unchanged: a change
+    /// time alone (`chmod` to the same mode) passes with the keyed content,
+    /// a write through the link fails the action (and, as on genuine,
+    /// reaches the source). A source modified within the racy margin is
+    /// staged as its read-only blob.
+    #[test]
+    fn settled_sources_are_live_links_checked_after_the_process() {
+        let fixture = Fixture::new();
+        let _live = LiveRoot::register(&fixture.0);
+        let mut action = fixture.action();
+        let source = action.inputs[0].0.to_path_buf();
+        backdate(&source);
+        action.command =
+            "test -L src/input && stat -L -c %a src/input > out/result && cat src/input >> out/result"
+                .into();
+        let linked = execute(&fixture.cache(), &action).unwrap();
+        assert_eq!(
+            fs::read_to_string(&linked.outputs[0]).unwrap(),
+            "644\nhello\n"
+        );
+        assert!(!blob(&fixture, b"hello\n", 0o444).exists());
+        // A change time alone keeps the keyed content.
+        action.command = "chmod 644 src/input && cat src/input > out/result".into();
+        execute(&fixture.cache(), &action).unwrap();
+        // A write through the link.
+        action.command = "printf x >> src/input && cat src/input > out/result".into();
+        let error = execute(&fixture.cache(), &action).unwrap_err();
+        assert!(
+            error.contains(
+                "action 'copy': input dependency src/input was modified during execution."
+            ),
+            "{error}"
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"hello\nx");
+        // Just modified: its blob.
+        action.command =
+            "test ! -L src/input && stat -c %a src/input > out/result && cat src/input >> out/result"
+                .into();
+        let blob_staged = execute(&fixture.cache(), &action).unwrap();
+        assert_eq!(
+            fs::read_to_string(&blob_staged.outputs[0]).unwrap(),
+            "444\nhello\nx"
+        );
+        assert!(blob(&fixture, b"hello\nx", 0o444).is_file());
+    }
+
+    /// A reused execution root keeps a live source link (reuse::reconcile:
+    /// a symlink whose text is the source's path) and the next action of
+    /// the mnemonic sees the same link.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reused_roots_keep_live_source_links() {
+        let fixture = Fixture::new();
+        let _live = LiveRoot::register(&fixture.0);
+        let mut action = fixture.action();
+        backdate(&action.inputs[0].0);
+        action.extra.mnemonic = "Live".into();
+        action.execution_info = BTreeSet::from(["no-sandbox".to_owned()]);
+        let _scope = StashScope::enter(&fixture.cache());
+        let kept = reuse::COUNTS[1].load(Ordering::Relaxed);
+        for id in ["first", "second"] {
+            action.id = id.into();
+            action.command =
+                format!("test -L src/input && cat src/input > out/result; echo {id} >> out/result");
+            let ran = execute(&fixture.cache(), &action).unwrap();
+            assert_eq!(
+                fs::read_to_string(&ran.outputs[0]).unwrap(),
+                format!("hello\n{id}\n")
+            );
+        }
+        assert!(reuse::COUNTS[1].load(Ordering::Relaxed) > kept);
+        drop(_scope);
     }
 
     #[test]

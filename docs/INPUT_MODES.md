@@ -103,16 +103,18 @@ staging:
   keyed digest (hashed by its change-time key, so the digest memo answers
   only for exactly the state that was hashed, never for a same-size rewrite
   that restored the mtime);
-* its state is **settled**: modification and change time at least the
-  digest memo's racy margin (2 s) older than the staging clock
-  (crate::digest_memo::settled);
+* it is **settled**: its modification time is at least the digest memo's
+  racy margin (2 s) older than the staging clock, and not in the future;
 * its filesystem stamps times from this host's clock (not NFS, SMB, FUSE,
   9p, Ceph, AFS or a cluster filesystem: statfs, as for reused execution
   roots, once per device).
 
-Otherwise it is staged as before, as its blob's hardlink. A content that
-changed since the key fails the action (`input '<path>' changed while it was
-being staged`), as a blob copy did.
+Otherwise it is staged as before, as its blob's hardlink: a source written
+in the last 2 s (just saved, just checked out), or one whose content changed
+since the key — then the keyed content's blob, if the store has it, keeps
+the snapshot as before, and otherwise its copy fails the action (`input
+'<path>' changed while it was being staged`), as before.
+`BAZEL_RS_LIVE_SOURCES=0` stages every source as its blob.
 
 After the process (and every process it left, docs/PROCESS_WRAPPER.md) the
 source path is checked like a repository tree link's file
@@ -141,15 +143,19 @@ error read exactly the keyed bytes of every live-linked source.
    (size, mtime, mode, inode, change time `C`), established by hashing that
    state or by the digest memo, which answers for a non-cache file only by
    its full stat key including the change time.
-2. `S` is settled: its mtime and change time are at least 2 s older than
-   the staging clock, on a filesystem stamped by this host's clock. Any
-   write to the inode after that (`write`, `truncate`, a shared writable
-   mapping) sets mtime and change time to the current time, which is later
-   than both, so it shows another mtime, whatever the timestamp
-   granularity up to 2 s. `chmod`, `chown`, `link`, `utimensat` (a forged
-   mtime) set the change time, which no unprivileged process can choose.
-   Replacing the path (rename over it, delete and recreate) gives another
-   inode at the path.
+2. `S` is settled: its mtime is at least 2 s older than the staging clock,
+   on a filesystem stamped by this host's clock. Any write to the inode
+   after that (`write`, `truncate`, a shared writable mapping) sets the
+   mtime to the current time, later than the staging clock, so it shows
+   another mtime whatever the timestamp granularity up to 2 s. `chmod`,
+   `chown`, `link` and `utimensat` (a forged mtime) set the change time to
+   the current time, which no unprivileged process can choose. Replacing the
+   path (rename over it, delete and recreate) gives another inode at the
+   path. (The change time need not be settled: a change of metadata alone
+   does not change the bytes, and a write shows in the mtime. Only a write
+   whose mtime is then forged back to `S`'s within the same timestamp tick
+   as the staging inspection would keep both times — a deliberate act, like
+   forging a blob's metadata, docs/HARDLINK_STAGING.md "Trade-offs".)
 3. After the process and all its descendants are gone, the path is
    inspected: the same inode in state `S` with change time `C` means no
    write, metadata change or replacement happened since staging, so every
@@ -233,4 +239,21 @@ relative link through its sandbox symlink. See "Status" below.
 
 ## Status
 
-See the end of this document for what is implemented and measured.
+Implemented: live source links (`stage_live_link`, `live_source`,
+`check_staged`; reused execution roots; Java and worker spawns; tool
+runfiles in actions). Not implemented, for a decision: genuine's repository
+modes ("Repository files") and the relative-symlink chain of repository and
+source symlinks ("Relative symlinks in repository trees": linking to the
+unresolved tree entry is cheap — the destination's path below
+`external/<repo>/` or `<x>.runfiles/<repo>/` names it, checked only when it
+differs from the resolved file's — but changes nothing a corpus project
+compares until the modes match too; a source symlink would need the
+planner to keep the unresolved path, which it resolves in
+crate::source_links).
+
+Tests: `tests/input_modes.rs` (CLI, both strategies, against the genuine
+receipt: every source's and the alias's mode, mtime and copies, link kind,
+and the tar and zip of the sources byte for byte), unit tests
+`settled_sources_are_live_links_checked_after_the_process`,
+`reused_roots_keep_live_source_links`; `tests/hardlink_staging.rs` and
+`tests/tree_executables.rs` now expect live links for settled sources.

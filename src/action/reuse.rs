@@ -533,7 +533,8 @@ pub(super) fn put(
 }
 
 /// What staging would place at a destination now: a symlink to this tree
-/// file, or a hardlink of this store file.
+/// file or live source (staging may still stage a source's blob instead,
+/// and then replaces the kept link), or a hardlink of this store file.
 enum Wanted {
     TreeLink(PathBuf),
     Blob(PathBuf),
@@ -551,14 +552,18 @@ fn wanted(
     inputs: &BTreeMap<PathBuf, Staged>,
     link_source_directories: bool,
 ) -> FxHashMap<PathBuf, Wanted> {
+    // `live`: a source may be a live link (crate::action stage_live_link;
+    // not the files of a source directory staged as a real directory).
     fn file<'a>(
         (cas, root): (&Path, &Path),
         destination: PathBuf,
         input: &'a Input,
+        live: bool,
         distinct: &mut DistinctInodes<'a>,
         wanted: &mut FxHashMap<PathBuf, Wanted>,
     ) {
-        let placed = if repository_tree_file(root, &input.path) || live_source(root, input) {
+        let placed = if repository_tree_file(root, &input.path) || live && live_source(root, input)
+        {
             Wanted::TreeLink(input.path.clone())
         } else {
             Wanted::Blob(match distinct.ordinal(input) {
@@ -573,7 +578,14 @@ fn wanted(
     for (name, staged) in inputs {
         match staged {
             Staged::File(input) => {
-                file((cas, root), name.clone(), input, &mut distinct, &mut wanted);
+                file(
+                    (cas, root),
+                    name.clone(),
+                    input,
+                    true,
+                    &mut distinct,
+                    &mut wanted,
+                );
             }
             Staged::Tree(tree) => {
                 for (path, input) in &tree.files {
@@ -581,6 +593,7 @@ fn wanted(
                         (cas, root),
                         name.join(path),
                         input,
+                        true,
                         &mut distinct,
                         &mut wanted,
                     );
@@ -593,6 +606,7 @@ fn wanted(
                         (cas, root),
                         name.join(path),
                         input,
+                        false,
                         &mut distinct,
                         &mut wanted,
                     );
