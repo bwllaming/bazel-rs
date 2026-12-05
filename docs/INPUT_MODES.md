@@ -208,9 +208,35 @@ binaries produced from 0444 blobs stay valid until their actions run again
 Per live-linked source and action: one `lstat` and a digest-memo lookup at
 staging, a `symlink`, one `lstat` after the process — in place of a blob
 validation (`lstat` + memo lookup), a `link` and an `lstat` of the link
-before and after. No store copy is ever made for a source, and the distinct
-inode copies (`cas/<digest>-<mode>.<n>`) are no longer needed for sources.
-Measurements: below.
+before and after. No store copy is ever made for a settled source, and the
+distinct inode copies (`cas/<digest>-<mode>.<n>`) are no longer needed for
+them.
+
+Measured on a private clone of ~/code (28fa7e13), private caches, cold
+`build` after a `build --nobuild` in the same fresh cache (repositories
+fetched, analysis done), `--jobs=8`, non-LTO release builds of main
+(0.5.9) and of this change, `BAZEL_RS_TIMING`; the shared host's load was
+uncontrolled:
+
+| target set | binary | build wall | user / sys | `PERF-STAGE staging` (summed over workers) | live links / blobs |
+|---|---|---|---|---|---|
+| `//src/beyondwork.ai/tools/oauth2token/...` (647 spawns) | 0.5.9 | 36.8 s, 37.1 s | 199 / 133 s, 199 / 133 s | 4.15 s, 4.11 s | 0 / 249,428 |
+| | B34 | 37.1 s, 37.5 s | 197 / 130 s, 200 / 138 s | 4.25 s, 4.07 s | 85 / 249,343 |
+| `//src/beyondwork.ai/bworker/...`¹ (8,064 spawns) | 0.5.9 | 264.2 s | 5,166 / 1,185 s | 44.6 s | 0 / 2,703,369 |
+| | B34 | 260.9 s | 5,032 / 1,174 s | 43.9 s | 16,412 / 2,686,957 |
+
+¹ without `//src/beyondwork.ai/bworker/docsfilter:docsfilter_test`.
+
+~/code's Go and TypeScript actions read few workspace sources directly
+(rules_js copies sources to the output tree first; Go actions mostly stage
+the SDK and generated archives), so the change is in the noise there. Per
+file, a live link cost ~6 µs to inspect and ~23 µs to create (bworker:
+`live_inspect` 0.095 s, `live_link` 0.374 s for 16,412), a blob
+~4 µs to ensure and ~4 µs to link; a `symlink` is about 1.5–2× a `link`
+on this overlay filesystem (20,000 each: 15–21 µs against 9–18 µs).
+Reused execution roots keep live links like tree links, so a C++ build
+that stages thousands of workspace headers per compile pays the creation
+once per reused root.
 
 ## Repository files
 
