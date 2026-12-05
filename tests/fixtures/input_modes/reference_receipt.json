@@ -28,6 +28,7 @@
     "tar_s_link.txt: mode=644 mtime=fixed uid_is_own=True",
     "tar_sha256: 9bfae20dea339dbe",
     "tar_sha256_by_mode_and_mtime: 2ad65e3f6d61d282",
+    "tar_sources_sha256: 29caa696991292d7",
     "test_runfile_alias.txt: lstat=symlink link=abs chain=abs mode=644 mtime=fixed",
     "test_runfile_gen.txt: lstat=symlink link=abs chain=- mode=555 mtime=recent",
     "test_runfile_r_664.txt: lstat=symlink link=abs chain=- mode=664 mtime=fixed",
@@ -61,7 +62,8 @@
     "zip_s664.txt: mode=100664",
     "zip_s755.sh: mode=100755",
     "zip_s_link.txt: mode=100644",
-    "zip_sha256: 36b676fab9ccb73c"
+    "zip_sha256: 36b676fab9ccb73c",
+    "zip_sources_sha256: 4ee21d46767989a7"
    ]
   },
   {
@@ -91,6 +93,7 @@
     "tar_s_link.txt: mode=644 mtime=fixed uid_is_own=True",
     "tar_sha256: 9bfae20dea339dbe",
     "tar_sha256_by_mode_and_mtime: 2ad65e3f6d61d282",
+    "tar_sources_sha256: 29caa696991292d7",
     "test_runfile_alias.txt: lstat=symlink link=abs chain=abs mode=644 mtime=fixed",
     "test_runfile_gen.txt: lstat=symlink link=abs chain=- mode=555 mtime=recent",
     "test_runfile_r_664.txt: lstat=symlink link=abs chain=- mode=664 mtime=fixed",
@@ -124,7 +127,8 @@
     "zip_s664.txt: mode=100664",
     "zip_s755.sh: mode=100755",
     "zip_s_link.txt: mode=100644",
-    "zip_sha256: 36b676fab9ccb73c"
+    "zip_sha256: 36b676fab9ccb73c",
+    "zip_sources_sha256: 4ee21d46767989a7"
    ]
   }
  ]

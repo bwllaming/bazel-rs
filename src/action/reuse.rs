@@ -250,6 +250,23 @@ fn clock_now() -> Option<(i64, i64)> {
 /// skew no margin bounds.
 #[cfg(target_os = "linux")]
 fn local_clock_filesystem(directory: &std::os::fd::OwnedFd) -> bool {
+    rustix::fs::fstatfs(directory).is_ok_and(|stat| local_clock_kind(&stat))
+}
+
+/// [`local_clock_filesystem`] of the filesystem holding `path` (crate::action
+/// stages a source as a live link only there, docs/INPUT_MODES.md).
+#[cfg(target_os = "linux")]
+pub(super) fn local_clock_path(path: &Path) -> bool {
+    rustix::fs::statfs(path).is_ok_and(|stat| local_clock_kind(&stat))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn local_clock_path(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn local_clock_kind(stat: &rustix::fs::StatFs) -> bool {
     const REMOTE: &[u64] = &[
         0x6969,      // NFS_SUPER_MAGIC
         0x517B,      // SMB_SUPER_MAGIC
@@ -265,11 +282,9 @@ fn local_clock_filesystem(directory: &std::os::fd::OwnedFd) -> bool {
         0x0116_1970, // GFS2_MAGIC
         0x0BD0_0BD0, // LUSTRE_SUPER_MAGIC
     ];
-    rustix::fs::fstatfs(directory).is_ok_and(|stat| {
-        #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
-        let kind = (stat.f_type as u64) & 0xFFFF_FFFF;
-        !REMOTE.contains(&kind)
-    })
+    #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
+    let kind = (stat.f_type as u64) & 0xFFFF_FFFF;
+    !REMOTE.contains(&kind)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -543,7 +558,7 @@ fn wanted(
         distinct: &mut DistinctInodes<'a>,
         wanted: &mut FxHashMap<PathBuf, Wanted>,
     ) {
-        let placed = if repository_tree_file(root, &input.path) {
+        let placed = if repository_tree_file(root, &input.path) || live_source(root, input) {
             Wanted::TreeLink(input.path.clone())
         } else {
             Wanted::Blob(match distinct.ordinal(input) {

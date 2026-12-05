@@ -5949,17 +5949,161 @@ fn stage_tree_link(
 /// Tree links staged from [`verified_tree_files`] (`PERF-STAGE staging`).
 static TREE_VERIFIED_HITS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether `input` is a file outside the cache — a workspace source, a
+/// local repository's file, what an `actions.symlink` alias of one resolves
+/// to — which staging presents as a link to the live file
+/// ([`stage_live_link`]).
+fn live_source(root: &Path, input: &Input) -> bool {
+    #[cfg(test)]
+    if !LIVE_SOURCE_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|live| input.path.starts_with(live))
+    {
+        return false;
+    }
+    live_sources_enabled() && input.path.is_absolute() && !input.path.starts_with(root)
+}
+
+/// `BAZEL_RS_LIVE_SOURCES=0` stages every source as its blob, as before
+/// live links (docs/INPUT_MODES.md).
+fn live_sources_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED
+        .get_or_init(|| std::env::var_os("BAZEL_RS_LIVE_SOURCES").is_none_or(|value| value != "0"))
+}
+
+/// Test seam: unit tests stage the sources below these directories as live
+/// links ([`live_source`]); every other source of a unit test keeps blob
+/// staging whatever its age, so tests of the blob mechanics do not depend
+/// on how long they take.
+#[cfg(test)]
+static LIVE_SOURCE_ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Whether the filesystem of device `device` (holding `path`) stamps times
+/// from this host's clock (reuse::local_clock_path), once per device.
+fn local_clock_device(device: u64, path: &Path) -> bool {
+    static DEVICES: OnceLock<RwLock<FxHashMap<u64, bool>>> = OnceLock::new();
+    let devices = DEVICES.get_or_init(Default::default);
+    if let Some(local) = devices
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&device)
+    {
+        return *local;
+    }
+    let local = reuse::local_clock_path(path);
+    devices
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(device, local);
+    local
+}
+
+/// Whether `metadata`'s modification time is at least the racy margin
+/// (crate::digest_memo::RACY_MARGIN) older than `start` (not in the
+/// future): any write from `start` on stamps a later one, at every
+/// timestamp granularity up to the margin.
+fn modified_before_margin(metadata: &fs::Metadata, start: SystemTime) -> bool {
+    u64::try_from(metadata.mtime())
+        .ok()
+        .and_then(|seconds| {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(
+                seconds,
+                u32::try_from(metadata.mtime_nsec().clamp(0, 999_999_999)).unwrap_or(0),
+            ))
+        })
+        .and_then(|time| time.checked_add(crate::digest_memo::RACY_MARGIN))
+        .is_some_and(|time| time <= start)
+}
+
+/// Stage `input`, a file outside the cache ([`live_source`]), as genuine's
+/// sandboxes and execroot symlink forest present a source: an absolute
+/// symlink to the live file, so the process sees the source's own mode,
+/// modification time and link (a tool copying or archiving its inputs —
+/// `cp -p`, tar, zip, wheel builders — records them as genuine's does; a
+/// store blob shows its read-only mode and creation time, B34,
+/// docs/INPUT_MODES.md). No store file is staged, so nothing the process
+/// does through the link can reach the store.
+///
+/// Only a settled file on a filesystem stamped by this host's clock is
+/// linked: it must hold the keyed size, mode and content now (hashed by its
+/// change-time key, like a tree file), with modification and change times
+/// at least the racy margin old, so any write while the process runs shows
+/// another modification time, and any other change another change time or
+/// inode. The check after the process ([`check_staged`]) treats the link
+/// like a tree link: the same inode unchanged, else the keyed content and
+/// mode at the path, else the action fails (`input dependency ... was
+/// modified during execution.`). Returns false, staging nothing, when the
+/// file is not the keyed one now, not settled, or its filesystem's clock is
+/// another host's: the caller stages its blob instead (the keyed content's
+/// blob keeps the snapshot of a source edited since the key, as before).
+fn stage_live_link(
+    input: &Input,
+    execroot: &Path,
+    destination: &Path,
+    staged: &mut Vec<StagedFile>,
+    kept: Option<&reuse::Placed>,
+) -> Result<bool, String> {
+    let mut clock = std::time::Instant::now();
+    let start = SystemTime::now();
+    // Anything but the keyed, settled file on a local-clock filesystem
+    // stages the blob: the keyed content's blob, when the store has it,
+    // keeps the snapshot of a source edited since the key (as before
+    // live links), else its copy fails as changed.
+    let Ok((metadata, directory)) = tree_file_metadata(&input.path) else {
+        return Ok(false);
+    };
+    if !metadata.is_file()
+        || metadata.size() != input.size
+        || metadata.permissions().mode() & 0o7777 != input.mode
+        || !modified_before_margin(&metadata, start)
+        || !local_clock_device(metadata.dev(), &input.path)
+    {
+        return Ok(false);
+    }
+    let Ok((digest, metadata)) = hash_file_from(&input.path, metadata, false, false) else {
+        return Ok(false);
+    };
+    if digest != input.digest {
+        return Ok(false);
+    }
+    staging_part(PART_LIVE_INSPECT, &mut clock);
+    // A reused execution root's symlink with the source's path as its text
+    // (reuse::reconcile) is the link made now.
+    if !matches!(kept, Some(reuse::Placed::TreeLink(_))) {
+        let target = execroot.join(destination);
+        if let Some(parent) = target.parent() {
+            ensure_directory(parent)?;
+        }
+        staging_part(PART_DIRECTORIES, &mut clock);
+        std::os::unix::fs::symlink(&input.path, &target)
+            .map_err(|e| io_error("cannot link", &target, e))?;
+        staging_part(PART_LIVE_LINK, &mut clock);
+    }
+    staged.push(StagedFile {
+        destination: destination.to_path_buf(),
+        blob: input.path.clone(),
+        state: inode_state(&metadata),
+        tree_link: Some(input.digest),
+        ctime: (metadata.ctime(), metadata.ctime_nsec()),
+        tree_directory: directory,
+    });
+    Ok(true)
+}
+
 /// Staging totals of this process, reported under `BAZEL_RS_TIMING`
 /// ([`report_staging`]): calls of [`stage_inputs`], their summed wall time
 /// (over all workers) in microseconds, and the files staged as links into
-/// repository trees and as store blobs.
-static STAGING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// repository trees, as store blobs and as live source links.
+static STAGING: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Summed microseconds of staging's parts ([`report_staging`]): the
 /// directories, the repository tree links (link, inspection), the store
 /// blobs (ensure, link, inspection), the inspection after the process and
 /// the execution root's removal.
-static STAGING_PARTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+static STAGING_PARTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 const PART_DIRECTORIES: usize = 0;
 const PART_TREE_LINK: usize = 1;
 const PART_TREE_INSPECT: usize = 2;
@@ -5977,6 +6121,9 @@ const PART_RECORD: usize = 10;
 /// Binding the staged repositories' names beside their trees
 /// (sibling_names).
 const PART_NAMES: usize = 11;
+/// Live source links ([`stage_live_link`]): the inspection, the link.
+const PART_LIVE_INSPECT: usize = 12;
+const PART_LIVE_LINK: usize = 13;
 
 /// Adds the time since `clock` to staging part `part`, and resets `clock`.
 fn staging_part(part: usize, clock: &mut std::time::Instant) {
@@ -5994,9 +6141,9 @@ pub fn report_staging() {
     if !crate::diagnostic_switch(std::env::var_os("BAZEL_RS_TIMING")) {
         return;
     }
-    let [calls, micros, links, blobs] = STAGING.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let [calls, micros, links, blobs, live] = STAGING.each_ref().map(|n| n.load(Ordering::Relaxed));
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE staging {:.3}s calls={calls} tree_links={links} (verified before: {}) blobs={blobs}",
+        "PERF-STAGE staging {:.3}s calls={calls} tree_links={links} (verified before: {}) blobs={blobs} live_links={live}",
         micros as f64 / 1e6,
         TREE_VERIFIED_HITS.load(Ordering::Relaxed)
     ));
@@ -6014,7 +6161,7 @@ pub fn report_staging() {
         .each_ref()
         .map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s names={:.3}s (bound {}, not persisted after a rebind {})",
+        "PERF-STAGE parts directories={:.3}s tree_link={:.3}s tree_inspect={:.3}s blob_ensure={:.3}s blob_link={:.3}s blob_inspect={:.3}s check={:.3}s remove={:.3}s reconcile={:.3}s (plan={:.3}s) record={:.3}s names={:.3}s (bound {}, not persisted after a rebind {}) live_inspect={:.3}s live_link={:.3}s",
         parts[0],
         parts[1],
         parts[2],
@@ -6028,7 +6175,9 @@ pub fn report_staging() {
         parts[10],
         parts[11],
         sibling_names::BOUND.load(Ordering::Relaxed),
-        sibling_names::REBOUND.load(Ordering::Relaxed)
+        sibling_names::REBOUND.load(Ordering::Relaxed),
+        parts[12],
+        parts[13],
     ));
     let [setup, prepare, lock, check, hits, misses] =
         CHECKS.each_ref().map(|n| n.load(Ordering::Relaxed));
@@ -6074,12 +6223,25 @@ fn stage_input_file<'a>(
     staged: &mut Vec<StagedFile>,
     distinct: &mut DistinctInodes<'a>,
     kept: Option<&reuse::Kept>,
+    live: bool,
 ) -> Result<(), String> {
-    let kept = kept.and_then(|kept| kept.get(destination));
+    let mut kept = kept.and_then(|kept| kept.get(destination));
     if repository_tree_file(root, &input.path) {
         STAGING[2].fetch_add(1, Ordering::Relaxed);
         stage_tree_link(input, execroot, destination, staged, kept)
     } else {
+        if live && live_source(root, input) {
+            if stage_live_link(input, execroot, destination, staged, kept)? {
+                STAGING[4].fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            // The blob instead: a reused root's live link goes.
+            if let Some(reuse::Placed::TreeLink(_)) = kept {
+                let target = execroot.join(destination);
+                fs::remove_file(&target).map_err(|e| io_error("cannot remove", &target, e))?;
+                kept = None;
+            }
+        }
         STAGING[3].fetch_add(1, Ordering::Relaxed);
         stage_file(
             cas,
@@ -6106,8 +6268,9 @@ fn stage_inputs(
     root: &Path,
     inputs: &BTreeMap<PathBuf, Staged>,
     execroot: &Path,
+    live_sources: bool,
 ) -> Result<Staging, String> {
-    stage_inputs_kept(cas, root, inputs, execroot, None, false)
+    stage_inputs_kept(cas, root, inputs, execroot, None, false, live_sources)
 }
 
 /// [`stage_inputs`] into a reused execution root holding `kept`
@@ -6125,9 +6288,18 @@ fn stage_inputs_kept(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
+    live_sources: bool,
 ) -> Result<Staging, String> {
     let clock = std::time::Instant::now();
-    let staged = stage_inputs_untimed(cas, root, inputs, execroot, kept, link_source_directories);
+    let staged = stage_inputs_untimed(
+        cas,
+        root,
+        inputs,
+        execroot,
+        kept,
+        link_source_directories,
+        live_sources,
+    );
     STAGING[0].fetch_add(1, Ordering::Relaxed);
     STAGING[1].fetch_add(
         u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -6204,6 +6376,7 @@ fn stage_inputs_untimed(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
+    live_sources: bool,
 ) -> Result<Staging, String> {
     let _ensured = EnsuredDirectories::enter();
     let mut staged = Vec::new();
@@ -6221,6 +6394,7 @@ fn stage_inputs_untimed(
                     &mut staged,
                     &mut distinct,
                     kept,
+                    live_sources,
                 )?
             }
             Staged::Tree(tree) => {
@@ -6239,6 +6413,7 @@ fn stage_inputs_untimed(
                         &mut staged,
                         &mut distinct,
                         kept,
+                        live_sources,
                     )?;
                 }
             }
@@ -6266,6 +6441,7 @@ fn stage_inputs_untimed(
                         &mut staged,
                         &mut distinct,
                         kept,
+                        live_sources,
                     )?;
                 }
                 for (link, target) in &directory.dangling {
@@ -7873,7 +8049,7 @@ pub fn stage_content_inputs(
         validate_relative(destination)?;
         staged.insert(destination.clone(), input.0.clone());
     }
-    stage_inputs(&cas, &root, &staged, execroot)?;
+    stage_inputs(&cas, &root, &staged, execroot, false)?;
     Ok(())
 }
 
@@ -8054,7 +8230,8 @@ pub fn stage_test_inputs(
             }
         }
     }
-    let names = stage_inputs(&cas, &root, &staged, execroot)?.names;
+    // (Its live sources are linked below and checked by the test runner.)
+    let names = stage_inputs(&cas, &root, &staged, execroot, false)?.names;
     drop(staged);
     let mut sources = Vec::with_capacity(live.len() + 1);
     sources.push(LiveInput {
@@ -9430,6 +9607,7 @@ pub fn execute_with_remote(
             &execroot,
             kept.as_ref(),
             link_source_directories,
+            true,
         )?
     } else {
         Staging::default()

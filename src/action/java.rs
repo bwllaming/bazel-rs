@@ -267,7 +267,7 @@ pub(super) fn run(
             )?;
             (result, "worker", execroot.to_path_buf(), false, false)
         } else {
-            let staged = stage_inputs(cas, root, &view.inputs, execroot)?;
+            let staged = stage_inputs(cas, root, &view.inputs, execroot, true)?;
             for (path, content) in &attempt.extra.param_files {
                 write_file(&execroot.join(path), content, 0)?;
             }
@@ -440,7 +440,7 @@ fn run_worker(
         .map_err(|error| format!("action '{}' failed: {error}", attempt.id))?;
     let worker_root = lease.execroot().to_path_buf();
     clear_directory(&worker_root)?;
-    let staged = stage_inputs(cas, root, &view.inputs, &worker_root)?;
+    let staged = stage_inputs(cas, root, &view.inputs, &worker_root, true)?;
     for (path, content) in &attempt.extra.param_files {
         write_file(&worker_root.join(path), content, 0)?;
     }

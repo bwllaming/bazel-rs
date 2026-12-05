@@ -106,6 +106,25 @@ def main():
             for info in z.infolist():
                 lines.append(f"zip_{info.filename}: mode={info.external_attr >> 16:o}")
         lines.append("zip_sha256: " + hashlib.sha256(open(zip_path, "rb").read()).hexdigest()[:16])
+    if tar_path and zip_path:
+        # The same archives of the sources alone (their bytes are compared
+        # whole: modes and mtimes included).
+        sources = [key for key in archived if key.startswith("s")]
+        scratch = tempfile.mkdtemp()
+        tar_sources, zip_sources = os.path.join(scratch, "s.tar"), os.path.join(scratch, "s.zip")
+        with tarfile.open(tar_sources, "w", format=tarfile.GNU_FORMAT, dereference=True) as tar:
+            for key in sources:
+                info = tar.gettarinfo(os.path.join(base, paths[key]), arcname=key)
+                info.mtime = int(info.mtime)
+                with open(os.path.join(base, paths[key]), "rb") as f:
+                    tar.addfile(info, f)
+        with zipfile.ZipFile(zip_sources, "w") as z:
+            for key in sources:
+                z.write(os.path.join(base, paths[key]), arcname=key)
+        for name, path in (("tar", tar_sources), ("zip", zip_sources)):
+            lines.append(f"{name}_sources_sha256: "
+                         + hashlib.sha256(open(path, "rb").read()).hexdigest()[:16])
+        shutil.rmtree(scratch)
     text = "".join(line + "\n" for line in lines)
     sys.stdout.write(text)
     if out != "-":
