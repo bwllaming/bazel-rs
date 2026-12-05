@@ -5691,10 +5691,11 @@ struct StagedFile {
     destination: PathBuf,
     blob: PathBuf,
     state: InodeState,
-    /// A link to a repository tree's file ([`stage_tree_link`]): the keyed
-    /// digest, which that path must still hold after the process (with the
-    /// mode in `state`); the file is never removed. `None` for a `cas/`
-    /// blob, which a modification removes.
+    /// A link to a repository tree's file ([`stage_tree_link`]) or to a live
+    /// source ([`stage_live_link`]; `blob` is then the source's path): the
+    /// keyed digest, which that path must still hold after the process
+    /// (with the mode in `state`); the file is never removed. `None` for a
+    /// `cas/` blob, which a modification removes.
     tree_link: Option<Sha256Digest>,
     /// A tree file's change time as staged (compared after the process);
     /// unused for a blob, whose change time every link moves.
