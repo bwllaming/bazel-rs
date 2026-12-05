@@ -1,0 +1,5 @@
+module(name = "input_modes")
+
+modes_repo = use_repo_rule("//:repo.bzl", "modes_repo")
+
+modes_repo(name = "ext")

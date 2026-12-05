@@ -1,0 +1,70 @@
+load(":defs.bzl", "alias", "inputs", "probe_test", "runner", "tree", "unresolved")
+
+exports_files(["probe.py"])
+
+# Sources: capture.py gives them their modes (0644, 0664, 0755, 0444) and the
+# modification time 1000000000; s_link.txt is a relative symlink to s644.txt.
+SOURCES = [
+    "s644.txt",
+    "s664.txt",
+    "s755.sh",
+    "s444.txt",
+    "s_link.txt",
+]
+
+REPO = [
+    "@ext//:r_file.txt",
+    "@ext//:r_exec.sh",
+    "@ext//:r_664.txt",
+    "@ext//:r_link.txt",
+]
+
+genrule(
+    name = "gen",
+    outs = ["gen.txt"],
+    cmd = "echo gen > $@",
+)
+
+tree(name = "tree")
+
+alias(
+    name = "alias",
+    src = "s644.txt",
+)
+
+unresolved(name = "ulink")
+
+FILES = SOURCES + REPO + [
+    ":gen",
+    ":tree",
+    ":alias",
+]
+
+# An action's inputs (with an unresolved symlink); the action also copies
+# them with cp and cp -p and archives the sources and repository files with
+# tar and zip.
+inputs(
+    name = "input_probe",
+    archived = SOURCES + REPO,
+    data = FILES,
+    symlink = ":ulink",
+)
+
+# A tool's runfiles in an action.
+runner(
+    name = "runner",
+    data = FILES,
+)
+
+genrule(
+    name = "tool_probe",
+    outs = ["tool_probe.txt"],
+    cmd = "$(execpath :runner) $@",
+    tools = [":runner"],
+)
+
+# A test's runfiles.
+probe_test(
+    name = "probe_test",
+    data = FILES,
+)
