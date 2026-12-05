@@ -756,3 +756,8 @@ target (`false` -> `true`). The remaining mismatches, all documented above
 | default, local | `source_writable` | `yes` | `no` |
 | default, local | `virtual_lstat` | `symbolic link` | `regular file` |
 | default | `source_lstat` | `symbolic link` | `regular file` |
+
+Since B34 (docs/INPUT_MODES.md) a settled source header is a live link, so
+these four observations now equal Bazel's for it (`source_mode` the
+source's `644`, `source_writable` `yes`, `source_lstat` and `virtual_lstat`
+`symbolic link`; tests/hardlink_staging.rs waits for the source to settle).
