@@ -14050,8 +14050,10 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
 
     /// Registers `root` in LIVE_SOURCE_ROOTS for one test: its sources are
     /// staged as live links (stage_live_link) when settled.
+    #[cfg(target_os = "linux")]
     struct LiveRoot(PathBuf);
 
+    #[cfg(target_os = "linux")]
     impl LiveRoot {
         fn register(root: &Path) -> Self {
             LIVE_SOURCE_ROOTS
@@ -14062,6 +14064,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl Drop for LiveRoot {
         fn drop(&mut self) {
             LIVE_SOURCE_ROOTS
@@ -14073,6 +14076,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
 
     /// Moves `path`'s modification time 10 s back: a settled source for
     /// stage_live_link (its change time does not matter there).
+    #[cfg(target_os = "linux")]
     fn backdate(path: &Path) {
         let then = SystemTime::now() - Duration::from_secs(10);
         let since = then.duration_since(SystemTime::UNIX_EPOCH).unwrap();
@@ -14098,7 +14102,9 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
     /// time alone (`chmod` to the same mode) passes with the keyed content,
     /// a write through the link fails the action (and, as on genuine,
     /// reaches the source). A source modified within the racy margin is
-    /// staged as its read-only blob.
+    /// staged as its read-only blob. Linux only: live links are off on macOS
+    /// (`local_clock_path`), and the command uses GNU `stat -c`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn settled_sources_are_live_links_checked_after_the_process() {
         let fixture = Fixture::new();
