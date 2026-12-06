@@ -281,6 +281,9 @@ fn local_clock_kind(stat: &rustix::fs::StatFs) -> bool {
         0x7461_636F, // OCFS2_SUPER_MAGIC
         0x0116_1970, // GFS2_MAGIC
         0x0BD0_0BD0, // LUSTRE_SUPER_MAGIC
+        0x786F_4256, // VBOXSF_SUPER_MAGIC (VirtualBox shared folders)
+        0x4750_4653, // GPFS_SUPER_MAGIC
+        0x1983_0326, // BeeGFS
     ];
     #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
     let kind = (stat.f_type as u64) & 0xFFFF_FFFF;

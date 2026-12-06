@@ -45,10 +45,12 @@ chooses hardlinks because:
 to the live file instead**, as genuine stages it, so a process sees the
 source's own mode, modification time and link; the snapshot guarantee is
 kept by verifying the file at staging and checking it after the process
-(a change fails the action). Blob staging stays for generated files, for
-sources modified less than 2 s before staging and for sources on
-filesystems stamped by another host's clock (`BAZEL_RS_LIVE_SOURCES=0`:
-every source, as before). What follows describes blob staging.
+(a change, or another inode at its path, fails the action). Blob staging
+stays for generated files, for sources modified less than 2 s before
+staging, for sources on filesystems stamped by another host's clock, and
+under the `sandboxed` strategy for sources below a root the sandbox lets
+the spawn write, such as `/tmp` (`BAZEL_RS_LIVE_SOURCES=0`: every source,
+as before). What follows describes blob staging.
 
 Bytes from outside the cache (sources, external repositories) are copied into
 the store **once** (a streamed, digest-verified copy; the user's files are
@@ -613,7 +615,7 @@ memo's racy margin (2 s) older than the clock read afterwards — so a later
 change stamps another time even on filesystems rounding times to the second
 (ext3, 128-byte ext4 inodes, HFS+, FAT) — and none on filesystems stamping
 from another host's clock (NFS, SMB/CIFS, FUSE/virtiofs, 9p, Ceph, AFS,
-cluster filesystems: statfs), with
+VirtualBox shared folders, cluster filesystems: statfs), with
 the exact listing of those holding nothing but placed files and the
 directories above them (directories holding a staged symlink — a linked
 source directory, an unresolved symlink input, a dangling link — are listed

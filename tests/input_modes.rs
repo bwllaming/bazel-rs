@@ -8,6 +8,11 @@
 //! sources are byte for byte genuine's. bazel-rs staged read-only store
 //! blobs (0444/0555, the blob's creation time).
 //!
+//! Under `sandboxed` the workspace lies below a root the sandbox lets the
+//! spawn write (`/tmp`, or granted with `--sandbox_writable_path`), so
+//! there its sources stay read-only blobs in actions and tool runfiles
+//! (review F2); the standalone row is compared with genuine's.
+//!
 //! Compared per line: the mode and mtime columns (and the copies') for
 //! every source, alias, generated and tree file; the link kind for the
 //! sources and the alias (genuine: symlinks everywhere). Declared
@@ -137,16 +142,19 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
     for (index, strategy) in ["standalone", "sandboxed"].into_iter().enumerate() {
         seed_module_archives(&ws.path().join(strategy), TOOLCHAIN_CLOSURE_ARCHIVES);
         let registry = builtin_registry_flag();
-        let output = ws.run(
-            strategy,
-            &[
-                "test",
-                &registry,
-                &format!("--spawn_strategy={strategy}"),
-                "--test_output=all",
-                "//:all",
-            ],
-        );
+        // Under `sandboxed` the workspace lies below a root the sandbox lets
+        // the spawn write (`/tmp` here, else granted explicitly), so its
+        // sources stay read-only blobs in actions (live_link_allowed).
+        let writable = format!("--sandbox_writable_path={}", ws.path().display());
+        let mut args = vec!["test", &registry, "--test_output=all"];
+        let strategy_flag = format!("--spawn_strategy={strategy}");
+        args.push(&strategy_flag);
+        let sandboxed = strategy == "sandboxed";
+        if sandboxed {
+            args.push(&writable);
+        }
+        args.push("//:all");
+        let output = ws.run(strategy, &args);
         let mut text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -169,7 +177,29 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
         let genuine = columns(&genuine);
         let native = columns(&text.lines().collect::<Vec<_>>());
         let mut compared = 0;
+        let mut blobs = 0;
         for (key, expected) in &genuine {
+            // A source (or the alias) in an action or a tool's runfiles of a
+            // sandboxed spawn: its blob (test runfiles link live sources
+            // under every strategy, B15).
+            if sandboxed
+                && (key.starts_with("input_") || key.starts_with("tool_runfile_"))
+                && ["_s", "_alias"].iter().any(|part| key.contains(part))
+            {
+                let found = &native[key];
+                assert_eq!(found["lstat"], "file", "{strategy} {key}");
+                let executable = key.ends_with(".sh");
+                assert_eq!(
+                    found["mode"],
+                    if executable { "555" } else { "444" },
+                    "{strategy} {key}"
+                );
+                blobs += 1;
+                continue;
+            }
+            if sandboxed && (key.starts_with("tar_") || key.starts_with("zip_")) {
+                continue;
+            }
             let repository = ["input_r_", "tool_runfile_r_", "test_runfile_r_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix));
@@ -206,6 +236,102 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
                 compared += 1;
             }
         }
-        assert_eq!(compared, 49, "{strategy}");
+        if sandboxed {
+            assert_eq!((compared, blobs), (25, 12), "{strategy}");
+        } else {
+            assert_eq!(compared, 49, "{strategy}");
+        }
     }
+}
+
+/// A sandboxed spawn whose workspace lies below a root the sandbox lets it
+/// write (here granted with `--sandbox_writable_path`; `/tmp`, TMPDIR and
+/// `/dev/shm` are such roots too) sees its settled sources as read-only
+/// blobs, so a write to one is refused (`EACCES`) instead of editing the
+/// user's file through a live link; under `standalone` the same source is a
+/// live link, as on genuine (docs/INPUT_MODES.md, "Sandboxed spawns").
+#[test]
+fn sandboxed_spawns_get_blobs_of_sources_below_writable_roots() {
+    let ws = Workspace(
+        tempfile::Builder::new()
+            .prefix("input-modes-writable-")
+            .tempdir_in(crate::test_temp::root())
+            .unwrap(),
+    );
+    fs::write(
+        ws.path().join("MODULE.bazel"),
+        "module(name = \"writable\")\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.path().join("BUILD.bazel"),
+        r#"genrule(
+    name = "kind",
+    srcs = ["src.txt"],
+    outs = ["kind.txt"],
+    cmd = "if [ -L $< ]; then echo link; else echo file; fi > $@",
+)
+
+genrule(
+    name = "write",
+    srcs = ["src.txt"],
+    outs = ["write.txt"],
+    cmd = "if [ -L $< ]; then echo link; else echo file; fi > $@; if (printf x >> $<) 2>/dev/null; then echo wrote >> $@; else echo refused >> $@; fi",
+)
+"#,
+    )
+    .unwrap();
+    let source = ws.path().join("src.txt");
+    fs::write(&source, "source\n").unwrap();
+    // Settled: a modification time older than the racy margin.
+    let old = rustix::fs::Timespec {
+        tv_sec: FIXED,
+        tv_nsec: 0,
+    };
+    rustix::fs::utimensat(
+        rustix::fs::CWD,
+        &source,
+        &rustix::fs::Timestamps {
+            last_access: old,
+            last_modification: old,
+        },
+        rustix::fs::AtFlags::empty(),
+    )
+    .unwrap();
+    // Root writes read-only files.
+    if fs::metadata("/proc/self").is_ok_and(|metadata| {
+        use std::os::unix::fs::MetadataExt as _;
+        metadata.uid() == 0
+    }) {
+        return;
+    }
+    let registry = builtin_registry_flag();
+    let writable = format!("--sandbox_writable_path={}", ws.path().display());
+    let build = |cache: &str, args: &[&str]| -> String {
+        seed_module_archives(&ws.path().join(cache), TOOLCHAIN_CLOSURE_ARCHIVES);
+        let mut argv = vec!["build", &registry];
+        argv.extend_from_slice(args);
+        let output = ws.run(cache, &argv);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{cache}: {stderr}");
+        let info = ws.run(cache, &["info", &registry, "bazel-bin"]);
+        String::from_utf8(info.stdout).unwrap().trim().to_owned() + "|" + &stderr
+    };
+    let sandboxed = build(
+        "sandboxed",
+        &["--spawn_strategy=sandboxed", &writable, "//:write"],
+    );
+    let (bin, stderr) = sandboxed.split_once('|').unwrap();
+    assert!(stderr.contains("sandboxed)"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(Path::new(bin).join("write.txt")).unwrap(),
+        "file\nrefused\n"
+    );
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source\n");
+    let standalone = build("standalone", &["--spawn_strategy=standalone", "//:kind"]);
+    let (bin, _) = standalone.split_once('|').unwrap();
+    assert_eq!(
+        fs::read_to_string(Path::new(bin).join("kind.txt")).unwrap(),
+        "link\n"
+    );
 }

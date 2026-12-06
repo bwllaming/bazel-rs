@@ -6055,13 +6055,15 @@ fn modified_before_margin(metadata: &fs::Metadata, start: SystemTime) -> bool {
 ///
 /// Only a settled file on a filesystem stamped by this host's clock is
 /// linked: it must hold the keyed size, mode and content now (hashed by its
-/// change-time key, like a tree file), with modification and change times
-/// at least the racy margin old, so any write while the process runs shows
-/// another modification time, and any other change another change time or
-/// inode. The check after the process ([`check_staged`]) treats the link
-/// like a tree link: the same inode unchanged, else the keyed content and
-/// mode at the path, else the action fails (`input dependency ... was
-/// modified during execution.`). Returns false, staging nothing, when the
+/// change-time key, like a tree file), with a modification time at least
+/// the racy margin old ([`modified_before_margin`]; the change time need
+/// not be settled), so any write while the process runs shows another
+/// modification time, and any metadata change another change time. The
+/// check after the process ([`check_staged`]) requires the staged inode
+/// ([`StagedFile::live`]): unchanged, or with a new change time alone and
+/// still the keyed content and mode; another state, another inode or none
+/// fails the action (`input dependency ... was modified during
+/// execution.`). Returns false, staging nothing, when the
 /// file is not the keyed one now, not settled, or its filesystem's clock is
 /// another host's: the caller stages its blob instead (the keyed content's
 /// blob keeps the snapshot of a source edited since the key, as before).

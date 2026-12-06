@@ -106,8 +106,11 @@ staging:
 * it is **settled**: its modification time is at least the digest memo's
   racy margin (2 s) older than the staging clock, and not in the future;
 * its filesystem stamps times from this host's clock (not NFS, SMB, FUSE,
-  9p, Ceph, AFS or a cluster filesystem: statfs, as for reused execution
-  roots, once per device).
+  9p, Ceph, AFS, VirtualBox shared folders or a cluster filesystem — OCFS2,
+  GFS2, Lustre, GPFS, BeeGFS: statfs, as for reused execution roots, once
+  per device);
+* under the `sandboxed` strategy, it lies below no root the sandbox lets the
+  spawn write ("Sandboxed spawns" below).
 
 Otherwise it is staged as before, as its blob's hardlink: a source written
 in the last 2 s (just saved, just checked out), or one whose content changed
@@ -121,9 +124,33 @@ source path is checked like a repository tree link's file
 (`check_staged`): the same inode in the staged state (size, mtime, mode)
 with the staged change time is unchanged; another state of it fails the
 action with genuine's `input dependency <path> was modified during
-execution.`; a change time alone (a tool hardlinked or `chmod`ed and
-restored it) or another file at the path (an editor's atomic save) is
-accepted only when the path holds the keyed content and mode, hashed anew.
+execution.`; so does another inode at the path, or none, even when it
+holds the keyed content (review F1: between staging and the check the
+process may have read other bytes — `git stash` and `pop`, a checkout and
+back, `rebase --autostash`, an editor's save and undo — and the result
+would be cached under the key of the bytes it did not read, also in disk
+and remote caches). Only a change time alone on the staged inode (a tool
+hardlinked it under `standalone`, or `chmod`ed and restored it) is accepted
+when the file still holds the keyed content and mode, hashed anew
+(`StagedFile::live`; repository tree links keep accepting a replaced file
+with the keyed content: a republished tree replaces every inode).
+
+**Sandboxed spawns** (review F2). The Landlock sandbox lets a spawn write
+`/tmp`, its TMPDIR, `/dev`, `/dev/shm`, TEST_TMPDIR and every
+`--sandbox_writable_path`/`--sandbox_tmpfs_path` (crate::sandbox
+`landlock_config`). A live link to a source below one of them would let a
+sandboxed action edit the user's file, where the read-only blob made the
+write fail with `EACCES`. So under the `sandboxed` strategy (and for
+sandboxed persistent workers and Java spawns) a source below any of those
+roots, or their resolved paths (crate::sandbox `writable_roots`), keeps blob
+staging (`live_link_allowed`; reused execution roots predict the same). The
+namespace backend takes the same set, conservatively: its hermetic `/tmp`
+mounts sources back read-only. A workspace below `/tmp` — the OSS corpus on
+this host — therefore shows the blobs' 0444/0555 under `sandboxed`, the
+default strategy (genuine's `processwrapper-sandbox` shows the sources'
+modes); `standalone` and `processwrapper-sandbox` link them. Test runfiles
+of sources stay live links under every strategy (B15, unchanged by this
+change; a sandboxed test can write such a source below `/tmp` as before).
 
 Everything else is unchanged: generated files and tree files stay blob
 hardlinks (genuine shows 0555 and the write time for them too), repository
@@ -161,12 +188,13 @@ error read exactly the keyed bytes of every live-linked source.
    write, metadata change or replacement happened since staging, so every
    read the process made returned the keyed bytes. Any other observation
    either fails the action (no output is published and nothing is cached)
-   or, for a change time alone or a new inode, requires the path to hold the
-   keyed content and mode now — the case of an atomic save with identical
-   bytes, or of a `link`/`chmod`-and-restore by the tool. (A tool that
-   rewrote the file and wrote the original bytes back would pass this
-   check; that is a deliberate act on its own input, as forging a blob's
-   metadata is today.)
+   or, for a change time alone on the same inode, requires the file to hold
+   the keyed content and mode now (a `link` or `chmod`-and-restore by the
+   tool). Another inode at the path, or none, always fails: the process may
+   have read the bytes of whatever stood there in between. (A tool that
+   rewrote the staged inode in place and wrote the original bytes back
+   would pass; that is a deliberate act on its own input, as forging a
+   blob's metadata is today.)
 4. Reads happen only while the process runs: the supervisor reaps every
    descendant before the check, so nothing reads the source after it.
 
@@ -182,13 +210,28 @@ What changes for users:
   hold an entry for content the action did not read;
   `--guard_against_concurrent_changes=lite` only keeps such results out of
   the remote cache).
+* **Edits during a build fail more often.** A source edited between its
+  key and its staging falls back to blob staging; the keyed bytes' blob
+  keeps the old snapshot only when the store already has it. Before, every
+  staging of a source created that blob, so it usually existed (from an
+  earlier action or build) and such an edit went unnoticed; live-linked
+  sources create none, so the fallback now usually has to copy the edited
+  file and fails with `input '<path>' changed while it was being staged`.
+  An atomic save with identical bytes while an action runs fails that
+  action too (F1).
 * **An action can reach the source through the link**, as on genuine:
-  under `standalone` (and in the Landlock sandbox when the workspace lies
-  below a writable root such as `/tmp`) a write through the link changes
-  the user's file instead of failing with `EACCES` on a blob, and
-  `chmod`/`touch` change it under every strategy (Landlock does not
-  restrict metadata operations); each of these then fails the action.
-  Outside writable roots the sandbox denies the write as before.
+  under `standalone` and `processwrapper-sandbox` a write through the link
+  changes the user's file instead of failing with `EACCES` on a blob, and
+  `chmod`/`touch` change it under every strategy that links it (Landlock
+  does not restrict metadata operations); each of these then fails the
+  action. Under `sandboxed` no source below a writable root is linked
+  ("Sandboxed spawns"), and every other source lies outside the sandbox's
+  writable set, so a write is denied as before.
+* **Persistent workers** outlive the check after each request: a worker
+  that reads an input after it answered is not covered (as for repository
+  tree links); its next request stages and checks its inputs again.
+* **macOS and other hosts**: live links are off (the filesystem clock check
+  is Linux-only, reuse `local_clock_path`); sources stay blobs.
 * The store is never written through a staged source: no store file is
   staged for it.
 
@@ -253,8 +296,11 @@ then succeed and be detected afterwards (the tree link check after the
 process, the store's verification by the next command) instead of failing
 with `EACCES`, every repository would get a new identity once, and
 repository rules that copy trees would see writable copies. This is the
-same prevention-to-detection trade as option 3, for the repository store,
-and is left to a decision.
+same prevention-to-detection trade as option 3, for the repository store.
+**Decided (2026-12-06): a known difference, by design** — the store keeps
+its read-only protection; a tool that copies or archives repository files
+records 0444/0555 where genuine records the repository rule's modes
+(rules_python-bzlmod's zipapp: 2,053 entries).
 
 ## Relative symlinks in repository trees
 
@@ -267,8 +313,10 @@ relative link through its sandbox symlink. See "Status" below.
 
 Implemented: live source links (`stage_live_link`, `live_source`,
 `check_staged`; reused execution roots; Java and worker spawns; tool
-runfiles in actions). Not implemented, for a decision: genuine's repository
-modes ("Repository files") and the relative-symlink chain of repository and
+runfiles in actions), with the review's fixes: another inode at a live
+source's path fails the action (F1), no live link below a writable root of
+the sandboxed strategy (F2). A known difference by design: repository
+files' modes ("Repository files"). Not implemented: the relative-symlink chain of repository and
 source symlinks ("Relative symlinks in repository trees": linking to the
 unresolved tree entry is cheap — the destination's path below
 `external/<repo>/` or `<x>.runfiles/<repo>/` names it, checked only when it

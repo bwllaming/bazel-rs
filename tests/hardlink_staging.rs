@@ -53,7 +53,10 @@ impl Workspace {
     }
 
     fn build(&self, target: &str) -> (Vec<(String, PathBuf)>, String) {
-        let output = self.run(&["build", target]);
+        // Standalone: the workspace lies below `/tmp`, a root the
+        // `sandboxed` strategy lets spawns write, where sources stay blobs
+        // (docs/INPUT_MODES.md, "Sandboxed spawns").
+        let output = self.run(&["build", "--spawn_strategy=standalone", target]);
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(output.status.success(), "{stderr}");
         let outputs = String::from_utf8_lossy(&output.stdout)
