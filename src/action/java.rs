@@ -267,7 +267,14 @@ pub(super) fn run(
             )?;
             (result, "worker", execroot.to_path_buf(), false, false)
         } else {
-            let staged = stage_inputs(cas, root, &view.inputs, execroot, true)?;
+            // No live link below a writable root of the sandbox
+            // (crate::action live_link_allowed).
+            let excluded = if strategy == crate::sandbox::Strategy::Sandboxed {
+                crate::sandbox::writable_roots(execroot, tmp, &BTreeMap::new())
+            } else {
+                Vec::new()
+            };
+            let staged = stage_inputs(cas, root, &view.inputs, execroot, Some(&excluded))?;
             for (path, content) in &attempt.extra.param_files {
                 write_file(&execroot.join(path), content, 0)?;
             }
@@ -440,7 +447,12 @@ fn run_worker(
         .map_err(|error| format!("action '{}' failed: {error}", attempt.id))?;
     let worker_root = lease.execroot().to_path_buf();
     clear_directory(&worker_root)?;
-    let staged = stage_inputs(cas, root, &view.inputs, &worker_root, true)?;
+    let excluded = if lease.sandboxed() {
+        crate::sandbox::writable_roots(&worker_root, tmp, &BTreeMap::new())
+    } else {
+        Vec::new()
+    };
+    let staged = stage_inputs(cas, root, &view.inputs, &worker_root, Some(&excluded))?;
     for (path, content) in &attempt.extra.param_files {
         write_file(&worker_root.join(path), content, 0)?;
     }

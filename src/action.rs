@@ -5704,6 +5704,13 @@ struct StagedFile {
     /// ([`tree_file_metadata`]): its inspections after the process go
     /// through it too.
     tree_directory: Option<Arc<TreeDirectory>>,
+    /// A live source link ([`stage_live_link`]): after the process the
+    /// source must be the staged inode — another inode at its path, or
+    /// none, is a modification even when it holds the keyed content (the
+    /// process may have read other bytes meanwhile: `git stash` and `pop`,
+    /// a checkout and back, a save and an undo); only a change time alone
+    /// on the same inode is re-checked by content.
+    live: bool,
 }
 
 /// The distinct artifacts staged from each store blob into one execution
@@ -5802,6 +5809,7 @@ fn stage_file<'a>(
                 tree_link: None,
                 ctime: (0, 0),
                 tree_directory: None,
+                live: false,
             });
             return Ok(());
         }
@@ -5830,6 +5838,7 @@ fn stage_file<'a>(
         tree_link: None,
         ctime: (0, 0),
         tree_directory: None,
+        live: false,
     });
     Ok(())
 }
@@ -5891,6 +5900,7 @@ fn stage_tree_link(
             tree_link: Some(input.digest),
             ctime: verified.ctime,
             tree_directory: tree_directory(&input.path),
+            live: false,
         });
         staging_part(PART_TREE_INSPECT, &mut clock);
         return Ok(());
@@ -5943,6 +5953,7 @@ fn stage_tree_link(
         tree_link: Some(input.digest),
         ctime,
         tree_directory,
+        live: false,
     });
     Ok(())
 }
@@ -5965,6 +5976,20 @@ fn live_source(root: &Path, input: &Input) -> bool {
         return false;
     }
     live_sources_enabled() && input.path.is_absolute() && !input.path.starts_with(root)
+}
+
+/// Whether staging may link `input` live ([`live_source`]) for a spawn that
+/// can write below `excluded` (besides its execution root: the sandboxed
+/// strategy's writable roots, crate::sandbox::writable_roots). A source
+/// below one stays a read-only blob, so the sandbox still refuses a write
+/// to it (`EACCES`) where a link would let it edit the user's file — a
+/// workspace below `/tmp`, TMPDIR, `/dev/shm` or a
+/// `--sandbox_writable_path`.
+fn live_link_allowed(root: &Path, input: &Input, excluded: &[PathBuf]) -> bool {
+    live_source(root, input)
+        && !excluded
+            .iter()
+            .any(|writable| input.path.starts_with(writable))
 }
 
 /// `BAZEL_RS_LIVE_SOURCES=0` stages every source as its blob, as before
@@ -6090,6 +6115,7 @@ fn stage_live_link(
         tree_link: Some(input.digest),
         ctime: (metadata.ctime(), metadata.ctime_nsec()),
         tree_directory: directory,
+        live: true,
     });
     Ok(true)
 }
@@ -6224,14 +6250,14 @@ fn stage_input_file<'a>(
     staged: &mut Vec<StagedFile>,
     distinct: &mut DistinctInodes<'a>,
     kept: Option<&reuse::Kept>,
-    live: bool,
+    live: Option<&[PathBuf]>,
 ) -> Result<(), String> {
     let mut kept = kept.and_then(|kept| kept.get(destination));
     if repository_tree_file(root, &input.path) {
         STAGING[2].fetch_add(1, Ordering::Relaxed);
         stage_tree_link(input, execroot, destination, staged, kept)
     } else {
-        if live && live_source(root, input) {
+        if live.is_some_and(|excluded| live_link_allowed(root, input, excluded)) {
             if stage_live_link(input, execroot, destination, staged, kept)? {
                 STAGING[4].fetch_add(1, Ordering::Relaxed);
                 return Ok(());
@@ -6269,7 +6295,7 @@ fn stage_inputs(
     root: &Path,
     inputs: &BTreeMap<PathBuf, Staged>,
     execroot: &Path,
-    live_sources: bool,
+    live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
     stage_inputs_kept(cas, root, inputs, execroot, None, false, live_sources)
 }
@@ -6289,7 +6315,7 @@ fn stage_inputs_kept(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
-    live_sources: bool,
+    live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
     let clock = std::time::Instant::now();
     let staged = stage_inputs_untimed(
@@ -6377,7 +6403,7 @@ fn stage_inputs_untimed(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
-    live_sources: bool,
+    live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
     let _ensured = EnsuredDirectories::enter();
     let mut staged = Vec::new();
@@ -6446,7 +6472,7 @@ fn stage_inputs_untimed(
                         &mut staged,
                         &mut distinct,
                         kept,
-                        false,
+                        None,
                     )?;
                 }
                 for (link, target) in &directory.dangling {
@@ -6583,7 +6609,8 @@ fn check_staged_untimed(staged: &[StagedFile], execroot: &Path) -> Result<(), St
             // change time alone (a tool hardlinked the file) or another
             // file at the path (a republished tree) must still hold the
             // keyed content. Either way the file is verified anew when it
-            // is staged next ([`verified_tree_files`]).
+            // is staged next ([`verified_tree_files`]). A live source must
+            // still be the staged inode ([`StagedFile::live`]).
             Some(digest) => match match directory {
                 Some(directory) => tree_file_state_at(directory, &file.blob),
                 None => tree_file_state(&file.blob),
@@ -6595,6 +6622,7 @@ fn check_staged_untimed(staged: &[StagedFile], execroot: &Path) -> Result<(), St
                     forget_tree_file(&file.blob);
                     true
                 }
+                None if file.live => true,
                 _ => {
                     forget_tree_file(&file.blob);
                     !holds_keyed(&file.blob, digest, file.state.mode)
@@ -8054,7 +8082,7 @@ pub fn stage_content_inputs(
         validate_relative(destination)?;
         staged.insert(destination.clone(), input.0.clone());
     }
-    stage_inputs(&cas, &root, &staged, execroot, false)?;
+    stage_inputs(&cas, &root, &staged, execroot, None)?;
     Ok(())
 }
 
@@ -8236,7 +8264,7 @@ pub fn stage_test_inputs(
         }
     }
     // (Its live sources are linked below and checked by the test runner.)
-    let names = stage_inputs(&cas, &root, &staged, execroot, false)?.names;
+    let names = stage_inputs(&cas, &root, &staged, execroot, None)?.names;
     drop(staged);
     let mut sources = Vec::with_capacity(live.len() + 1);
     sources.push(LiveInput {
@@ -9560,6 +9588,17 @@ pub fn execute_with_remote(
                 _
             ))
         );
+    // The roots a sandboxed spawn may write besides its execution root: no
+    // source below one is linked live (live_link_allowed).
+    let live_excluded = match (&spawn_strategy, &worker) {
+        (Some((crate::sandbox::Strategy::Sandboxed, _)), _) => {
+            crate::sandbox::writable_roots(&execroot, &tmp, &resolved_environment(action))
+        }
+        (_, Some((lease, _))) if lease.sandboxed() => {
+            crate::sandbox::writable_roots(&execroot, &tmp, &resolved_environment(action))
+        }
+        _ => Vec::new(),
+    };
     let reusable = process
         && worker.is_none()
         && remote_hit.is_none()
@@ -9590,6 +9629,7 @@ pub fn execute_with_remote(
             root,
             inputs,
             link_source_directories,
+            &live_excluded,
         ) {
             Ok(reconciled) => {
                 // The fresh work directory goes (empty but its execroot).
@@ -9612,7 +9652,7 @@ pub fn execute_with_remote(
             &execroot,
             kept.as_ref(),
             link_source_directories,
-            true,
+            Some(&live_excluded),
         )?
     } else {
         Staging::default()
@@ -10552,6 +10592,7 @@ mod tests {
                 tree_link: Some(digest(b"keyed\n")),
                 ctime: (metadata.ctime(), metadata.ctime_nsec()),
                 tree_directory: directory,
+                live: false,
             }]
         };
         let execroot = fixture.0.join("execroot");
@@ -14075,6 +14116,22 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // A change time alone keeps the keyed content.
         action.command = "chmod 644 src/input && cat src/input > out/result".into();
         execute(&fixture.cache(), &action).unwrap();
+        // Replaced by other bytes, read, then replaced by a new inode with
+        // the keyed bytes again (`git stash` and `pop`): the action read
+        // other bytes, so it fails although the path holds the keyed
+        // content afterwards.
+        let modified = "action 'copy': input dependency src/input was modified during execution.";
+        action.command = r#"t=$(readlink src/input) && printf B > "$t.new" && mv "$t.new" "$t" && cat "$t" > out/result && printf 'hello\n' > "$t.new" && mv "$t.new" "$t""#.into();
+        let error = execute(&fixture.cache(), &action).unwrap_err();
+        assert!(error.contains(modified), "{error}");
+        assert_eq!(fs::read(&source).unwrap(), b"hello\n");
+        // Any other inode fails, even with the keyed bytes all along.
+        backdate(&source);
+        action.command =
+            r#"t=$(readlink src/input) && cp -p "$t" "$t.new" && mv "$t.new" "$t" && cat "$t" > out/result"#.into();
+        let error = execute(&fixture.cache(), &action).unwrap_err();
+        assert!(error.contains(modified), "{error}");
+        backdate(&source);
         // A write through the link.
         action.command = "printf x >> src/input && cat src/input > out/result".into();
         let error = execute(&fixture.cache(), &action).unwrap_err();

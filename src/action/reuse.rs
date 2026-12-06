@@ -551,18 +551,21 @@ fn wanted(
     root: &Path,
     inputs: &BTreeMap<PathBuf, Staged>,
     link_source_directories: bool,
+    live_excluded: &[PathBuf],
 ) -> FxHashMap<PathBuf, Wanted> {
-    // `live`: a source may be a live link (crate::action stage_live_link;
-    // not the files of a source directory staged as a real directory).
+    // `live`: a source may be a live link unless below one of these
+    // writable roots (crate::action stage_live_link, live_link_allowed;
+    // None: the files of a source directory staged as a real directory).
     fn file<'a>(
         (cas, root): (&Path, &Path),
         destination: PathBuf,
         input: &'a Input,
-        live: bool,
+        live: Option<&[PathBuf]>,
         distinct: &mut DistinctInodes<'a>,
         wanted: &mut FxHashMap<PathBuf, Wanted>,
     ) {
-        let placed = if repository_tree_file(root, &input.path) || live && live_source(root, input)
+        let placed = if repository_tree_file(root, &input.path)
+            || live.is_some_and(|excluded| live_link_allowed(root, input, excluded))
         {
             Wanted::TreeLink(input.path.clone())
         } else {
@@ -582,7 +585,7 @@ fn wanted(
                     (cas, root),
                     name.clone(),
                     input,
-                    true,
+                    Some(live_excluded),
                     &mut distinct,
                     &mut wanted,
                 );
@@ -593,7 +596,7 @@ fn wanted(
                         (cas, root),
                         name.join(path),
                         input,
-                        true,
+                        Some(live_excluded),
                         &mut distinct,
                         &mut wanted,
                     );
@@ -606,7 +609,7 @@ fn wanted(
                         (cas, root),
                         name.join(path),
                         input,
-                        false,
+                        None,
                         &mut distinct,
                         &mut wanted,
                     );
@@ -628,10 +631,11 @@ pub(super) fn reconcile(
     root: &Path,
     inputs: &BTreeMap<PathBuf, Staged>,
     link_source_directories: bool,
+    live_excluded: &[PathBuf],
 ) -> io::Result<Kept> {
     let mode = directory_mode().ok_or_else(|| io::Error::other("no directory mode"))?;
     let mut clock = std::time::Instant::now();
-    let wanted = wanted(cas, root, inputs, link_source_directories);
+    let wanted = wanted(cas, root, inputs, link_source_directories, live_excluded);
     // Every directory an input file lies below.
     let mut needed: FxHashSet<PathBuf> = FxHashSet::default();
     for destination in wanted.keys() {

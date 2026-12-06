@@ -1029,6 +1029,46 @@ fn landlock_config(
     }
 }
 
+/// The paths besides `execroot` that a `sandboxed` spawn (or a sandboxed
+/// persistent worker) may write: the Landlock sandbox's writable set
+/// ([`landlock_config`]: TMPDIR, `/tmp`, `/dev`, `/dev/shm`, TEST_TMPDIR,
+/// `--sandbox_writable_path` and `--sandbox_tmpfs_path`), each also as its
+/// resolved path. crate::action links no source below one live
+/// (docs/INPUT_MODES.md), so the sandbox keeps refusing writes to it. The
+/// namespace backend takes the same set: its hermetic `/tmp` mounts sources
+/// back read-only, so this is conservative there (a source below `/tmp`
+/// stays a blob). Empty off Linux, where live links are off anyway
+/// (crate::action local_clock_device).
+pub fn writable_roots(
+    execroot: &Path,
+    tmp: &Path,
+    environment: &BTreeMap<String, std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut roots: Vec<PathBuf> = landlock_config(execroot, tmp, environment, false)
+            .writable
+            .into_iter()
+            .filter(|path| path != execroot)
+            .collect();
+        let resolved: Vec<PathBuf> = roots
+            .iter()
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .collect();
+        for path in resolved {
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        roots
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (execroot, tmp, environment);
+        Vec::new()
+    }
+}
+
 /// The sandbox wrapper for a sandboxed persistent worker
 /// (`--worker_sandboxing`, SandboxedWorker): the Landlock sandbox's writable
 /// set around the worker's working directory, the network allowed (genuine's
