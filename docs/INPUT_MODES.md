@@ -277,6 +277,15 @@ compares until the modes match too; a source symlink would need the
 planner to keep the unresolved path, which it resolves in
 crate::source_links).
 
+Corpus (scripts/oss_corpus.py, every phase, every common output hashed,
+2026-12-05): rules_pkg's `pkg_tar_test` passes and its `preserve_mode` and
+`preserve_mtime` tars are identical (left: the stamped archives, C7);
+rules_py's 10 zipper wheels are identical (left: 4 `pep517_whl` wheels
+holding their build time, C7); rules_python-bzlmod's zipapp matches in every
+main- and local-module entry, and its 2,063 differing entries are all
+repository files: 2,053 modes (genuine 0644/0664/0755/0775 against the
+sealed 0444/0555) and 10 relative toolchain links stored as files.
+
 Tests: `tests/input_modes.rs` (CLI, both strategies, against the genuine
 receipt: every source's and the alias's mode, mtime and copies, link kind,
 and the tar and zip of the sources byte for byte), unit tests
