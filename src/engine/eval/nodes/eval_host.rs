@@ -1714,7 +1714,8 @@ pub(crate) fn body(
                     Ok(ok) => ok
                         .node
                         .matching
-                        .clone()
+                        .as_deref()
+                        .cloned()
                         .ok_or_else(|| format!("{} is not a config_setting", ct.key.label)),
                     Err(error) => Err(error.clone()),
                 },

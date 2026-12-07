@@ -921,17 +921,17 @@ pub(crate) trait Phase1: Host {
             let forwarded = self
                 .configured_node(&ConfiguredTargetKey::new(target.clone(), config))
                 .unwrap_or_default();
-            matching = forwarded.matching;
+            matching = forwarded.matching.map(|boxed| *boxed);
             incompatible = forwarded.incompatible;
             if build_setting.is_none() {
-                build_setting = forwarded.build_setting;
+                build_setting = forwarded.build_setting.map(|boxed| *boxed);
             }
-            constraint_setting = forwarded.constraint_setting;
-            constraint_value = forwarded.constraint_value;
+            constraint_setting = forwarded.constraint_setting.map(|boxed| *boxed);
+            constraint_value = forwarded.constraint_value.map(|boxed| *boxed);
             platform = forwarded.platform;
-            toolchain_type = forwarded.toolchain_type;
+            toolchain_type = forwarded.toolchain_type.map(|boxed| *boxed);
             declared_toolchain = forwarded.declared_toolchain;
-            feature_flag = forwarded.feature_flag;
+            feature_flag = forwarded.feature_flag.map(|boxed| *boxed);
             actual = Some(target);
         }
         // ctx.build_setting_value of a Starlark build setting.
@@ -953,15 +953,15 @@ pub(crate) trait Phase1: Host {
             &key,
             ConfiguredNode {
                 incompatible,
-                matching,
-                build_setting,
+                matching: matching.map(Box::new),
+                build_setting: build_setting.map(Box::new),
                 actual,
-                constraint_setting,
-                constraint_value,
+                constraint_setting: constraint_setting.map(Box::new),
+                constraint_value: constraint_value.map(Box::new),
                 platform,
-                toolchain_type,
+                toolchain_type: toolchain_type.map(Box::new),
                 declared_toolchain,
-                feature_flag,
+                feature_flag: feature_flag.map(Box::new),
                 suppressed_testonly,
             },
         );
@@ -2856,7 +2856,7 @@ pub(crate) trait Phase1: Host {
                 Some(value) => flags.push(crate::config_setting::FlagPrerequisite {
                     feature_flag: node
                         .as_ref()
-                        .and_then(|node| node.feature_flag.clone())
+                        .and_then(|node| node.feature_flag.as_deref().cloned())
                         .or_else(|| {
                             self.planned_feature_flag(&ConfiguredTargetKey::new(
                                 dependency.clone(),
@@ -2866,11 +2866,15 @@ pub(crate) trait Phase1: Host {
                     specified: dependency,
                     actual,
                     value,
-                    setting: node.as_ref().and_then(|node| node.build_setting.clone()),
+                    setting: node
+                        .as_ref()
+                        .and_then(|node| node.build_setting.as_deref().cloned()),
                 }),
                 None => constraints.push(crate::config_setting::ConstraintPrerequisite {
                     actual,
-                    value: node.as_ref().and_then(|node| node.constraint_value.clone()),
+                    value: node
+                        .as_ref()
+                        .and_then(|node| node.constraint_value.as_deref().cloned()),
                 }),
             }
         }
@@ -3053,7 +3057,7 @@ pub(crate) trait Phase1: Host {
                 let refined = match prerequisites.first().and_then(|labels| labels.first()) {
                     Some(label) => Some(Box::new(
                         node(label)
-                            .and_then(|node| node.constraint_value.clone())
+                            .and_then(|node| node.constraint_value.as_deref().cloned())
                             .ok_or_else(|| internal("ConstraintValueInfo"))?,
                     )),
                     None => None,
@@ -3073,7 +3077,7 @@ pub(crate) trait Phase1: Host {
                     .first()
                     .and_then(|labels| labels.first())
                     .and_then(node)
-                    .and_then(|node| node.constraint_setting.clone())
+                    .and_then(|node| node.constraint_setting.as_deref().cloned())
                     .ok_or_else(|| internal("ConstraintSettingInfo"))?;
                 Ok((
                     None,
@@ -3090,7 +3094,7 @@ pub(crate) trait Phase1: Host {
                 for label in provided(0) {
                     constraint_values.push(
                         node(&label)
-                            .and_then(|node| node.constraint_value.clone())
+                            .and_then(|node| node.constraint_value.as_deref().cloned())
                             .ok_or_else(|| internal("ConstraintValueInfo"))?,
                     );
                 }
@@ -3942,7 +3946,7 @@ pub(crate) trait Phase1: Host {
             .map_err(ResolutionError::Propagated)?;
         let node = self.configured_node(&ConfiguredTargetKey::new(label.clone(), config));
         node.as_ref()
-            .and_then(|node| node.constraint_value.clone())
+            .and_then(|node| node.constraint_value.as_deref().cloned())
             .ok_or_else(|| {
                 ResolutionError::Toolchain(crate::toolchains::not_a_constraint_value(
                     &self.alias_chain(config, label).1,
@@ -3965,7 +3969,10 @@ pub(crate) trait Phase1: Host {
         self.analyze(label, config)
             .map_err(ResolutionError::Propagated)?;
         let node = self.configured_node(&ConfiguredTargetKey::new(label.clone(), config));
-        if let Some(info) = node.as_ref().and_then(|node| node.toolchain_type.clone()) {
+        if let Some(info) = node
+            .as_ref()
+            .and_then(|node| node.toolchain_type.as_deref().cloned())
+        {
             return Ok(Some(info));
         }
         if requirement.ignore_if_invalid {
@@ -4324,14 +4331,14 @@ pub(crate) trait Phase1: Host {
                 let toolchain_type = provided(0)
                     .first()
                     .and_then(node)
-                    .and_then(|node| node.toolchain_type.clone())
+                    .and_then(|node| node.toolchain_type.as_deref().cloned())
                     .ok_or_else(|| internal("ToolchainTypeInfo"))?;
                 let constraints = |labels: Vec<Label>| {
                     labels
                         .iter()
                         .map(|label| {
                             node(label)
-                                .and_then(|node| node.constraint_value.clone())
+                                .and_then(|node| node.constraint_value.as_deref().cloned())
                                 .ok_or_else(|| internal("ConstraintValueInfo"))
                         })
                         .collect::<Result<Vec<_>, _>>()
@@ -4342,7 +4349,7 @@ pub(crate) trait Phase1: Host {
                     .iter()
                     .map(|label| {
                         node(label)
-                            .and_then(|node| node.matching.clone())
+                            .and_then(|node| node.matching.as_deref().cloned())
                             .ok_or_else(|| internal("ConfigMatchingProvider"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -4703,7 +4710,7 @@ pub(crate) trait Phase1: Host {
                 dependencies.push((ConfiguredTargetKey::new(label.clone(), config), cause));
             }
             if let Some(value) = node.constraint_value {
-                constraints.push(value);
+                constraints.push(*value);
             }
             if let Some(matching) = node.matching {
                 // ConfiguredTarget.getOriginalLabel: the label as written.
@@ -4861,9 +4868,13 @@ pub(crate) trait Phase1: Host {
             // the target platform when the consuming rule uses toolchain
             // resolution (otherwise the key is not a valid condition).
             let node = self.configured_node(&key);
-            let mut matching = node.as_ref().and_then(|node| node.matching.clone());
+            let mut matching = node
+                .as_ref()
+                .and_then(|node| node.matching.as_deref().cloned());
             if matching.is_none()
-                && let Some(value) = node.as_ref().and_then(|node| node.constraint_value.clone())
+                && let Some(value) = node
+                    .as_ref()
+                    .and_then(|node| node.constraint_value.as_deref().cloned())
                 && uses_toolchain_resolution(rule)
             {
                 let platform = self.target_platform(config)?;

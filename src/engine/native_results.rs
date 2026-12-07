@@ -495,8 +495,12 @@ impl Engine {
                 &node.constraint_value,
                 &node.platform,
             ) {
-                (Some(info), _, _) => Some(Provider::Setting(info.clone())),
-                (_, Some(info), _) => Some(Provider::Value(info.clone())),
+                (Some(info), _, _) => Some(Provider::Setting(
+                    crate::platforms::ConstraintSettingInfo::clone(info),
+                )),
+                (_, Some(info), _) => Some(Provider::Value(
+                    crate::platforms::ConstraintValueInfo::clone(info),
+                )),
                 (_, _, Some(info)) => Some(Provider::Platform(info.clone())),
                 _ => None,
             };
@@ -507,7 +511,9 @@ impl Engine {
             // ConfigFeatureFlagProvider, visible as
             // dep[config_common.FeatureFlagInfo].
             if let Some(flag) = &node.feature_flag {
-                let value = crate::feature_flags::freeze(flag.clone())?;
+                let value = crate::feature_flags::freeze(
+                    crate::feature_flags::FeatureFlagValue::clone(flag),
+                )?;
                 providers = Some(BTreeMap::from([(
                     crate::feature_flags::PROVIDER_ID.to_owned(),
                     value,

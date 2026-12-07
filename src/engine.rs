@@ -1775,31 +1775,33 @@ impl InspectedTargets {
 /// An analyzed rule target in its configuration.
 #[derive(Clone, Debug, Default)]
 struct ConfiguredNode {
+    // The rarely set providers are boxed (mem3): most nodes set one field
+    // or none, and a node is ~0.1 KB instead of ~0.4.
     /// Actionless configured result, distinct from an analysis failure.
     /// Causes share a DAG and never retain prerequisite provider heaps.
     incompatible: Option<Arc<compatibility::Incompatibility>>,
     /// ConfigMatchingProvider of an analyzed `config_setting` (forwarded by
     /// aliases).
-    matching: Option<ConfigMatching>,
+    matching: Option<Box<ConfigMatching>>,
     /// The native BuildSettingProvider (forwarded by `alias`, overridden by
     /// label_flag/label_setting; rules/LateBoundAlias.java:58-79).
-    build_setting: Option<BuildSettingInfo>,
+    build_setting: Option<Box<BuildSettingInfo>>,
     /// The direct `actual` of `alias`, `label_flag` and `label_setting`
     /// (AliasConfiguredTarget, rules/AliasConfiguredTarget.java:99-123).
     actual: Option<Label>,
     /// ConstraintSettingInfo of a `constraint_setting` (forwarded by aliases).
-    constraint_setting: Option<ConstraintSettingInfo>,
+    constraint_setting: Option<Box<ConstraintSettingInfo>>,
     /// ConstraintValueInfo of a `constraint_value` (forwarded by aliases).
-    constraint_value: Option<ConstraintValueInfo>,
+    constraint_value: Option<Box<ConstraintValueInfo>>,
     /// PlatformInfo of a `platform` (forwarded by aliases).
     platform: Option<Arc<PlatformInfo>>,
     /// ToolchainTypeInfo of a `toolchain_type` (forwarded by aliases).
-    toolchain_type: Option<ToolchainTypeInfo>,
+    toolchain_type: Option<Box<ToolchainTypeInfo>>,
     /// DeclaredToolchainInfo of a `toolchain` (forwarded by aliases).
     declared_toolchain: Option<Arc<DeclaredToolchainInfo>>,
     /// ConfigFeatureFlagProvider of a `config_feature_flag` (forwarded by
     /// aliases; Starlark FeatureFlagInfo values are phase-2 providers).
-    feature_flag: Option<crate::feature_flags::FeatureFlagValue>,
+    feature_flag: Option<Box<crate::feature_flags::FeatureFlagValue>>,
     /// The testonly errors of a Starlark rule's edges in a configuration
     /// that allows analysis failures (`in KIND rule L: non-test target ...`):
     /// prerequisite validation errors like Self::starlark_prerequisite_errors'
@@ -10947,8 +10949,10 @@ impl Engine {
                     &node.constraint_value,
                     &node.platform,
                 ) {
-                    (Some(info), _, _) => Some(Provider::Setting(info.clone())),
-                    (_, Some(info), _) => Some(Provider::Value(info.clone())),
+                    (Some(info), _, _) => {
+                        Some(Provider::Setting(ConstraintSettingInfo::clone(info)))
+                    }
+                    (_, Some(info), _) => Some(Provider::Value(ConstraintValueInfo::clone(info))),
                     (_, _, Some(info)) => Some(Provider::Platform(info.clone())),
                     _ => None,
                 };
@@ -10959,7 +10963,9 @@ impl Engine {
                 // ConfigFeatureFlagProvider, visible as
                 // dep[config_common.FeatureFlagInfo].
                 if let Some(flag) = &node.feature_flag {
-                    let value = crate::feature_flags::freeze(flag.clone())?;
+                    let value = crate::feature_flags::freeze(
+                        crate::feature_flags::FeatureFlagValue::clone(flag),
+                    )?;
                     custom_providers.insert(
                         key.clone(),
                         BTreeMap::from([(crate::feature_flags::PROVIDER_ID.to_owned(), value)]),

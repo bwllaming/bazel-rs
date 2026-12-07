@@ -143,6 +143,11 @@ pub(super) fn report_if_enabled(
     for (bytes, name, count) in heaps {
         eprintln!("PERF-ALLOC-HEAP {bytes} {name} heaps={count}");
     }
+    let mut types: Vec<_> = census.types.iter().collect();
+    types.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(b.0)));
+    for ((kind, ty), (count, bytes)) in types.into_iter().take(30) {
+        eprintln!("PERF-ALLOC-HEAP-TYPE {bytes} {kind} {ty} count={count}");
+    }
     let mut kinds: Vec<(&String, &[u64; 4])> = census.kinds.iter().collect();
     kinds.sort_by(|a, b| b.1[1].cmp(&a.1[1]).then(a.0.cmp(b.0)));
     for (kind, [count, allocated, available, refs]) in kinds.into_iter().take(40) {
@@ -504,6 +509,9 @@ struct HeapCensus {
     /// By kind of heap ([`heap_kind`]): count, allocated bytes, unfilled
     /// arena bytes and references to other heaps (`PERF-ALLOC-HEAP-KIND`).
     kinds: BTreeMap<String, [u64; 4]>,
+    /// By kind of heap and value type: count and bytes
+    /// (`PERF-ALLOC-HEAP-TYPE`).
+    types: BTreeMap<(String, String), (u64, u64)>,
 }
 
 /// A frozen heap's kind for `PERF-ALLOC-HEAP-KIND`: its name up to the
@@ -605,6 +613,12 @@ impl HeapCensus {
                 kind[1] += heap.allocated_bytes() as u64;
                 kind[2] += heap.available_bytes() as u64;
                 kind[3] += heap.refs().count() as u64;
+                let kind = heap_kind(&heap);
+                for (ty, (count, bytes)) in heap.allocated_summary().summary() {
+                    let entry = self.types.entry((kind.clone(), ty)).or_default();
+                    entry.0 += count as u64;
+                    entry.1 += bytes as u64;
+                }
                 self.postorder.push(heap);
             }
         }
