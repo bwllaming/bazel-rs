@@ -42,10 +42,12 @@ The automatic `--loading_phase_threads` bound (`cap / 64 MB` per worker heap, at
   `PERF-ALLOC-HEAP` (frozen heaps by referrer) and `PERF-ALLOC-NODES` (planned actions by mnemonic:
   count and bytes split over inputs, dependencies, outputs, arguments, environment, extra, strings,
   execution info and source inputs). `covered=` is the share of RSS the walk attributes.
-  `PERF-ALLOC-HEAP-KIND` groups the frozen heaps by name (`rule` = a rule's context attributes, `analysis`
+  `PERF-ALLOC-HEAP-KIND` groups the frozen heaps by name (`rule` = a rule's context attributes before mem4, `analysis`
   = a target's analysis, `unnamed` = a temporary module's or a private heap) with their count and
   references; `PERF-ALLOC-HEAP-TYPE` splits their bytes by value type; `PERF-ALLOC-CONFIGURED` counts the
-  configured nodes setting each provider field. `BAZEL_RS_TIMING_ALLOC_FLAME=<path>` writes the whole
+  configured nodes setting each provider field. `PERF-ALLOC-SHARING` counts, per mnemonic, the planned actions'
+  source input lists, those lists without their first entry, their generated input lists and the shared groups,
+  with how many are distinct by content (what sharing equal lists keeps). `BAZEL_RS_TIMING_ALLOC_FLAME=<path>` writes the whole
   allocative flame graph (`stack;frames <bytes>` lines) for a closer look. To find where unnamed heaps
   come from, a throwaway build that names every `Module::freeze`/`FrozenHeap::into_ref` heap after its
   caller (`#[track_caller]` in the vendored starlark) shows the call sites in `PERF-ALLOC-HEAP-KIND`.
@@ -64,6 +66,10 @@ The automatic `--loading_phase_threads` bound (`cap / 64 MB` per worker heap, at
   tikv-jemalloc-sys crate with `@jemalloc_prefix@` replaced by `_rjem_`), or symbolize the stacks with
   `addr2line -i -f -C` for inline frames. Sampled sizes are scaled by `1/(1-exp(-size/2^lg_prof_sample))`.
   Beware identical-code folding: a monomorphized generic frame may carry another type's name.
+  `BAZEL_RS_TIMING_HEAP_DUMP=<prefix>` dumps the heap at every `PERF` mark (`<prefix>.<seq>.<mark>.heap`);
+  `BAZEL_RS_TIMING_JEMALLOC=1` adds `PERF-JEMALLOC` lines (allocated, active, resident, retained), which need
+  jemalloc's statistics: build with `--features tikv-jemallocator/profiling,tikv-jemallocator/stats`. Compare two
+  runs' dumps at the same mark site by site (mem4 diffed a snapshot miss against a snapshot-off analysis).
 
 ## What held the memory (MEM2, ~/code at integration-21 stage 3)
 
@@ -446,3 +452,44 @@ attribute structs' field maps and names and the `ctx.files` lists), the planned 
 attribute structs on the analysis heap (immutable, not frozen, so the module freeze keeps only what the providers
 hold) would release most of the attribute heaps; it changes how every `ctx.attr` value is allocated and is not done
 here.
+
+## Transcripts, context attributes, shared input lists (mem4, rules_py and OpenROAD)
+
+Heap profiles at every `PERF` mark of a snapshot miss and of a snapshot-off analysis of rules_py (a profiling build
+with `tikv-jemallocator/profiling,stats`, `BAZEL_RS_TIMING_HEAP_DUMP`, `BAZEL_RS_TIMING_JEMALLOC`), compared site by
+site at the walk's highest mark, and `BAZEL_RS_TIMING_ALLOC` with the new `PERF-ALLOC-SHARING` showed:
+
+| what | before | fix |
+|---|---|---|
+| the evaluator's transcripts: a 56-byte `Event` per recorded effect (a package id inline), millions of them held until the walk ends; the snapshot recording adds an `Access` per target lookup | rules_py miss: 0.79 GB of transcripts at the peak (0.19 GB with the snapshot off) — most of the ~0.8 GB the cold/miss peak sat above the warm one | `Event` is 16 bytes: rare large payloads boxed (`transcript::Text` for warnings/prints/errors, the package id, the print list), `Access(NodeId)`/`AccessLabel(Box<Label>)`, `MemoEnd(u64)`/`MemoFailed`, a scope's name a `&'static &'static str` |
+| each rule's `ctx.attr`/`files`/`file`/`outputs`/`executable`/`split_attr` built on a frozen heap of its own, which the target's analysis heap referenced for the rest of the build | rules_py 50,450 heaps, 106 MB (frozen heaps 420 MB in all); OpenROAD 16,078, 119 MB (262 MB) | the structs are values of the analysis heap: immutable lists and dicts (the vendored `Heap::alloc_immutable_list`/`_dict`, mutating them fails with `trying to mutate a frozen list value` as before), `ctx.outputs`/`ctx.executable` hold heap values (`OutputsGen`/`ExecutableStructGen`), lifted subrule attributes on a frozen heap only when a rule has some; the module's freeze copies only what the providers hold. Frozen heaps: rules_py 241 MB, OpenROAD 115 MB |
+| planned actions listing equal source input lists, each its own `Vec` | OpenROAD: 655 GenerateMoc lists of ~5,800 headers (39 distinct), 13,000 runfiles manifest/tree lists (4,641 distinct), 18,561 compile lists (9,782 distinct): 0.77 GB of planned nodes | `Action::inputs` is `action::InputPairs`, an `Arc<Vec<…>>` that derefs to the `Vec` and copies on write; planning looks each planned action's list (8 entries or more) up by a hash of its entries' bytes in a weak table and shares an equal one (`InputPairs::shared`). Planned nodes: OpenROAD 0.56 GB, rules_py 177 → 123 MB |
+| an artifact's owner label and producer id, a File's owner, as `String`s per artifact/File | rules_py `dry` 186 MB, `FileData` 78 MB | interned (`IStr`: compares, orders, hashes, prints and pages as the `String`): 146 and 54 MB; OpenROAD artifact index 121 → 92 MB, `FileData` 52 → 37 MB |
+
+Results (non-LTO builds of main 57dce636 and the branch, one run each under the heavy lock, `--jobs=8`, private
+state; the bazel-rs process's peak RSS; the cold runs fetch everything):
+
+| run | main 57dce636 | mem4 |
+|---|---|---|
+| rules_py cold `--nobuild //...` | 69.2 s, 4,813 MB | 66.6 s, 4,008 MB |
+| rules_py `build //...` (after the cold run) | 239.7 s, 4,691 MB | 237.0 s, 3,895 MB |
+| rules_py snapshot miss (`--define` changed) | 31.7 s, 4,705 MB | 32.6 s, 3,885 MB |
+| rules_py `--nobuild`, snapshot off | 29.0 s, 4,066 MB | 24.8 s, 3,532 MB |
+| OpenROAD cold `--nobuild //...` | 165.4 s (downloads), 4,310 MB | 111.2 s, 3,883 MB |
+| OpenROAD `--nobuild`, snapshot off | 21.4 s, 4,093 MB | 22.3 s, 3,647 MB |
+| ~/code cold `--nobuild //src/...` (32191501) | 126.1 s, 5,949 MB | 124.1 s, 5,627 MB |
+| ~/code snapshot miss (`--define` changed) | 24.1 s, 5,748 MB | 23.5 s, 5,400 MB |
+
+The snapshot miss of rules_py went 4,705 → 4,285 MB with the transcripts, → 3,965 MB with the context attributes,
+→ 3,885 MB with the interned owners. `BAZEL_RS_SNAPSHOT=verify` reports `verified` on rules_py, OpenROAD and ~/code;
+the action dumps of rules_py `//...` (3.3 M lines), OpenROAD `//src/utl:utl //src/sta:opensta_lib` (1.8 M lines) and
+~/code `//src/...` (5.96 M lines) are byte-identical, as is stdout. Mutating any context attribute value fails as before (also an
+aspect's `ctx.rule` lists, mutable before: they are the same immutable values now).
+
+What remains: the peaks are at the end of the deferred walk, where the evaluator's tables (the key interner
+~0.12 GB on rules_py, transcripts ~0.06 GB, attempts and published values ~0.1 GB, the speculative scratch engine's
+cloned maps ~0.06 GB) coexist with the planning result. The planned actions' generated input lists are not shared
+(OpenROAD's GenerateMoc 248 K entries in 11 distinct lists, compiles 573 K in 2,126), nor are the shared groups
+(770, 457 distinct). With `--keep_going` the walk's dependency edges hold full configured-target keys (~0.11 GB on
+rules_py). The snapshot recording's observations (OpenROAD ~0.19 GB at the peak) and the incremental tracker's
+tables (~0.1 GB) are what the save needs. rules_py is still ~0.7 GB above genuine's 3.3 GB, OpenROAD ~0.6 GB.

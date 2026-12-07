@@ -1782,6 +1782,15 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   4,812 → 4,230–4,272 MB; outputs and action dumps unchanged. Still above
   genuine's 3.3 GB: each rule's frozen context attributes, the planning
   maps and the snapshot recording during the cold walk.
+  **(2) on mem4 (2026-12-07):** transcript events are 16 bytes, each
+  rule's context attribute structs live on its analysis heap, planned
+  actions share equal source input lists and artifacts/Files intern their
+  owner (docs/MEMORY.md "Transcripts, context attributes, shared input
+  lists"): cold `--nobuild //...` 4,813 → 4,008 MB (66.6 s), `build`
+  4,691 → 3,895 MB, a snapshot miss 4,705 → 3,885 MB; OpenROAD cold
+  4,310 → 3,883 MB; outputs and action dumps unchanged. Still ~0.7 GB
+  above genuine's 3.3 GB: the evaluator's tables at the end of the walk
+  beside the planning result.
 
 ### Performance vs genuine (corpus-rerun2, 2026-11-25)
 
