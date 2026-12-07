@@ -188,6 +188,7 @@ pub(super) fn report_if_enabled(
         census.postorder.len(),
     );
     report_nodes(state);
+    report_sharing(state);
     report_configured_nodes(configured);
     let covered = if rss_kb > 0 {
         total as f64 * 100.0 / (rss_kb as f64 * 1024.0)
@@ -240,6 +241,100 @@ fn report_configured_nodes(configured: &ConfiguredNodes) {
         counts[9],
         counts[10],
     );
+}
+
+/// `PERF-ALLOC-SHARING` (diagnostics, mem4): how many of the planned
+/// actions' source input lists, their lists without the first entry, their
+/// generated input lists and their shared groups are equal to another's
+/// (by the entries' paths), with the entries the distinct ones hold — what
+/// sharing equal lists would keep.
+fn report_sharing(state: &ActionPlanning) {
+    use std::collections::HashMap;
+    use std::hash::BuildHasher;
+    let hasher = crate::fast_hash::FxBuildHasher::default();
+    #[derive(Default)]
+    struct Tally {
+        lists: u64,
+        entries: u64,
+        distinct: HashMap<u64, u64>,
+    }
+    impl Tally {
+        fn add(&mut self, hash: u64, len: usize) {
+            self.lists += 1;
+            self.entries += len as u64;
+            self.distinct.insert(hash, len as u64);
+        }
+        fn line(&self, name: &str) {
+            eprintln!(
+                "PERF-ALLOC-SHARING {name} lists={} entries={} distinct_lists={} distinct_entries={}",
+                self.lists,
+                self.entries,
+                self.distinct.len(),
+                self.distinct.values().sum::<u64>()
+            );
+        }
+    }
+    let mut by: BTreeMap<String, [Tally; 3]> = BTreeMap::new();
+    let mut groups = Tally::default();
+    let mut group_ptrs = std::collections::HashSet::new();
+    for planned in state.nodes.iter() {
+        let action = &planned.action;
+        let tallies = by.entry(action.extra.mnemonic.to_string()).or_default();
+        let inputs = &action.inputs;
+        if !inputs.is_empty() {
+            tallies[0].add(hasher.hash_one(inputs), inputs.len());
+            tallies[1].add(hasher.hash_one(&inputs[1..]), inputs.len() - 1);
+        }
+        let dependencies = &planned.dependencies;
+        if !dependencies.is_empty() {
+            let hash = hasher.hash_one(
+                dependencies
+                    .iter()
+                    .map(|dependency| {
+                        (
+                            dependency.action_id.as_str(),
+                            dependency.output_index,
+                            &dependency.destination,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            tallies[2].add(hash, dependencies.len());
+        }
+        for group in &planned.groups {
+            if group_ptrs.insert(Arc::as_ptr(group) as usize) {
+                let hash = hasher.hash_one((
+                    &group.root,
+                    group.runfiles,
+                    &group.inputs,
+                    group
+                        .dependencies
+                        .iter()
+                        .map(|dependency| {
+                            (
+                                dependency.action_id.as_str(),
+                                dependency.output_index,
+                                &dependency.destination,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    &group.tree_inputs,
+                    &group.symlink_inputs,
+                    &group.constant_metadata,
+                    &group.empty_files,
+                ));
+                groups.add(hash, group.inputs.len() + group.dependencies.len());
+            }
+        }
+    }
+    let mut rows: Vec<_> = by.into_iter().collect();
+    rows.sort_by_key(|(_, tallies)| std::cmp::Reverse(tallies[0].entries + tallies[2].entries));
+    for (mnemonic, tallies) in rows.iter().take(8) {
+        tallies[0].line(&format!("inputs mnemonic={mnemonic}"));
+        tallies[1].line(&format!("inputs_tail mnemonic={mnemonic}"));
+        tallies[2].line(&format!("dependencies mnemonic={mnemonic}"));
+    }
+    groups.line("groups");
 }
 
 /// `PERF-ALLOC-NODES`: the planned actions by mnemonic, largest first —
@@ -926,6 +1021,27 @@ impl<T: Footprint> Footprint for Arc<T> {
         let value: &T = self;
         walker.shared(Arc::as_ptr(self).cast(), |walker| {
             walker.alloc(ARC_HEADER + size_of::<T>()) + value.heap(walker)
+        });
+        0
+    }
+}
+
+impl Footprint for crate::action::InputPairs {
+    fn heap(&self, walker: &mut Walker<'_, '_>) -> usize {
+        let items: &Vec<(
+            crate::shared_path::SharedPath,
+            crate::shared_path::SharedPath,
+        )> = self;
+        walker.shared(self.as_ptr(), |walker| {
+            walker.alloc(
+                ARC_HEADER
+                    + size_of::<
+                        Vec<(
+                            crate::shared_path::SharedPath,
+                            crate::shared_path::SharedPath,
+                        )>,
+                    >(),
+            ) + items.heap(walker)
         });
         0
     }

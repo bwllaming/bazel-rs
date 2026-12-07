@@ -278,6 +278,7 @@ impl JavaCompileSpec {
             // .isPathStrippable): the first is staged.
             let mut seen = HashSet::new();
             action.inputs = std::mem::take(&mut action.inputs)
+                .into_vec()
                 .into_iter()
                 .map(|(source, dest)| {
                     let mapped = crate::path_mapping::strip_path(&dest).into_owned();

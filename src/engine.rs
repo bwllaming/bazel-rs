@@ -15871,7 +15871,7 @@ fn plan_action_sources(
     groups: Vec<Arc<scheduler::InputGroup>>,
     shared: Option<(usize, &SharedInputs)>,
 ) -> Result<(PlannedAction, SourceInputs), String> {
-    let (planned, dropped_source) = plan_listed_action(
+    let (mut planned, dropped_source) = plan_listed_action(
         action,
         inputs,
         main_ignored,
@@ -15879,6 +15879,8 @@ fn plan_action_sources(
         listed,
         shared,
     )?;
+    // Equal source input lists are one shared list (mem4).
+    planned.action.inputs = std::mem::take(&mut planned.action.inputs).shared();
     let sources = if dropped_source {
         SourceInputs::planned(source_paths(inputs), &planned, groups)
     } else {

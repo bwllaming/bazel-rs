@@ -194,6 +194,130 @@ const LOG_TAIL_BYTES: usize = 64 * 1024;
 const SPAWN_RETRY_DELAYS_MS: [u64; 7] = [1, 2, 4, 8, 16, 32, 64];
 static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
 
+/// An action's source inputs (path, destination): one list shared by the
+/// planned actions with the same entries (mem4: OpenROAD's 655 GenerateMoc
+/// actions list 39 distinct lists of ~5,800 headers, its 13,000 runfiles
+/// manifests and trees 4,600). Reads go through `Deref` to the `Vec`; a
+/// change copies a shared list first (`Arc::make_mut`), so sharing is never
+/// observable. Compares, hashes, prints (`Debug`) and encodes as the `Vec`.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct InputPairs(Arc<Vec<(SharedPath, SharedPath)>>);
+
+impl InputPairs {
+    /// The entries, moved out when this is their only holder.
+    pub fn into_vec(self) -> Vec<(SharedPath, SharedPath)> {
+        Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// Whether both hold one shared list.
+    pub fn shares(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The address of the list (diagnostics: shared lists measured once).
+    pub fn as_ptr(&self) -> *const () {
+        Arc::as_ptr(&self.0).cast()
+    }
+
+    /// This list, or the one with byte-identical entries that another
+    /// planned action holds (planning calls it once per planned action).
+    /// Lists below [`SHARED_INPUTS_MIN`] entries are kept as they are. The
+    /// table holds weak references: a list is shared while one of its
+    /// holders lives.
+    pub fn shared(self) -> Self {
+        use std::hash::Hasher as _;
+        if self.0.len() < SHARED_INPUTS_MIN {
+            return self;
+        }
+        let mut hasher = crate::fast_hash::FxHasher::default();
+        hasher.write_usize(self.0.len());
+        for (path, destination) in self.0.iter() {
+            hasher.write(path.as_os_str().as_encoded_bytes());
+            hasher.write_u8(0xff);
+            hasher.write(destination.as_os_str().as_encoded_bytes());
+            hasher.write_u8(0xfe);
+        }
+        let hash = hasher.finish();
+        let shard = &SHARED_INPUTS[crate::fast_hash::shard_of(hash, SHARED_INPUTS_SHARDS)];
+        let mut table = shard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let known = table.entry(hash).or_default();
+        known.retain(|list| list.strong_count() > 0);
+        let same = |a: &(SharedPath, SharedPath), b: &(SharedPath, SharedPath)| {
+            a.0.as_os_str() == b.0.as_os_str() && a.1.as_os_str() == b.1.as_os_str()
+        };
+        for list in known.iter() {
+            if let Some(list) = list.upgrade()
+                && list.len() == self.0.len()
+                && list.iter().zip(self.0.iter()).all(|(a, b)| same(a, b))
+            {
+                return Self(list);
+            }
+        }
+        known.push(Arc::downgrade(&self.0));
+        self
+    }
+}
+
+/// Lists shorter than this are not looked up for sharing
+/// ([`InputPairs::shared`]).
+const SHARED_INPUTS_MIN: usize = 8;
+const SHARED_INPUTS_SHARDS: usize = 16;
+
+type SharedInputsTable = HashMap<
+    u64,
+    Vec<std::sync::Weak<Vec<(SharedPath, SharedPath)>>>,
+    crate::fast_hash::FxBuildHasher,
+>;
+
+/// [`InputPairs::shared`]'s lists by a hash of their entries' bytes.
+static SHARED_INPUTS: std::sync::LazyLock<Vec<Mutex<SharedInputsTable>>> =
+    std::sync::LazyLock::new(|| {
+        (0..SHARED_INPUTS_SHARDS)
+            .map(|_| Mutex::default())
+            .collect()
+    });
+
+impl std::ops::Deref for InputPairs {
+    type Target = Vec<(SharedPath, SharedPath)>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for InputPairs {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<(SharedPath, SharedPath)>> for InputPairs {
+    fn from(inputs: Vec<(SharedPath, SharedPath)>) -> Self {
+        Self(Arc::new(inputs))
+    }
+}
+
+impl FromIterator<(SharedPath, SharedPath)> for InputPairs {
+    fn from_iter<I: IntoIterator<Item = (SharedPath, SharedPath)>>(iter: I) -> Self {
+        Self(Arc::new(iter.into_iter().collect()))
+    }
+}
+
+impl<'a> IntoIterator for &'a InputPairs {
+    type Item = &'a (SharedPath, SharedPath);
+    type IntoIter = std::slice::Iter<'a, (SharedPath, SharedPath)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl std::fmt::Debug for InputPairs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
 /// Encoded raw (paths as bytes) in a planned request (crate::snapshot::codec).
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Action {
@@ -201,8 +325,8 @@ pub struct Action {
     pub command: String,
     /// Source inputs (path, destination), shared with the artifacts they
     /// list (crate::shared_path).
-    #[serde(with = "crate::snapshot::codec::path_pairs")]
-    pub inputs: Vec<(SharedPath, SharedPath)>,
+    #[serde(with = "crate::snapshot::codec::input_pairs")]
+    pub inputs: InputPairs,
     #[serde(with = "crate::snapshot::codec::paths")]
     pub outputs: Vec<PathBuf>,
     /// Native write, mutually exclusive with `program` and shell commands.
@@ -10799,7 +10923,8 @@ mod tests {
                 (a.clone(), PathBuf::from("src/x/a").into()),
                 (b.clone(), PathBuf::from("src/y/b").into()),
                 (c.clone(), PathBuf::from("src/c").into()),
-            ],
+            ]
+            .into(),
             outputs: vec![PathBuf::from(format!("out/{id}"))],
             shell_strict: true,
             execution_info: BTreeSet::from(["no-sandbox".to_owned()]),
@@ -10897,7 +11022,7 @@ mod tests {
             Action {
                 id: "copy".into(),
                 command: "cat src/input > out/result".into(),
-                inputs: vec![(source.into(), PathBuf::from("src/input").into())],
+                inputs: vec![(source.into(), PathBuf::from("src/input").into())].into(),
                 outputs: vec![PathBuf::from("out/result")],
                 write: None,
                 program: None,
@@ -10924,7 +11049,7 @@ mod tests {
             Action {
                 id: "write".into(),
                 command: String::new(),
-                inputs: Vec::new(),
+                inputs: Vec::new().into(),
                 outputs: vec!["out/result".into()],
                 write: Some(WriteAction {
                     content: content.into(),
@@ -10946,7 +11071,7 @@ mod tests {
             Action {
                 id: "direct".into(),
                 command: String::new(),
-                inputs: vec![(source.into(), "tools/quoted '$ tool".into())],
+                inputs: vec![(source.into(), "tools/quoted '$ tool".into())].into(),
                 outputs: vec!["out/result".into()],
                 write: None,
                 program: Some("./tools/quoted '$ tool".into()),
@@ -10986,7 +11111,8 @@ mod tests {
                     "bin/pkg/b.runfiles_manifest".into(),
                 ),
                 (exe.clone().into(), "bin/pkg/b".into()),
-            ],
+            ]
+            .into(),
             outputs: vec!["bin/pkg/b.runfiles/MANIFEST".into()],
             write: None,
             program: None,
@@ -11850,9 +11976,8 @@ mod tests {
         action.outputs = vec!["a".into(), "a".into()];
         assert!(validate_structure(&action).is_err());
         action = original.clone();
-        action
-            .inputs
-            .push((action.inputs[0].0.clone(), "src".into()));
+        let first = action.inputs[0].0.clone();
+        action.inputs.push((first, "src".into()));
         assert!(validate_structure(&action).is_err());
         assert!(execute(&fixture.cache(), &action).is_err());
         assert!(!fixture.cache().exists());
@@ -11860,15 +11985,46 @@ mod tests {
     }
 
     #[test]
+    fn equal_input_lists_share_one_list_and_a_change_copies_it() {
+        let list = |tag: &str| -> InputPairs {
+            (0..10)
+                .map(|index| {
+                    let path = SharedPath::from(format!("src/{tag}{index}").as_str());
+                    (path.clone(), path)
+                })
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let first = list("share-test-a").shared();
+        let second = list("share-test-a").shared();
+        assert!(first.shares(&second));
+        assert_eq!(first, second);
+        assert!(!first.shares(&list("share-test-b").shared()));
+        // Too short to be looked up.
+        let short = || -> InputPairs { first[..2].to_vec().into() };
+        assert!(!short().shared().shares(&short().shared()));
+        // A change copies the shared list first.
+        let mut changed = second.clone();
+        changed.push(first[0].clone());
+        assert!(!changed.shares(&first));
+        assert_eq!(first.len(), 10);
+        assert_eq!(changed.len(), 11);
+        // Weak entries: a list nobody holds is not handed out.
+        drop((first, second, changed));
+        let again = list("share-test-a").shared();
+        assert_eq!(again.len(), 10);
+    }
+
+    #[test]
     fn duplicate_mappings_and_input_order() {
         let fixture = Fixture::new();
         let mut action = fixture.action();
-        action
-            .inputs
-            .push((action.inputs[0].0.clone(), "second".into()));
+        let source = action.inputs[0].0.clone();
+        action.inputs.push((source, "second".into()));
         let first = execute(&fixture.cache(), &action).unwrap();
         action.inputs.reverse();
-        action.inputs.push(action.inputs[0].clone());
+        let again = action.inputs[0].clone();
+        action.inputs.push(again);
         let second = execute(&fixture.cache(), &action).unwrap();
         assert!(second.cache_hit);
         assert_eq!(first.outputs, second.outputs);
@@ -12176,7 +12332,7 @@ mod tests {
         assert_eq!(fs::read(tree.join("sub/b")).unwrap(), b"b");
         // A consumer stages the tree; its key covers the tree contents.
         let mut consumer = fixture.action();
-        consumer.inputs = vec![(tree.clone().into(), "in/tree".into())];
+        consumer.inputs = vec![(tree.clone().into(), "in/tree".into())].into();
         consumer.extra.tree_inputs = BTreeSet::from([PathBuf::from("in/tree")]);
         consumer.command =
             "cat in/tree/a in/tree/sub/b > out/result; test -d in/tree/sub/empty".into();
@@ -12184,7 +12340,7 @@ mod tests {
         assert_eq!(fs::read(&consumed.outputs[0]).unwrap(), b"ab");
         producer.command = producer.command.replace("printf b", "printf c");
         let changed = execute(&fixture.cache(), &producer).unwrap();
-        consumer.inputs = vec![(changed.outputs[0].clone().into(), "in/tree".into())];
+        consumer.inputs = vec![(changed.outputs[0].clone().into(), "in/tree".into())].into();
         let reconsumed = execute(&fixture.cache(), &consumer).unwrap();
         assert!(!reconsumed.cache_hit);
         assert_eq!(fs::read(&reconsumed.outputs[0]).unwrap(), b"ac");
@@ -12314,7 +12470,8 @@ mod tests {
         producer.inputs = vec![
             (source.clone().into(), "pkg/data.txt".into()),
             (tool.clone().into(), "pkg/tool.sh".into()),
-        ];
+        ]
+        .into();
         let tree_path = PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/image");
         producer.outputs = vec![tree_path.clone()];
         producer.extra.tree_outputs = BTreeSet::from([tree_path.clone()]);
@@ -12412,7 +12569,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // A consumer stages the tree: the linked files at their paths.
         let mut consumer = fixture.action();
         consumer.id = "consumer".into();
-        consumer.inputs = vec![(tree.clone().into(), "in/image".into())];
+        consumer.inputs = vec![(tree.clone().into(), "in/image".into())].into();
         consumer.extra.tree_inputs = BTreeSet::from([PathBuf::from("in/image")]);
         consumer.command = "cd in/image; for f in blobs/sha256/layer tool alias/deeper/g host; do \
              if [ -x $f ]; then x=x; else x=-; fi; echo \"$f $x $(cat $f)\"; done > ../../out/result; \
@@ -12485,7 +12642,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let mut link = fixture.action();
         link.id = "tree-link".into();
         link.command.clear();
-        link.inputs = vec![(produced.outputs[0].clone().into(), "in/tree".into())];
+        link.inputs = vec![(produced.outputs[0].clone().into(), "in/tree".into())].into();
         link.extra.tree_inputs = BTreeSet::from([PathBuf::from("in/tree")]);
         link.outputs = vec!["out/link".into()];
         link.extra.tree_outputs = BTreeSet::from([PathBuf::from("out/link")]);
@@ -12608,7 +12765,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let fixture = Fixture::new();
         let dir = source_tree(&fixture.0);
         let mut action = fixture.action();
-        action.inputs = vec![(dir.clone().into(), "in/dir".into())];
+        action.inputs = vec![(dir.clone().into(), "in/dir".into())].into();
         action.extra.source_directories = BTreeSet::from([PathBuf::from("in/dir")]);
         action.command = [
             "cd in/dir",
@@ -12719,7 +12876,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let dir = source_tree(&fixture.0);
         fs::remove_file(dir.join("dangling")).unwrap();
         let mut action = fixture.action();
-        action.inputs = vec![(dir.clone().into(), "in/dir".into())];
+        action.inputs = vec![(dir.clone().into(), "in/dir".into())].into();
         action.extra.source_directories = BTreeSet::from([PathBuf::from("in/dir")]);
         let directory_key = remote_action(&action, &prepare(&action, None).unwrap(), true, &[])
             .unwrap()
@@ -13009,7 +13166,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             consumer.id = id.into();
             // Keyed apart (the id is not keyed, SURVEY3 S1).
             consumer.extra.mnemonic = id.into();
-            consumer.inputs = vec![(tree.clone().into(), "in/tree".into())];
+            consumer.inputs = vec![(tree.clone().into(), "in/tree".into())].into();
             consumer.extra.tree_inputs = BTreeSet::from([PathBuf::from("in/tree")]);
             consumer.command =
                 "cat in/tree/a in/tree/sub/b > out/result; test -d in/tree/sub/empty".into();
@@ -13925,19 +14082,19 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // A consumer stages the literal symlink and keys its text.
         let mut consumer = fixture.action();
         consumer.id = "consumer".into();
-        consumer.inputs = vec![(first.outputs[0].clone().into(), "pkg/link".into())];
+        consumer.inputs = vec![(first.outputs[0].clone().into(), "pkg/link".into())].into();
         consumer.command = "readlink pkg/link > out/result; test -L pkg/link".into();
         consumer.extra.symlink_inputs = BTreeSet::from([PathBuf::from("pkg/link")]);
         let read = execute(&fixture.cache(), &consumer).unwrap();
         assert_eq!(fs::read(&read.outputs[0]).unwrap(), b"../x\n");
         let mut retargeted = consumer.clone();
-        retargeted.inputs = vec![(normalized.outputs[0].clone().into(), "pkg/link".into())];
+        retargeted.inputs = vec![(normalized.outputs[0].clone().into(), "pkg/link".into())].into();
         assert_ne!(key(&consumer), key(&retargeted));
         let read = execute(&fixture.cache(), &retargeted).unwrap();
         assert_eq!(fs::read(&read.outputs[0]).unwrap(), b"../y\n");
         // A regular file is no unresolved symlink input.
         let mut regular = consumer.clone();
-        regular.inputs = vec![(fixture.0.join("source").into(), "pkg/link".into())];
+        regular.inputs = vec![(fixture.0.join("source").into(), "pkg/link".into())].into();
         assert!(
             execute(&fixture.cache(), &regular)
                 .unwrap_err()
@@ -13946,7 +14103,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // Runfiles transforms reproduce the link text.
         let manifest = Action {
             id: "manifest".into(),
-            inputs: vec![(first.outputs[0].clone().into(), "pkg/link".into())],
+            inputs: vec![(first.outputs[0].clone().into(), "pkg/link".into())].into(),
             outputs: vec!["bin/b.runfiles_manifest".into()],
             extra: ActionExtra {
                 transform: Some(Transform::RunfilesManifest {
@@ -14023,9 +14180,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
     fn inputs_are_read_only_hardlinks_to_one_store_inode() {
         let fixture = Fixture::new();
         let mut action = fixture.action();
-        action
-            .inputs
-            .push((action.inputs[0].0.clone(), "other/path.h".into()));
+        let first = action.inputs[0].0.clone();
+        action.inputs.push((first, "other/path.h".into()));
         action.command = stat_command(
             "stat -c '%i %a' src/input other/path.h > out/result; test ! -w src/input || test \"$(id -u)\" = 0",
         );
@@ -14245,7 +14401,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // A consumer stages the producer's inode.
         let mut consumer = fixture.action();
         consumer.id = "consumer".into();
-        consumer.inputs = vec![(a.outputs[0].clone().into(), "generated".into())];
+        consumer.inputs = vec![(a.outputs[0].clone().into(), "generated".into())].into();
         consumer.command = stat_command("stat -c %i generated > out/result");
         let consumed = execute(&fixture.cache(), &consumer).unwrap();
         assert_eq!(
@@ -14281,7 +14437,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             (first, "again/a".into()),
             (second.into(), "b".into()),
             (third.into(), "c".into()),
-        ];
+        ]
+        .into();
         action.command = stat_command("stat -L -c %i a again/a b c > out/result");
         let result = execute(&fixture.cache(), &action).unwrap();
         let text = fs::read_to_string(&result.outputs[0]).unwrap();
@@ -14363,7 +14520,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let mut link = fixture.action();
         link.id = "virtual".into();
         link.command.clear();
-        link.inputs = vec![(header.clone().into(), "pkg/hdr.h".into())];
+        link.inputs = vec![(header.clone().into(), "pkg/hdr.h".into())].into();
         link.outputs = vec!["pkg/_virtual_includes/hdr.h".into()];
         link.extra.transform = Some(Transform::Symlink {
             target: "pkg/hdr.h".into(),
@@ -14378,7 +14535,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         chain.inputs = vec![(
             linked.outputs[0].clone().into(),
             "pkg/_virtual_includes/hdr.h".into(),
-        )];
+        )]
+        .into();
         chain.outputs = vec!["pkg/again.h".into()];
         chain.extra.transform = Some(Transform::Symlink {
             target: "pkg/_virtual_includes/hdr.h".into(),
@@ -14399,7 +14557,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
                 "pkg/_virtual_includes/hdr.h".into(),
             ),
             (chained.outputs[0].clone().into(), "pkg/again.h".into()),
-        ];
+        ]
+        .into();
         consumer.command = stat_command(
             "stat -L -c %i pkg/hdr.h pkg/_virtual_includes/hdr.h pkg/again.h | sort -u | wc -l > out/result",
         );
@@ -14417,12 +14576,12 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         // A changed target invalidates the old entry's validity.
         fs::write(&header, b"#pragma twice\n").unwrap();
         let mut stale = link.clone();
-        stale.inputs = vec![(header.clone().into(), "pkg/hdr.h".into())];
+        stale.inputs = vec![(header.clone().into(), "pkg/hdr.h".into())].into();
         assert!(!execute(&fixture.cache(), &stale).unwrap().cache_hit);
         // Other symlinks stay rejected as inputs.
         let outside = fixture.0.join("outside-link");
         symlink(&header, &outside).unwrap();
-        consumer.inputs = vec![(outside.into(), "pkg/hdr.h".into())];
+        consumer.inputs = vec![(outside.into(), "pkg/hdr.h".into())].into();
         assert!(
             execute(&fixture.cache(), &consumer)
                 .unwrap_err()
@@ -14477,7 +14636,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let mut action = fixture.action();
         action.id = "input".into();
         action.command = "sh external/repo/bin/tool".into();
-        action.inputs = vec![(tool.clone().into(), "external/repo/bin/tool".into())];
+        action.inputs = vec![(tool.clone().into(), "external/repo/bin/tool".into())].into();
         let ran = execute(&fixture.cache(), &action).unwrap();
         assert_eq!(fs::read(&ran.outputs[0]).unwrap(), b"in the tree\n");
         let wrote = run(
@@ -14506,7 +14665,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         link.inputs = vec![(
             source.to_path_buf().into(),
             format!("external/repo/bin/{name}").into(),
-        )];
+        )]
+        .into();
         link.outputs = vec![format!("bazel-out/bin/tools/{name}").into()];
         link.extra.transform = Some(Transform::Symlink {
             target: format!("external/repo/bin/{name}").into(),
@@ -14531,7 +14691,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         action.command.clear();
         action.program = Some(program.into());
         action.executable_file = true;
-        action.inputs = vec![(source.into(), program.into())];
+        action.inputs = vec![(source.into(), program.into())].into();
         execute(&fixture.cache(), &action)
     }
 
@@ -14698,7 +14858,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         fs::write(&module, b"# stdlib\n").unwrap();
         fs::set_permissions(&module, fs::Permissions::from_mode(0o444)).unwrap();
         let mut action = fixture.action();
-        action.inputs = vec![(module.clone().into(), "src/input".into())];
+        action.inputs = vec![(module.clone().into(), "src/input".into())].into();
         let executed = execute(&fixture.cache(), &action).unwrap();
         assert_eq!(fs::read(&executed.outputs[0]).unwrap(), b"# stdlib\n");
         assert_eq!(fs::metadata(&module).unwrap().nlink(), 1);
@@ -14730,7 +14890,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             let mut link = fixture.action();
             link.id = id.into();
             link.command.clear();
-            link.inputs = vec![(source.to_path_buf().into(), target.into())];
+            link.inputs = vec![(source.to_path_buf().into(), target.into())].into();
             link.outputs = vec![format!("out/{id}").into()];
             link.extra.transform = Some(Transform::Symlink {
                 target: target.into(),
@@ -14759,7 +14919,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         consumer.inputs = vec![
             (linked.outputs[0].clone().into(), "x/hdr.h".into()),
             (tree_linked.outputs[0].clone().into(), "x/dir".into()),
-        ];
+        ]
+        .into();
         consumer.extra.tree_inputs = BTreeSet::from([PathBuf::from("x/dir")]);
         consumer.command = "cat x/hdr.h x/dir/a x/dir/sub/b > out/result".into();
         let consumed = execute(&fixture.cache(), &consumer).unwrap();
@@ -14809,7 +14970,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let mut link = fixture.action();
         link.id = "tree-link".into();
         link.command.clear();
-        link.inputs = vec![(tree.outputs[0].clone().into(), "in/tree".into())];
+        link.inputs = vec![(tree.outputs[0].clone().into(), "in/tree".into())].into();
         link.extra.tree_inputs = BTreeSet::from([PathBuf::from("in/tree")]);
         link.outputs = vec!["out/link".into()];
         link.extra.tree_outputs = BTreeSet::from([PathBuf::from("out/link")]);
@@ -14835,7 +14996,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert_eq!(hit.trees, linked.trees);
         let mut consumer = fixture.action();
         consumer.id = "tree-consumer".into();
-        consumer.inputs = vec![(linked.outputs[0].clone().into(), "t".into())];
+        consumer.inputs = vec![(linked.outputs[0].clone().into(), "t".into())].into();
         consumer.extra.tree_inputs = BTreeSet::from([PathBuf::from("t")]);
         consumer.command =
             stat_command("cat t/a t/sub/b > out/result; stat -c %i t/a >> out/result");

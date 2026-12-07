@@ -1995,7 +1995,8 @@ mod tests {
             inputs: vec![
                 ("/src/pkg/b.txt".into(), "pkg/b.txt".into()),
                 ("/src/pkg/a.txt".into(), "pkg/a.txt".into()),
-            ],
+            ]
+            .into(),
             outputs: vec!["bazel-out/k8-fastbuild/bin/pkg/out".into()],
             ..Default::default()
         };

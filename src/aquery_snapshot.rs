@@ -1055,7 +1055,8 @@ mod tests {
                     ("/src/pkg/x.h".into(), "pkg/x.h".into()),
                     ("/src/pkg/a.cc".into(), "pkg/a.cc".into()),
                     ("/src/tc/b.h".into(), "tc/b.h".into()),
-                ],
+                ]
+                .into(),
                 ..Default::default()
             };
             PlannedAction::new(
@@ -1199,7 +1200,7 @@ mod tests {
             let mut node = PlannedAction::new(
                 crate::action::Action {
                     id: "//pkg:t#0".into(),
-                    inputs: vec![("/src/pkg/a".into(), "pkg/a".into())],
+                    inputs: vec![("/src/pkg/a".into(), "pkg/a".into())].into(),
                     ..Default::default()
                 },
                 Vec::new(),

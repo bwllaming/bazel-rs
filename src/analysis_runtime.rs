@@ -636,7 +636,7 @@ impl Context {
         let mut action = Action {
             id: format!("{}#{}", self.action_owner, actions.len()),
             command,
-            inputs: Vec::new(),
+            inputs: Vec::new().into(),
             outputs: outputs
                 .iter()
                 .map(|file| file.path.clone().into())
@@ -681,7 +681,7 @@ impl Context {
             let namespace = files
                 .namespace
                 .get_or_init(|| crate::action::InputNamespace::of(paths.len(), &path));
-            action.inputs = listed(&mut inputs[..*start].iter().chain(&inputs[end..]));
+            action.inputs = listed(&mut inputs[..*start].iter().chain(&inputs[end..])).into();
             let shared = crate::action::SharedPaths {
                 namespace,
                 path: &path,
@@ -690,7 +690,7 @@ impl Context {
             debug_assert!(
                 !valid || {
                     let mut full = action.clone();
-                    full.inputs = listed(&mut inputs.iter());
+                    full.inputs = listed(&mut inputs.iter()).into();
                     crate::action::validate_structure(&full).is_ok()
                 },
                 "internal error: the memoized-input validation of {} differs from the full one",
@@ -699,7 +699,7 @@ impl Context {
             valid
         });
         if !checked {
-            action.inputs = listed(&mut inputs.iter());
+            action.inputs = listed(&mut inputs.iter()).into();
             crate::action::validate_structure(&action).map_err(anyhow::Error::msg)?;
         }
         action.inputs.clear();

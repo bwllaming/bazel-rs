@@ -1713,7 +1713,7 @@ mod tests {
             action: Action {
                 id: id.into(),
                 command: "printf ok > out".into(),
-                inputs: vec![],
+                inputs: vec![].into(),
                 outputs: vec!["out".into()],
                 write: None,
                 program: None,
@@ -2606,7 +2606,8 @@ mod tests {
             (source.into(), "rt/bin/python3".into()),
             (source.into(), "pkg/src.py".into()),
             (source.into(), "tools/precompiler.py".into()),
-        ];
+        ]
+        .into();
         holder.dependencies = vec![
             dependency("exe_gen", 0, "bin/exe"),
             dependency("own_gen", 0, "bin/own"),

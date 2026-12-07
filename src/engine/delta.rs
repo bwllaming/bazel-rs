@@ -1473,7 +1473,7 @@ impl<'a> DeltaBuilder<'a> {
                     action: Action {
                         id: id.clone(),
                         command: String::new(),
-                        inputs: Vec::new(),
+                        inputs: Vec::new().into(),
                         outputs: vec![PathBuf::from(&repo_mapping.path)],
                         write: Some(crate::action::WriteAction {
                             content: content.into(),
@@ -1529,7 +1529,7 @@ impl<'a> DeltaBuilder<'a> {
         let action = |id: &str, outputs: Vec<PathBuf>, transform| Action {
             id: id.to_owned(),
             command: String::new(),
-            inputs: Vec::new(),
+            inputs: Vec::new().into(),
             outputs,
             write: None,
             program: None,

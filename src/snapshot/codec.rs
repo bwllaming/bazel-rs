@@ -1647,6 +1647,24 @@ pub(crate) mod path_pairs {
     }
 }
 
+/// [`crate::action::InputPairs`] as [`path_pairs`] (the same bytes).
+pub(crate) mod input_pairs {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &crate::action::InputPairs,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        path_pairs::serialize(value.as_slice(), serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<crate::action::InputPairs, D::Error> {
+        path_pairs::deserialize::<D, crate::shared_path::SharedPath>(deserializer).map(Into::into)
+    }
+}
+
 /// `Vec<(PathBuf, Vec<u8>)>` (parameter files) as raw bytes.
 pub(crate) mod path_contents {
     use super::*;
@@ -2237,7 +2255,8 @@ mod tests {
             inputs: vec![
                 ((raw(b"/ws/pkg/\xffin")).into(), (raw(b"pkg/\xffin")).into()),
                 ("/ws/pkg/b".into(), "pkg/b".into()),
-            ],
+            ]
+            .into(),
             outputs: vec![raw(b"bazel-out/k8-fastbuild/bin/pkg/\xfeout")],
             arguments: vec!["x".into()],
             environment: BTreeMap::from([("A".into(), "b".into())]),
@@ -3033,7 +3052,8 @@ mod tests {
                 PathBuf::from("/ws/pkg/src.py").into(),
                 PathBuf::from("pkg/src.py").into(),
             ),
-        ];
+        ]
+        .into();
         node.groups_at = Some(crate::scheduler::GroupsAt {
             inputs: 1,
             dependencies: 0,
@@ -3130,7 +3150,8 @@ mod tests {
                     PathBuf::from(format!("/ws/own{index}")).into(),
                     PathBuf::from(format!("own{index}")).into(),
                 ),
-            ];
+            ]
+            .into();
             node
         };
         let size = |count: usize| encode(&with_nodes((0..count).map(reader).collect())).unwrap();

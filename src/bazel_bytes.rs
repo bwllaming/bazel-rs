@@ -169,7 +169,7 @@ mod tests {
         let action = crate::action::Action {
             id: "a".into(),
             command: "echo ok".into(),
-            inputs: Vec::new(),
+            inputs: Vec::new().into(),
             outputs: Vec::new(),
             write: None,
             program: None,
@@ -187,7 +187,8 @@ mod tests {
         bytes.inputs = vec![(
             (PathBuf::from(format!("p/{ff}"))).into(),
             PathBuf::from("p/x").into(),
-        )];
+        )]
+        .into();
         let converted = platform_action(&bytes);
         use std::os::unix::ffi::OsStrExt;
         assert_eq!(
