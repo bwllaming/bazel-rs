@@ -119,6 +119,7 @@ pub(super) fn report_if_enabled(
     let groups = groups(engine, state, plan, configured);
     let (text, overhead) = measure(&census.postorder, &groups);
     // The whole flame graph (`stack;frames <bytes>` lines) for a closer look.
+    // snapshot-unrecorded: a diagnostics output path; it changes no result.
     if let Some(path) = std::env::var_os("BAZEL_RS_TIMING_ALLOC_FLAME")
         && let Err(error) = std::fs::write(&path, &text)
     {
