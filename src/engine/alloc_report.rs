@@ -118,6 +118,12 @@ pub(super) fn report_if_enabled(
     let census = HeapCensus::collect(engine, state, plan);
     let groups = groups(engine, state, plan, configured);
     let (text, overhead) = measure(&census.postorder, &groups);
+    // The whole flame graph (`stack;frames <bytes>` lines) for a closer look.
+    if let Some(path) = std::env::var_os("BAZEL_RS_TIMING_ALLOC_FLAME") {
+        if let Err(error) = std::fs::write(&path, &text) {
+            eprintln!("PERF-ALLOC flame graph not written: {error}");
+        }
+    }
     let (mut buckets, details) = buckets(&text, &groups);
     buckets.push((MALLOC_OVERHEAD.to_owned(), overhead as u64));
     sort_rows(&mut buckets);
@@ -136,6 +142,13 @@ pub(super) fn report_if_enabled(
     heaps.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     for (bytes, name, count) in heaps {
         eprintln!("PERF-ALLOC-HEAP {bytes} {name} heaps={count}");
+    }
+    let mut kinds: Vec<(&String, &[u64; 4])> = census.kinds.iter().collect();
+    kinds.sort_by(|a, b| b.1[1].cmp(&a.1[1]).then(a.0.cmp(b.0)));
+    for (kind, [count, allocated, available, refs]) in kinds.into_iter().take(24) {
+        eprintln!(
+            "PERF-ALLOC-HEAP-KIND {allocated} {kind} heaps={count} unfilled={available} refs={refs}"
+        );
     }
     eprintln!(
         "PERF-ALLOC-SIZES rule={} custom_invocation={} configured_target_key={} label={} artifact={} file={} planned_action={} configured_node={} target_runfiles={} target={}",
@@ -445,6 +458,31 @@ struct HeapCensus {
     seen: HashSet<FrozenHeapRef>,
     postorder: Vec<FrozenHeapRef>,
     groups: BTreeMap<&'static str, (u64, u64)>,
+    /// By kind of heap ([`heap_kind`]): count, allocated bytes, unfilled
+    /// arena bytes and references to other heaps (`PERF-ALLOC-HEAP-KIND`).
+    kinds: BTreeMap<String, [u64; 4]>,
+}
+
+/// A frozen heap's kind for `PERF-ALLOC-HEAP-KIND`: its name up to the
+/// first `:` or `(` (an analysis heap's name begins with its kind and goes
+/// on with the target), `unnamed` for a temporary module's heap or a
+/// reference bundle (Heap::owned_frozen_value).
+fn heap_kind(heap: &FrozenHeapRef) -> String {
+    match heap.name() {
+        None => {
+            if heap.allocated_bytes() == 0 {
+                "unnamed (no values)".to_owned()
+            } else {
+                "unnamed".to_owned()
+            }
+        }
+        Some(starlark::values::FrozenHeapName::User(name)) => {
+            let text = name.to_string();
+            let end = text.find([':', '(', ' ']).unwrap_or(text.len()).min(40);
+            text[..end].to_owned()
+        }
+        Some(_) => "starlark".to_owned(),
+    }
 }
 
 impl HeapCensus {
@@ -519,6 +557,11 @@ impl HeapCensus {
                 let entry = self.groups.entry(group).or_default();
                 entry.0 += heap.allocated_bytes() as u64;
                 entry.1 += 1;
+                let kind = self.kinds.entry(heap_kind(&heap)).or_default();
+                kind[0] += 1;
+                kind[1] += heap.allocated_bytes() as u64;
+                kind[2] += heap.available_bytes() as u64;
+                kind[3] += heap.refs().count() as u64;
                 self.postorder.push(heap);
             }
         }

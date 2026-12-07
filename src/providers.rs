@@ -524,6 +524,12 @@ pub(crate) type InstanceParts<'v> = (
     Option<starlark::codemap::FileSpan>,
 );
 
+/// Whether `value` is a Starlark provider instance (the values
+/// [`instance_parts`] takes apart).
+pub(crate) fn is_instance(value: Value<'_>) -> bool {
+    ProviderInstance::from_value(value).is_some()
+}
+
 pub(crate) fn instance_parts<'v>(value: Value<'v>) -> Option<InstanceParts<'v>> {
     let instance = ProviderInstance::from_value(value)?;
     Some((

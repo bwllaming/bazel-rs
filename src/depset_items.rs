@@ -802,6 +802,90 @@ fn struct_item<'v>(
     Ok(Item::Struct(Arc::new(item)))
 }
 
+/// The snapshot of the struct or provider instance `value` ([`snapshot`]),
+/// built by `build`; for a frozen value, shared (mem3).
+///
+/// A frozen value never changes, so every snapshot of it is the same
+/// element: the first one is kept in [`frozen_snapshots`] by the value's
+/// address and handed to every later snapshot of the value — a dependency's
+/// provider put into the depsets of many dependents (rules_cc's toolchain
+/// `FeatureInfo`/`ArgsListInfo` trees) is one owned snapshot instead of one
+/// per depset — and the element's value ([`StructItem::frozen`]) is `value`
+/// itself, as in Bazel (the element object, Depset.checkElement), instead of
+/// a copy on a private frozen heap. The element holds `value` with the
+/// evaluating heap's frozen heaps (Heap::owned_frozen_value, which keeps
+/// the heap of every frozen value this evaluation can reach alive), so while
+/// the snapshot lives, its address names `value` and no other value.
+fn shared_frozen_struct<'v>(
+    eval: &Evaluator<'v, '_, '_>,
+    value: Value<'v>,
+    build: impl FnOnce() -> anyhow::Result<Item>,
+) -> anyhow::Result<Item> {
+    let Some(frozen) = value.unpack_frozen() else {
+        return build();
+    };
+    let address = value.identity_address();
+    if let Some(shared) = frozen_snapshots::get(address) {
+        return Ok(Item::Struct(shared));
+    }
+    let item = build()?;
+    if let Item::Struct(element) = &item
+        && element.retained.is_none()
+        && element
+            .frozen
+            .set(eval.heap().owned_frozen_value(frozen))
+            .is_ok()
+    {
+        frozen_snapshots::insert(address, element);
+    }
+    Ok(item)
+}
+
+/// The live snapshots of frozen struct and provider values by the value's
+/// address ([`shared_frozen_struct`]). An entry is weak: a snapshot no
+/// depset holds any more is dropped with its hold on the value, and then
+/// the address may name another value later — a dead entry is a miss and is
+/// replaced. Dead entries are purged when a shard has doubled since its last
+/// purge.
+mod frozen_snapshots {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+    use super::StructItem;
+
+    const SHARDS: usize = 64;
+
+    #[derive(Default)]
+    struct Shard {
+        entries: HashMap<usize, Weak<StructItem>>,
+        purge_at: usize,
+    }
+
+    static SHARDED: LazyLock<Vec<Mutex<Shard>>> =
+        LazyLock::new(|| (0..SHARDS).map(|_| Mutex::default()).collect());
+
+    fn shard(address: usize) -> std::sync::MutexGuard<'static, Shard> {
+        // Heap values are word aligned; mix the bits above the alignment.
+        let index = (address >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58;
+        SHARDED[index % SHARDS]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn get(address: usize) -> Option<Arc<StructItem>> {
+        shard(address).entries.get(&address)?.upgrade()
+    }
+
+    pub(super) fn insert(address: usize, element: &Arc<StructItem>) {
+        let mut shard = shard(address);
+        if shard.entries.len() >= shard.purge_at {
+            shard.entries.retain(|_, entry| entry.strong_count() > 0);
+            shard.purge_at = (shard.entries.len() * 2).max(1024);
+        }
+        shard.entries.insert(address, Arc::downgrade(element));
+    }
+}
+
 /// The owned snapshot of a checked (immutable) element.
 pub(crate) fn snapshot<'v>(
     value: Value<'v>,
@@ -881,33 +965,38 @@ fn snapshot_in<'v>(
             }
         }
     } else if let Some(structure) = StructRef::from_value(value) {
-        let mut held = false;
-        let mut fields = structure
-            .iter()
-            .map(|(name, value)| {
-                let (item, seen) = snapshot(value, eval, depth + 1);
-                held |= seen;
-                Ok((name.as_str().to_owned(), item?))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        struct_item(eval, value, StructItem::new(None, fields, None), held)?
-    } else if let Some((identity, name, fields, location)) = crate::providers::instance_parts(value)
-    {
-        let mut held = false;
-        let item = StructItem::new(
-            Some((identity, name)),
-            fields
-                .into_iter()
+        shared_frozen_struct(eval, value, || {
+            let mut held = false;
+            let mut fields = structure
+                .iter()
                 .map(|(name, value)| {
                     let (item, seen) = snapshot(value, eval, depth + 1);
                     held |= seen;
-                    Ok((name, item?))
+                    Ok((name.as_str().to_owned(), item?))
                 })
-                .collect::<anyhow::Result<Vec<_>>>()?,
-            location,
-        );
-        struct_item(eval, value, item, held)?
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            struct_item(eval, value, StructItem::new(None, fields, None), held)
+        })?
+    } else if crate::providers::is_instance(value) {
+        shared_frozen_struct(eval, value, || {
+            let (identity, name, fields, location) =
+                crate::providers::instance_parts(value).expect("a provider instance has its parts");
+            let mut held = false;
+            let item = StructItem::new(
+                Some((identity, name)),
+                fields
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let (item, seen) = snapshot(value, eval, depth + 1);
+                        held |= seen;
+                        Ok((name, item?))
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?,
+                location,
+            );
+            struct_item(eval, value, item, held)
+        })?
     } else if let Some(list) = ListRef::from_value(value) {
         // Only a frozen list or an immutable copy (whose elements passed
         // the element check) passes the element check; a mutable list
@@ -1084,6 +1173,67 @@ mod tests {
         });
         let frozen = item.frozen.get().expect("allocated once");
         assert_eq!(frozen.owner().refs().count(), 0);
+    }
+
+    /// mem3: a frozen struct or provider value's snapshot is shared by every
+    /// snapshot of it (and of the frozen values inside it), and its element
+    /// is the value itself, not a copy on a heap of its own.
+    #[test]
+    fn frozen_elements_are_shared_snapshots_of_the_value() {
+        let globals = crate::starlark_types::analysis_test_globals();
+        let frozen = Module::with_temp_heap(|module| {
+            let ast = AstModule::parse(
+                "f.bzl",
+                "I = struct(n = 1, l = [1])\nS = struct(b = I, a = 'x', l = [2], t = (I,))"
+                    .to_owned(),
+                &Dialect::Standard,
+            )
+            .unwrap();
+            Evaluator::new(&module).eval_module(ast, &globals).unwrap();
+            module.freeze().unwrap()
+        });
+        let value = frozen.get("S").unwrap();
+        let inner = frozen.get("I").unwrap();
+        Module::with_temp_heap(|module| {
+            let eval = Evaluator::new(&module);
+            let local = module.heap().access_owned_frozen_value(&value);
+            let local_inner = module.heap().access_owned_frozen_value(&inner);
+            let (Ok(super::Item::Struct(first)), Ok(super::Item::Struct(second))) = (
+                super::snapshot(local, &eval, 0),
+                super::snapshot(local, &eval, 0),
+            ) else {
+                panic!("struct snapshots");
+            };
+            assert!(std::sync::Arc::ptr_eq(&first, &second));
+            // The struct inside, snapshotted on its own, is the same element
+            // as the field's.
+            let Ok(super::Item::Struct(alone)) = super::snapshot(local_inner, &eval, 0) else {
+                panic!("struct snapshot");
+            };
+            let field = first
+                .fields
+                .iter()
+                .find(|(name, _)| name == "b")
+                .map(|(_, item)| item);
+            assert!(
+                matches!(field, Some(super::Item::Struct(shared)) if std::sync::Arc::ptr_eq(shared, &alone))
+            );
+            // Its element is the value itself, the same repr and fields.
+            let element = first.alloc(module.heap());
+            assert!(element.ptr_eq(local));
+            assert_eq!(
+                element.to_repr(),
+                "struct(a = \"x\", b = struct(l = [1], n = 1), l = [2], t = (struct(l = [1], n = 1),))"
+            );
+        });
+        // A struct of this evaluation is snapshotted anew, as before.
+        assert_eq!(
+            eval_with_frozen(
+                "I = struct(n = 1)",
+                "s = struct(i = I)\nl = depset([s]).to_list() + depset([s, I]).to_list()\n\"%s %s %s\" % (len(l), l[0] == l[1], l[2] == I)"
+            ),
+            Ok("3 True True".to_owned())
+        );
     }
 
     #[test]
