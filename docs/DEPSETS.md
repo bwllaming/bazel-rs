@@ -81,7 +81,13 @@ of the frozen values inside it — and its `StructItem::frozen` element is the
 value itself (held with the evaluating heap's frozen heaps, which keep the
 value's heap alive, so the address cannot name another value while the
 snapshot lives; a dead entry is a miss). `to_list()` then returns the very
-object, as Bazel does. A struct of the running evaluation (not frozen yet)
+object, as Bazel does. The original keeps its fields in the order they were
+given, a copy has them sorted; nothing observable depends on it: `dir()`
+sorts (`Value::dir_attr`, Starlark.dir's TreeSet), repr and JSON sort,
+equality and hashing ignore the order (genuine 9.3.1 and bazel-rs print the
+same `dir()` of such an element). A shared snapshot is checked against the
+nesting bound (128) where it is reused (`StructItem::height`), as a snapshot
+taken there would be. A struct of the running evaluation (not frozen yet)
 is snapshotted per depset as before. rules_py's toolchain depsets
 (rules_cc's `FeatureInfo`/`ArgsListInfo` trees in every dependent's depsets)
 held 0.89 GB of snapshots and 0.4 GB of per-element frozen heaps before.

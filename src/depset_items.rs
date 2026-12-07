@@ -68,6 +68,30 @@ pub(crate) struct StructItem {
     /// frozen element. Never compared.
     #[allocative(skip)]
     pub retained: Option<starlark::values::RetainedValue>,
+    /// The snapshot's nesting below the element ([`item_height`]): a shared
+    /// snapshot taken at one depth is checked against [`MAX_DEPTH`] again
+    /// where it is reused ([`shared_frozen_struct`]). Never compared.
+    #[allocative(skip)]
+    pub height: u16,
+}
+
+/// How deep `item`'s snapshot nests below it, counted like [`snapshot`]'s
+/// depth: a struct's fields, a tuple's, list's or dict's entries are one
+/// level down; a scalar and every kind snapshotted as a handle (depsets,
+/// targets, runfiles, functions) end the descent. Saturates.
+fn item_height(item: &Item) -> u16 {
+    let below = |children: &mut dyn Iterator<Item = &Item>| {
+        children
+            .map(item_height)
+            .max()
+            .map_or(0, |height| height.saturating_add(1))
+    };
+    match item {
+        Item::Struct(structure) => structure.height,
+        Item::Tuple(items) | Item::List(items) => below(&mut items.iter()),
+        Item::Dict(dict) => below(&mut dict.0.iter().flat_map(|(key, value)| [key, value])),
+        _ => 0,
+    }
 }
 
 impl StructItem {
@@ -76,7 +100,13 @@ impl StructItem {
         fields: Vec<(IStr, Item)>,
         location: Option<starlark::codemap::FileSpan>,
     ) -> Self {
+        let height = fields
+            .iter()
+            .map(|(_, item)| item_height(item))
+            .max()
+            .map_or(0, |height| height.saturating_add(1));
         StructItem {
+            height,
             provider,
             fields: fields.into_boxed_slice(),
             location,
@@ -834,6 +864,7 @@ fn struct_item<'v>(
 fn shared_frozen_struct<'v>(
     eval: &Evaluator<'v, '_, '_>,
     value: Value<'v>,
+    depth: usize,
     build: impl FnOnce() -> anyhow::Result<Item>,
 ) -> anyhow::Result<Item> {
     let Some(frozen) = value.unpack_frozen() else {
@@ -841,6 +872,12 @@ fn shared_frozen_struct<'v>(
     };
     let address = value.identity_address();
     if let Some(shared) = frozen_snapshots::get(address) {
+        // The bound a snapshot taken here would hit (its deepest value at
+        // `depth + height`), whether or not the value was snapshotted at a
+        // shallower place before.
+        if depth + usize::from(shared.height) > MAX_DEPTH {
+            bail!("depset element exceeds nesting depth limit {MAX_DEPTH}");
+        }
         return Ok(Item::Struct(shared));
     }
     let item = build()?;
@@ -980,7 +1017,7 @@ fn snapshot_in<'v>(
             }
         }
     } else if let Some(structure) = StructRef::from_value(value) {
-        shared_frozen_struct(eval, value, || {
+        shared_frozen_struct(eval, value, depth, || {
             let mut held = false;
             let mut fields = structure
                 .iter()
@@ -994,7 +1031,7 @@ fn snapshot_in<'v>(
             struct_item(eval, value, StructItem::new(None, fields, None), held)
         })?
     } else if crate::providers::is_instance(value) {
-        shared_frozen_struct(eval, value, || {
+        shared_frozen_struct(eval, value, depth, || {
             let (identity, name, fields, location) =
                 crate::providers::instance_parts(value).expect("a provider instance has its parts");
             let mut held = false;
@@ -1248,6 +1285,66 @@ mod tests {
                 "s = struct(i = I)\nl = depset([s]).to_list() + depset([s, I]).to_list()\n\"%s %s %s\" % (len(l), l[0] == l[1], l[2] == I)"
             ),
             Ok("3 True True".to_owned())
+        );
+    }
+
+    /// mem3 review F1: `dir()` of an element is Bazel's sorted list
+    /// (Starlark.dir, a TreeSet) whether the element is the frozen struct
+    /// itself (fields given in reverse order), a copy of a struct of this
+    /// evaluation, or a struct built from a snapshot alone (no value; what a
+    /// decoded snapshot would be): `Value::dir_attr` sorts.
+    #[test]
+    fn element_dir_is_sorted_whatever_the_element_value() {
+        assert_eq!(
+            eval_with_frozen(
+                "S = struct(z = 1, b = 2, a = 3)",
+                "s = struct(y = 1, c = 2)\n\"%s %s %s %s\" % (dir(S), dir(depset([S]).to_list()[0]), dir(depset([s]).to_list()[0]), repr(depset([S]).to_list()[0]))"
+            ),
+            Ok("[\"a\", \"b\", \"z\"] [\"a\", \"b\", \"z\"] [\"c\", \"y\"] struct(a = 3, b = 2, z = 1)".to_owned())
+        );
+        let item = super::StructItem::new(
+            None,
+            vec![
+                ("a".into(), super::Item::Int(3)),
+                ("z".into(), super::Item::Int(1)),
+            ],
+            None,
+        );
+        Module::with_temp_heap(|module| {
+            let globals = crate::starlark_types::analysis_test_globals();
+            module.set("e", item.alloc(module.heap()));
+            let ast = AstModule::parse("t.bzl", "dir(e)".to_owned(), &Dialect::Standard).unwrap();
+            let value = Evaluator::new(&module).eval_module(ast, &globals).unwrap();
+            assert_eq!(value.to_repr(), "[\"a\", \"z\"]");
+        });
+    }
+
+    /// mem3 review F2: a shared snapshot of a frozen struct is checked
+    /// against the nesting bound where it is reused, as a snapshot taken
+    /// there would be: the same error first or after a shallower use.
+    #[test]
+    fn shared_snapshots_keep_the_nesting_bound() {
+        // S: a struct of height 127 (a frozen list nested 126 deep), which
+        // `check_element` does not descend into (frozen lists are immutable).
+        let frozen = "def n(k):\n    v = []\n    for _ in range(k):\n        v = [v]\n    return v\nS = struct(l = n(126))";
+        let deep = "depset([struct(a = struct(b = S))])";
+        for code in [
+            deep.to_owned(),
+            format!("d = depset([S])\nd.to_list()\n{deep}"),
+        ] {
+            let error = eval_with_frozen(frozen, &code).unwrap_err();
+            assert!(
+                error.contains("exceeds nesting depth limit 128"),
+                "{code}: {error}"
+            );
+        }
+        // Within the bound both ways.
+        assert_eq!(
+            eval_with_frozen(
+                frozen,
+                "len(depset([struct(a = S)]).to_list() + depset([S]).to_list())"
+            ),
+            Ok("2".to_owned())
         );
     }
 
