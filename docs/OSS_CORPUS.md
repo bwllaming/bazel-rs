@@ -1773,6 +1773,15 @@ server; peak RSS is the cold `build --nobuild` run's (genuine's now under
   about 22 KB. Nothing cheap: the per-result heaps and the struct-element
   snapshots are the shapes MEM3/MEM4 already shrank; pooling small frozen
   heaps is the next lever (a MEM item, not P8).
+  **(2) on mem3 (2026-12-07):** the snapshots of frozen depset elements
+  are shared and their element is the value itself, small immutable
+  string lists/dicts are shared by content, HeaderInfo's header lists are
+  made once and configured nodes are compact (docs/MEMORY.md "Small frozen
+  heaps and shared depset elements"): cold `--nobuild //...` 6,180 →
+  4,894 MB (72 s as before), `build` 5,950 → 4,740 MB; OpenROAD cold
+  4,812 → 4,230–4,272 MB; outputs and action dumps unchanged. Still above
+  genuine's 3.3 GB: each rule's frozen context attributes, the planning
+  maps and the snapshot recording during the cold walk.
 
 ### Performance vs genuine (corpus-rerun2, 2026-11-25)
 
