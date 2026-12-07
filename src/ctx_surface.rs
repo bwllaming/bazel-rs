@@ -14,7 +14,6 @@ use starlark::collections::StarlarkHasher;
 use starlark::environment::{Methods, MethodsBuilder};
 use starlark::eval::{Arguments, Evaluator};
 use starlark::starlark_module;
-use starlark::values::dict::AllocDict;
 use starlark::values::list::AllocList;
 use starlark::values::structs::AllocStruct;
 use starlark::values::tuple::AllocTuple;
@@ -323,19 +322,11 @@ fn frozen<'v>(heap: Heap<'v>, build: impl FnOnce(&FrozenHeap) -> FrozenValue) ->
 }
 
 fn frozen_strings<'v>(heap: Heap<'v>, items: &[&str]) -> Value<'v> {
-    if items.is_empty() {
-        return crate::subrule_fragments::empty_list();
-    }
-    frozen(heap, |h| h.alloc(AllocList(items.iter().copied())))
+    crate::frozen_share::string_list(heap, items)
 }
 
 fn frozen_owned_strings<'v>(heap: Heap<'v>, items: &[String]) -> Value<'v> {
-    if items.is_empty() {
-        return crate::subrule_fragments::empty_list();
-    }
-    frozen(heap, |h| {
-        h.alloc(AllocList(items.iter().map(String::as_str)))
-    })
+    crate::frozen_share::string_list(heap, items)
 }
 
 /// A Java `List` result of a fragment method: Starlark.fromJava copies it
@@ -348,11 +339,7 @@ fn mutable_strings<'v, S: AsRef<str>>(heap: Heap<'v>, items: &[S]) -> Value<'v> 
 }
 
 fn frozen_dict<'v>(heap: Heap<'v>, entries: &[(String, String)]) -> Value<'v> {
-    frozen(heap, |h| {
-        h.alloc(AllocDict(
-            entries.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-        ))
-    })
+    crate::frozen_share::string_dict(heap, entries)
 }
 
 fn label_value<'v>(heap: Heap<'v>, label: &Label) -> anyhow::Result<Value<'v>> {

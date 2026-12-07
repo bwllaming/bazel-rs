@@ -1807,6 +1807,47 @@ struct ConfiguredNode {
     suppressed_testonly: Vec<String>,
 }
 
+impl ConfiguredNode {
+    /// The node, shared: a node with nothing set (a rule target with none of
+    /// the native providers above, most of them) is one process-wide
+    /// allocation instead of one per configured target (mem3: ~0.4 KB each,
+    /// 278,000 on rules_py). Nodes are read through the `Arc` only, never
+    /// compared by address.
+    fn into_shared(self) -> Arc<ConfiguredNode> {
+        static EMPTY: std::sync::LazyLock<Arc<ConfiguredNode>> =
+            std::sync::LazyLock::new(|| Arc::new(ConfiguredNode::default()));
+        let ConfiguredNode {
+            incompatible,
+            matching,
+            build_setting,
+            actual,
+            constraint_setting,
+            constraint_value,
+            platform,
+            toolchain_type,
+            declared_toolchain,
+            feature_flag,
+            suppressed_testonly,
+        } = &self;
+        let empty = incompatible.is_none()
+            && matching.is_none()
+            && build_setting.is_none()
+            && actual.is_none()
+            && constraint_setting.is_none()
+            && constraint_value.is_none()
+            && platform.is_none()
+            && toolchain_type.is_none()
+            && declared_toolchain.is_none()
+            && feature_flag.is_none()
+            && suppressed_testonly.is_empty();
+        if empty {
+            Arc::clone(&EMPTY)
+        } else {
+            Arc::new(self)
+        }
+    }
+}
+
 /// A failure of toolchain resolution: a ToolchainException, reported as
 /// `While resolving toolchains for target L (CONFIG): MESSAGE` at the
 /// rule's location (skyframe/toolchains/ToolchainException.java:67-91), or

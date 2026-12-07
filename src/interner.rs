@@ -362,6 +362,13 @@ impl Hash for IStr {
     }
 }
 
+/// An id: no heap memory of its own (the text is in the process-wide table).
+impl allocative::Allocative for IStr {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        visitor.enter_self_sized::<Self>().exit();
+    }
+}
+
 impl std::fmt::Display for IStr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(self.as_str(), f)

@@ -88,10 +88,10 @@ pub(crate) fn failure_info(label: &Label, messages: &[String]) -> anyhow::Result
         .iter()
         .map(|message| {
             Item::Struct(Arc::new(crate::depset_items::StructItem::new(
-                Some((FAILURE_ID.to_owned(), "AnalysisFailure".to_owned())),
+                Some((FAILURE_ID.into(), "AnalysisFailure".into())),
                 vec![
-                    ("label".to_owned(), label_item.clone()),
-                    ("message".to_owned(), Item::String(message.clone())),
+                    ("label".into(), label_item.clone()),
+                    ("message".into(), Item::String(message.clone())),
                 ],
                 None,
             )))

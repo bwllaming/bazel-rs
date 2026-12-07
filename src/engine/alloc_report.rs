@@ -119,10 +119,10 @@ pub(super) fn report_if_enabled(
     let groups = groups(engine, state, plan, configured);
     let (text, overhead) = measure(&census.postorder, &groups);
     // The whole flame graph (`stack;frames <bytes>` lines) for a closer look.
-    if let Some(path) = std::env::var_os("BAZEL_RS_TIMING_ALLOC_FLAME") {
-        if let Err(error) = std::fs::write(&path, &text) {
-            eprintln!("PERF-ALLOC flame graph not written: {error}");
-        }
+    if let Some(path) = std::env::var_os("BAZEL_RS_TIMING_ALLOC_FLAME")
+        && let Err(error) = std::fs::write(&path, &text)
+    {
+        eprintln!("PERF-ALLOC flame graph not written: {error}");
     }
     let (mut buckets, details) = buckets(&text, &groups);
     buckets.push((MALLOC_OVERHEAD.to_owned(), overhead as u64));
@@ -145,7 +145,7 @@ pub(super) fn report_if_enabled(
     }
     let mut kinds: Vec<(&String, &[u64; 4])> = census.kinds.iter().collect();
     kinds.sort_by(|a, b| b.1[1].cmp(&a.1[1]).then(a.0.cmp(b.0)));
-    for (kind, [count, allocated, available, refs]) in kinds.into_iter().take(24) {
+    for (kind, [count, allocated, available, refs]) in kinds.into_iter().take(40) {
         eprintln!(
             "PERF-ALLOC-HEAP-KIND {allocated} {kind} heaps={count} unfilled={available} refs={refs}"
         );
@@ -182,6 +182,7 @@ pub(super) fn report_if_enabled(
         census.postorder.len(),
     );
     report_nodes(state);
+    report_configured_nodes(configured);
     let covered = if rss_kb > 0 {
         total as f64 * 100.0 / (rss_kb as f64 * 1024.0)
     } else {
@@ -190,6 +191,48 @@ pub(super) fn report_if_enabled(
     eprintln!(
         "PERF-ALLOC-SUMMARY total={total} rss={rss_kb}kB hwm={hwm_kb}kB covered={covered:.1}% rss_anon={anon_kb}kB rss_file={file_kb}kB threads={threads} elapsed={:.3}s",
         started.elapsed().as_secs_f64()
+    );
+}
+
+/// `PERF-ALLOC-CONFIGURED`: how many configured nodes set each field, and
+/// how many distinct node allocations there are.
+fn report_configured_nodes(configured: &ConfiguredNodes) {
+    let mut counts = [0usize; 11];
+    let mut distinct = HashSet::new();
+    for node in configured.0.values() {
+        distinct.insert(Arc::as_ptr(node) as usize);
+        let set = [
+            node.incompatible.is_some(),
+            node.matching.is_some(),
+            node.build_setting.is_some(),
+            node.actual.is_some(),
+            node.constraint_setting.is_some(),
+            node.constraint_value.is_some(),
+            node.platform.is_some(),
+            node.toolchain_type.is_some(),
+            node.declared_toolchain.is_some(),
+            node.feature_flag.is_some(),
+            !node.suppressed_testonly.is_empty(),
+        ];
+        for (count, set) in counts.iter_mut().zip(set) {
+            *count += usize::from(set);
+        }
+    }
+    eprintln!(
+        "PERF-ALLOC-CONFIGURED nodes={} distinct={} incompatible={} matching={} build_setting={} actual={} constraint_setting={} constraint_value={} platform={} toolchain_type={} declared_toolchain={} feature_flag={} suppressed_testonly={}",
+        configured.0.len(),
+        distinct.len(),
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        counts[4],
+        counts[5],
+        counts[6],
+        counts[7],
+        counts[8],
+        counts[9],
+        counts[10],
     );
 }
 

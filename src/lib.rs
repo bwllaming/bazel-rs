@@ -87,6 +87,7 @@ pub(crate) mod fast_hash;
 pub mod fd_budget;
 pub mod feature_flags;
 pub mod flag_alias;
+mod frozen_share;
 pub mod git_process;
 pub mod git_source;
 pub mod glob;

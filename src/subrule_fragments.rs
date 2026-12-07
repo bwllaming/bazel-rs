@@ -5,7 +5,7 @@
 //! `src/main/java/com/google/devtools/build/lib/` of the pinned Bazel 9.3.
 use allocative::Allocative;
 use anyhow::bail;
-use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, Module};
+use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::values::{
@@ -380,20 +380,8 @@ pub(crate) fn empty_list<'v>() -> Value<'v> {
 /// An immutable Starlark list of strings (StarlarkList.immutableCopyOf of a
 /// non-empty ImmutableList member, e.g. `ctx.fragments.cpp.copts`).
 pub(crate) fn frozen_strings<'v>(heap: Heap<'v>, items: &[String]) -> anyhow::Result<Value<'v>> {
-    if items.is_empty() {
-        return Ok(empty_list());
-    }
-    let owned = Module::with_temp_heap(|module| -> anyhow::Result<_> {
-        module.set("l", module.heap().alloc(items.to_vec()));
-        module
-            .freeze()
-            .map_err(|error| anyhow::anyhow!("{error:?}"))
-    })?;
-    Ok(heap.access_owned_frozen_value(
-        &owned
-            .get("l")
-            .map_err(|error| anyhow::anyhow!("{error:?}"))?,
-    ))
+    // One frozen value per distinct content (crate::frozen_share, mem3).
+    Ok(crate::frozen_share::string_list(heap, items))
 }
 
 /// The CppConfiguration members (49). Every value is the Bazel 9.3 option

@@ -437,7 +437,7 @@ impl Host for Walk<'_> {
     }
 
     fn publish_node(&mut self, key: &ConfiguredTargetKey, node: ConfiguredNode) {
-        self.configured.insert(key.clone(), Arc::new(node));
+        self.configured.insert(key.clone(), node.into_shared());
     }
 
     fn unpublish_node(&mut self, key: &ConfiguredTargetKey) {

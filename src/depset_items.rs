@@ -37,6 +37,7 @@ use starlark::values::structs::StructRef;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{Heap, OwnedFrozenValue, Value};
 
+use crate::interner::IStr;
 use crate::starlark_types::{Depset, File, Item, SymlinkEntry, Target};
 
 /// Nesting bound of snapshotted values (tuples and structs).
@@ -46,10 +47,11 @@ const MAX_DEPTH: usize = 128;
 #[derive(Clone, Debug, Allocative)]
 pub(crate) struct StructItem {
     /// `None` for `struct()` (StructProvider.STRUCT); the provider key and
-    /// display name of a Starlark provider instance.
-    pub provider: Option<(String, String)>,
+    /// display name of a Starlark provider instance. Interned, like the
+    /// field names: a build has few distinct ones (mem3).
+    pub provider: Option<(IStr, IStr)>,
     /// Sorted by field name (StarlarkInfo tables are sorted by key).
-    pub fields: Vec<(String, Item)>,
+    pub fields: Box<[(IStr, Item)]>,
     /// Info.getCreationLocation of a provider instance; never compared.
     #[allocative(skip)]
     pub location: Option<starlark::codemap::FileSpan>,
@@ -70,13 +72,13 @@ pub(crate) struct StructItem {
 
 impl StructItem {
     pub(crate) fn new(
-        provider: Option<(String, String)>,
-        fields: Vec<(String, Item)>,
+        provider: Option<(IStr, IStr)>,
+        fields: Vec<(IStr, Item)>,
         location: Option<starlark::codemap::FileSpan>,
     ) -> Self {
         StructItem {
             provider,
-            fields,
+            fields: fields.into_boxed_slice(),
             location,
             frozen: std::sync::OnceLock::new(),
             retained: None,
@@ -153,14 +155,14 @@ impl StructItem {
         let fields = self
             .fields
             .iter()
-            .map(|(name, value)| (name.clone(), alloc_freezing(heap, value)))
+            .map(|(name, value)| (name.to_string(), alloc_freezing(heap, value)))
             .collect::<Vec<_>>();
         match &self.provider {
             None => heap.alloc(starlark::values::structs::AllocStruct(fields)),
             Some((identity, name)) => crate::providers::alloc_instance(
                 heap,
-                identity.clone(),
-                name.clone(),
+                identity.to_string(),
+                name.to_string(),
                 fields,
                 self.location.clone(),
             ),
@@ -212,6 +214,19 @@ impl Ord for DictItem {
 /// it fails with Bazel's `trying to mutate a frozen list value` (`dict`)
 /// (Mutability.checkMutable, net/starlark/java/eval/Starlark.java:264).
 pub(crate) fn alloc_frozen_container<'v>(heap: Heap<'v>, item: &Item) -> Value<'v> {
+    // A list of strings (or none) is plain data: one frozen value per
+    // distinct content (crate::frozen_share, mem3).
+    if let Item::List(items) = item
+        && let Some(strings) = items
+            .iter()
+            .map(|item| match item {
+                Item::String(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<&str>>>()
+    {
+        return crate::frozen_share::string_list(heap, &strings);
+    }
     let owned = Module::with_temp_heap(|module| {
         let value = alloc_freezing(module.heap(), item);
         module.set("value", value);
@@ -972,7 +987,7 @@ fn snapshot_in<'v>(
                 .map(|(name, value)| {
                     let (item, seen) = snapshot(value, eval, depth + 1);
                     held |= seen;
-                    Ok((name.as_str().to_owned(), item?))
+                    Ok((IStr::new(name.as_str()), item?))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
             fields.sort_by(|a, b| a.0.cmp(&b.0));
@@ -984,13 +999,13 @@ fn snapshot_in<'v>(
                 crate::providers::instance_parts(value).expect("a provider instance has its parts");
             let mut held = false;
             let item = StructItem::new(
-                Some((identity, name)),
+                Some((IStr::new(&identity), IStr::new(&name))),
                 fields
                     .into_iter()
                     .map(|(name, value)| {
                         let (item, seen) = snapshot(value, eval, depth + 1);
                         held |= seen;
-                        Ok((name, item?))
+                        Ok((IStr::new(&name), item?))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?,
                 location,
@@ -1159,8 +1174,8 @@ mod tests {
         let item = super::StructItem::new(
             None,
             vec![
-                ("l".to_owned(), super::Item::List(vec![super::Item::Int(1)])),
-                ("s".to_owned(), super::Item::String("x".to_owned())),
+                ("l".into(), super::Item::List(vec![super::Item::Int(1)])),
+                ("s".into(), super::Item::String("x".to_owned())),
             ],
             None,
         );

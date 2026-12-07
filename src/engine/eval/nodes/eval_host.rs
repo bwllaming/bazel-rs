@@ -416,7 +416,7 @@ impl<'c, 'e> EvalHost<'c, 'e> {
                 let acc = std::mem::take(&mut self.acc);
                 match (acc.node, acc.rule) {
                     (Some(node), Some(rule)) => Ok(Ct1Ok {
-                        node: Arc::new(node),
+                        node: node.into_shared(),
                         rule,
                         delegate: acc.delegate,
                         toolchain_context: acc.toolchain_context,

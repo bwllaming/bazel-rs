@@ -226,6 +226,29 @@ mod owned {
         pub modular_private_headers: Vec<File>,
         pub textual_headers: Vec<File>,
         pub separate_module_headers: Vec<File>,
+        /// The frozen lists of the four header getters, made on first use
+        /// and shared by every read and every copy of this HeaderInfo (mem3:
+        /// rules_cc reads its dependencies' header lists in every compile;
+        /// a frozen list per read held 58 MB on rules_py).
+        #[allocative(skip)]
+        pub lists: HeaderLists,
+    }
+}
+
+/// [`HeaderInfo::lists`].
+#[derive(Clone, Default)]
+pub(crate) struct HeaderLists(
+    std::sync::Arc<
+        [std::sync::OnceLock<(
+            starlark::values::FrozenHeapRef,
+            starlark::values::FrozenValue,
+        )>; 4],
+    >,
+);
+
+impl fmt::Debug for HeaderLists {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeaderLists")
     }
 }
 pub(crate) use owned::HeaderInfo;
@@ -262,28 +285,29 @@ impl<'v> StarlarkValue<'v> for HeaderInfo {
             Some(file) => crate::starlark_types::alloc_file(heap, file.clone()),
             None => Value::new_none(),
         };
-        // The list getters are StarlarkList.immutableCopyOf: frozen lists.
-        let files = |files: &[File]| {
-            crate::depset_items::alloc_frozen_container(
-                heap,
-                &crate::starlark_types::Item::List(
-                    files
-                        .iter()
-                        .cloned()
-                        .map(crate::starlark_types::Item::File)
-                        .collect(),
-                ),
-            )
+        // The list getters are StarlarkList.immutableCopyOf: frozen lists,
+        // one per getter ([`HeaderInfo::lists`]).
+        let files = |slot: usize, files: &[File]| {
+            if files.is_empty() {
+                return crate::subrule_fragments::empty_list();
+            }
+            let (owner, value) = self.lists.0[slot].get_or_init(|| {
+                let frozen = starlark::values::FrozenHeap::new();
+                let value = frozen.alloc(starlark::values::list::AllocList(files.iter().cloned()));
+                (frozen.into_ref(), value)
+            });
+            heap.add_reference(owner);
+            value.to_value()
         };
         Some(match name {
             "header_module" => file(&self.header_module),
             "pic_header_module" => file(&self.pic_header_module),
             "separate_module" => file(&self.separate_module),
             "separate_pic_module" => file(&self.separate_pic_module),
-            "modular_public_headers" => files(&self.modular_public_headers),
-            "modular_private_headers" => files(&self.modular_private_headers),
-            "textual_headers" => files(&self.textual_headers),
-            "separate_module_headers" => files(&self.separate_module_headers),
+            "modular_public_headers" => files(0, &self.modular_public_headers),
+            "modular_private_headers" => files(1, &self.modular_private_headers),
+            "textual_headers" => files(2, &self.textual_headers),
+            "separate_module_headers" => files(3, &self.separate_module_headers),
             _ => return None,
         })
     }
@@ -734,6 +758,7 @@ pub(crate) fn create_header_info<'v>(
         modular_private_headers,
         textual_headers,
         separate_module_headers: separate_module_headers.unwrap_or_default(),
+        lists: HeaderLists::default(),
     }))
 }
 
@@ -823,6 +848,7 @@ pub(crate) fn create_header_info_with_deps<'v>(
         modular_private_headers,
         textual_headers,
         separate_module_headers: header_info.separate_module_headers.clone(),
+        lists: HeaderLists::default(),
     }))
 }
 
@@ -868,6 +894,7 @@ mod tests {
             modular_private_headers: vec![file("mp.h")],
             textual_headers: vec![file("mt.inc")],
             separate_module_headers: Vec::new(),
+            lists: super::HeaderLists::default(),
         };
         let (public, private, textual) = super::header_lists(
             &[file("a.h"), file("b.inc"), file("a.h")],

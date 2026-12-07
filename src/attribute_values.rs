@@ -21,24 +21,8 @@ pub(crate) fn alloc_string_list_dict<'v>(
             budget.string(value).map_err(anyhow::Error::msg)?;
         }
     }
-    let owned = Module::with_temp_heap(|module| -> anyhow::Result<_> {
-        let local = module.heap();
-        let value = local.alloc(AllocDict(
-            entries
-                .iter()
-                .map(|(key, values)| (key.as_str(), local.alloc(values.clone()))),
-        ));
-        module.set("attribute", value);
-        let frozen = module
-            .freeze_named(FrozenHeapName::User(Box::new(
-                "string_list_dict attribute".to_owned(),
-            )))
-            .map_err(|error| anyhow!("cannot freeze dictionary attribute: {error:?}"))?;
-        frozen
-            .get("attribute")
-            .map_err(|error| anyhow!(error.to_string()))
-    })?;
-    Ok(heap.access_owned_frozen_value(&owned))
+    // One frozen value per distinct content (crate::frozen_share, mem3).
+    Ok(crate::frozen_share::string_list_dict(heap, entries))
 }
 
 /// Scalar dictionary projection owns only its fresh dictionary and strings.
@@ -52,25 +36,8 @@ pub(crate) fn alloc_string_dict<'v>(
         budget.string(key).map_err(anyhow::Error::msg)?;
         budget.string(value).map_err(anyhow::Error::msg)?;
     }
-    let owned = Module::with_temp_heap(|module| -> anyhow::Result<_> {
-        module.set(
-            "attribute",
-            module.heap().alloc(AllocDict(
-                entries
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str())),
-            )),
-        );
-        let frozen = module
-            .freeze_named(FrozenHeapName::User(Box::new(
-                "string_dict attribute".to_owned(),
-            )))
-            .map_err(|error| anyhow!("cannot freeze dictionary attribute: {error:?}"))?;
-        frozen
-            .get("attribute")
-            .map_err(|error| anyhow!(error.to_string()))
-    })?;
-    Ok(heap.access_owned_frozen_value(&owned))
+    // One frozen value per distinct content (crate::frozen_share, mem3).
+    Ok(crate::frozen_share::string_dict(heap, entries))
 }
 
 /// Frozen `dict(string, label)` / `dict(string, list(label))` projection
