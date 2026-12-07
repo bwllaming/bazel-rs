@@ -203,6 +203,7 @@ pub(crate) fn push_running(event: Event) -> Result<(), Event> {
                         | Event::LoadPrints(_)
                         | Event::Warn(_)
                         | Event::Access(_)
+                        | Event::AccessLabel(_)
                         | Event::ScopeEnter(_)
                         | Event::ScopeExit
                 )
@@ -933,6 +934,7 @@ impl Bodies for Phase1Bodies<'_, '_> {
                         | Event::LoadPrints(_)
                         | Event::Warn(_)
                         | Event::Access(_)
+                        | Event::AccessLabel(_)
                         | Event::ScopeEnter(_)
                         | Event::ScopeExit
                 )

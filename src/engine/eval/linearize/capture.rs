@@ -51,7 +51,7 @@ pub(crate) fn pause(paused: bool) -> bool {
         EVENTS.with(|events| {
             events
                 .borrow_mut()
-                .extend(captured.into_iter().map(Event::Info))
+                .extend(captured.into_iter().map(|text| Event::Info(text.into())))
         });
         crate::toolchains::capture_debug_events(!paused);
     }
@@ -66,7 +66,7 @@ fn push(event: impl FnOnce() -> Event) {
 
 /// A tracker scope begins (`incremental::{Shared,Pattern,Suite}Scope`).
 pub(crate) fn scope_enter(name: &'static str) {
-    push(|| Event::ScopeEnter(name));
+    push(|| Event::ScopeEnter(super::super::transcript::scope_name(name)));
 }
 
 /// The innermost tracker scope ends.
@@ -77,7 +77,7 @@ pub(crate) fn scope_exit() {
 /// The engine looks up `label` (`Engine::target`).
 pub(crate) fn access(label: &Label) {
     if TRACKING.with(Cell::get) {
-        push(|| Event::Access(label.clone().into()));
+        push(|| Event::access_label(label.clone()));
     }
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn access(label: &Label) {
 /// file printed).
 pub(crate) fn package(package: &crate::label::PackageId, printed: bool) {
     if TRACKING.with(Cell::get) {
-        push(|| Event::PkgCommit(package.clone(), printed));
+        push(|| Event::PkgCommit(Box::new(package.clone()), printed));
     }
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn take() -> Vec<Event> {
     events.extend(
         crate::toolchains::take_debug_events()
             .into_iter()
-            .map(Event::Info),
+            .map(|text| Event::Info(text.into())),
     );
     events
 }
@@ -128,7 +128,7 @@ mod tests {
         scope_enter("x");
         access(&Label::parse_canonical("//a:a").unwrap());
         scope_exit();
-        assert_eq!(take(), [Event::ScopeEnter("x"), Event::ScopeExit]);
+        assert_eq!(take(), [Event::ScopeEnter(&"x"), Event::ScopeExit]);
         stop();
         start(true);
         access(&Label::parse_canonical("//a:a").unwrap());

@@ -54,7 +54,7 @@ use super::super::nodes::eval_host::edge_ct_key;
 use super::super::nodes::loading::PkgValue;
 use super::super::scheduler::{EvalConfig, Evaluator, RepoLane};
 use super::super::shared::EvalShared;
-use super::super::transcript::{Accessed, Event, SegmentKind, TapeOp, Transcript};
+use super::super::transcript::{Event, SegmentKind, TapeOp, Transcript};
 use super::super::value::{Ct1Ok, Ct1Value, NodeValue};
 use super::cycles::Pass1Cycles;
 use super::pass1::{
@@ -391,7 +391,7 @@ impl Linearizer {
     fn track_access(&mut self, label: Label) {
         if let Some(track) = self
             .replay
-            .compact(&TapeOp::Effect(Event::Access(label.into())), |_| None)
+            .compact(&TapeOp::Effect(Event::access_label(label)), |_| None)
         {
             self.track.push(self.position as u32, track);
         }
@@ -405,7 +405,12 @@ impl Coord<'_> {
         let mut events = super::capture::take();
         if self.engine.warnings.len() > self.store.warnings_seen {
             let seen = self.store.warnings_seen;
-            events.extend(self.engine.warnings.drain(seen..).map(Event::Warn));
+            events.extend(
+                self.engine
+                    .warnings
+                    .drain(seen..)
+                    .map(|warning| Event::Warn(warning.into())),
+            );
         }
         for write in crate::ui::deferred_split() {
             events.push(Event::Console(self.store.consoles.len() as u32));
@@ -578,14 +583,12 @@ impl Coord<'_> {
                             }
                             _ => writeln!(file, "Reach {node:?} ? enter={enter}"),
                         },
-                        TapeOp::Effect(Event::Access(Accessed::Node(node))) => {
-                            match self.store.key_of(*node) {
-                                Some(NodeKey::Tgt(label)) => {
-                                    writeln!(file, "Effect(Access({label:?}))")
-                                }
-                                _ => writeln!(file, "Effect(Access({node:?}))"),
+                        TapeOp::Effect(Event::Access(node)) => match self.store.key_of(*node) {
+                            Some(NodeKey::Tgt(label)) => {
+                                writeln!(file, "Effect(Access({label:?}))")
                             }
-                        }
+                            _ => writeln!(file, "Effect(Access({node:?}))"),
+                        },
                         op => writeln!(file, "{op:?}"),
                     };
                 }
@@ -650,7 +653,9 @@ impl Coord<'_> {
             }
             use super::pass2::Op;
             match op {
-                TapeOp::Effect(Event::Print(line)) => self.effect(lin, Op::Print(line)),
+                TapeOp::Effect(Event::Print(line)) => {
+                    self.effect(lin, Op::Print(line.into_string()))
+                }
                 TapeOp::Effect(Event::Console(index)) => {
                     if let Some(write) = self
                         .store
@@ -661,12 +666,14 @@ impl Coord<'_> {
                         self.effect(lin, Op::Console(write));
                     }
                 }
-                TapeOp::Effect(Event::Info(text)) => self.effect(lin, Op::Info(text)),
-                TapeOp::Effect(Event::Warn(warning)) => self.effect(lin, Op::Warn(warning)),
+                TapeOp::Effect(Event::Info(text)) => self.effect(lin, Op::Info(text.into_string())),
+                TapeOp::Effect(Event::Warn(warning)) => {
+                    self.effect(lin, Op::Warn(warning.into_string()));
+                }
                 TapeOp::Effect(Event::CqueryEdge(edge)) => self.effect(lin, Op::CqueryEdge(edge)),
                 TapeOp::Effect(Event::Cquery(op)) => self.effect(lin, Op::Cquery(op)),
                 TapeOp::Effect(Event::LoadPrints(prints)) => {
-                    self.effect(lin, Op::LoadPrints(prints));
+                    self.effect(lin, Op::LoadPrints(*prints));
                 }
                 // The engine's packages at once (work ahead of its turn
                 // reads them; the walk loaded none of them itself).
@@ -3199,7 +3206,7 @@ fn drive(
         // Engine::platform_info: its shared scope around the memo.
         {
             let mut coord = bodies.coord();
-            coord.push_event(Event::ScopeEnter("platform_info"));
+            coord.push_event(Event::ScopeEnter(&"platform_info"));
             coord.push_event(Event::MemoUse(id));
         }
         let value = evaluate(&key);
@@ -3230,7 +3237,7 @@ fn drive(
             coord.drain();
             if coord.tracking {
                 let id = evaluator.graph().intern(&NodeKey::Tgt(label.clone()));
-                coord.push_event(Event::Access(Accessed::Node(id)));
+                coord.push_event(Event::Access(id));
             }
             let package = label.package_id();
             if !shared.loading.preloaded.contains_key(&package) {

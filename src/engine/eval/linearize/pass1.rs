@@ -863,21 +863,25 @@ impl Pass1 {
                 self.scopes.push((memo, skip));
                 return Ok(None);
             }
-            Event::MemoEnd(ref value) => {
+            Event::MemoEnd(_) | Event::MemoFailed => {
+                let value = match *event {
+                    Event::MemoEnd(value) => Some(value),
+                    _ => None,
+                };
                 let Some((memo, skipped)) = self.scopes.pop() else {
                     return Err("internal error: pass 1: a memo scope ends unopened".to_owned());
                 };
                 if skipped {
                     self.skipping -= 1;
                     if self.skipping == 0
-                        && let Some(value) = *value
+                        && let Some(value) = value
                         && self.memo_values.get(&memo) != Some(&value)
                     {
                         self.out.divergences.push(format!(
                             "a first-visit memo (an aspect's, {memo:x}) computed again gives another value than at its first use"
                         ));
                     }
-                } else if let Some(value) = *value {
+                } else if let Some(value) = value {
                     self.memo_values.entry(memo).or_insert(value);
                 }
                 return Ok(None);
@@ -904,7 +908,7 @@ impl Pass1 {
                 self.reach(source, sink, node, ct, canonical, hash)?;
             }
             Event::PkgCommit(ref package, _) => {
-                if self.packages.insert(package.clone()) {
+                if self.packages.insert((**package).clone()) {
                     sink.op(TapeOp::Effect(event.clone()));
                 }
             }
@@ -924,6 +928,7 @@ impl Pass1 {
                 self.memo_use(source, sink, node);
             }
             Event::Warn(ref warning) => {
+                let warning: &String = warning;
                 if self.warned.insert(warning.clone()) {
                     self.out.warnings.push(warning.clone());
                     sink.op(TapeOp::Effect(event.clone()));
@@ -1046,6 +1051,7 @@ impl Pass1 {
                 sink.op(TapeOp::Effect(event.clone()));
             }
             Event::Access(_)
+            | Event::AccessLabel(_)
             | Event::Source(_)
             | Event::Print(_)
             | Event::CqueryEdge(_)
@@ -1055,7 +1061,9 @@ impl Pass1 {
             | Event::Continue(_)
             | Event::Info(_)
             | Event::LoadPrints(_) => sink.op(TapeOp::Effect(event.clone())),
-            Event::MemoBegin(_) | Event::MemoEnd(_) => unreachable!("handled above"),
+            Event::MemoBegin(_) | Event::MemoEnd(_) | Event::MemoFailed => {
+                unreachable!("handled above")
+            }
         }
         Ok(None)
     }
@@ -1432,7 +1440,7 @@ pub(crate) mod tests {
         /// A failing body: `events`, then Error.
         pub(crate) fn failing(&mut self, name: &str, mut events: Vec<Event>) -> NodeId {
             let node = self.node(name);
-            events.push(Event::Error(format!("{name} failed")));
+            events.push(Event::Error(format!("{name} failed").into()));
             self.bodies
                 .entry(node)
                 .or_default()
@@ -1461,7 +1469,7 @@ pub(crate) mod tests {
     #[test]
     fn first_visit_descends_and_later_reaches_are_memo_hits() {
         let mut f = Fixture::default();
-        let c = f.body("c", vec![Event::Access(ctk("c").label.into())]);
+        let c = f.body("c", vec![Event::access_label(ctk("c").label)]);
         let b = f.body("b", vec![Event::Reach(c)]);
         let a = f.body("a", vec![Event::Reach(b), Event::Reach(c)]);
         let out = run(&f, &root(vec![Event::Reach(a)]), Options::default()).unwrap();
@@ -1606,7 +1614,7 @@ pub(crate) mod tests {
         let b = f.body(
             "b",
             vec![
-                Event::PkgCommit(package.clone(), false),
+                Event::PkgCommit(Box::new(package.clone()), false),
                 Event::Warn("w1".into()),
                 Event::Warn("w0".into()),
             ],
@@ -1615,7 +1623,7 @@ pub(crate) mod tests {
             "a",
             vec![
                 Event::Reach(b),
-                Event::PkgCommit(package, true),
+                Event::PkgCommit(Box::new(package), true),
                 Event::Warn("w1".into()),
                 Event::Warn("w2".into()),
             ],
@@ -1734,10 +1742,7 @@ pub(crate) mod tests {
         let mut f = Fixture::default();
         let c = f.failing(
             "c",
-            vec![
-                Event::Access(ctk("c").label.into()),
-                Event::Warn("w".into()),
-            ],
+            vec![Event::access_label(ctk("c").label), Event::Warn("w".into())],
         );
         let a = f.body("a", vec![Event::Reach(c)]);
         let b = f.body("b", vec![Event::Reach(c)]);
@@ -1771,7 +1776,7 @@ pub(crate) mod tests {
             .tape
             .ops
             .iter()
-            .filter(|op| matches!(op, TapeOp::Effect(Event::Access(_))))
+            .filter(|op| matches!(op, TapeOp::Effect(Event::AccessLabel(_))))
             .count();
         assert_eq!(accesses, 2, "the walk re-runs a failed body");
         assert_eq!(
@@ -1995,7 +2000,7 @@ pub(crate) mod tests {
             .ops
             .iter()
             .filter_map(|op| match op {
-                TapeOp::Effect(Event::Print(line)) => Some(line.clone()),
+                TapeOp::Effect(Event::Print(line)) => Some(line.to_string()),
                 TapeOp::Effect(Event::Console(index)) => Some(format!("console {index}")),
                 _ => None,
             })
@@ -2015,7 +2020,7 @@ pub(crate) mod tests {
                 Event::MemoBegin(9),
                 Event::Print("computed".into()),
                 Event::Reach(c),
-                Event::MemoEnd(Some(value)),
+                Event::MemoEnd(value),
             ]
         };
         let b = f.body("b", scope(1));
@@ -2037,7 +2042,7 @@ pub(crate) mod tests {
         let failed = vec![
             Event::MemoBegin(9),
             Event::Print("computed".into()),
-            Event::MemoEnd(None),
+            Event::MemoFailed,
         ];
         let b = f.body("b", scope_values(&failed, 2));
         let a = f.body("a", [failed.clone(), vec![Event::Reach(b)]].concat());
@@ -2054,14 +2059,10 @@ pub(crate) mod tests {
         let mut f = Fixture::default();
         let c = f.body("c", vec![]);
         let _ = c;
-        let b = f.body("b", vec![Event::MemoBegin(9), Event::MemoEnd(Some(2))]);
+        let b = f.body("b", vec![Event::MemoBegin(9), Event::MemoEnd(2)]);
         let a = f.body(
             "a",
-            vec![
-                Event::MemoBegin(9),
-                Event::MemoEnd(Some(1)),
-                Event::Reach(b),
-            ],
+            vec![Event::MemoBegin(9), Event::MemoEnd(1), Event::Reach(b)],
         );
         let out = run(&f, &root(vec![Event::Reach(a)]), Options::default()).unwrap();
         assert_eq!(out.divergences.len(), 1);
@@ -2073,7 +2074,7 @@ pub(crate) mod tests {
         all.extend([
             Event::MemoBegin(9),
             Event::Print("computed".into()),
-            Event::MemoEnd(Some(value)),
+            Event::MemoEnd(value),
         ]);
         all
     }
@@ -2133,32 +2134,35 @@ pub(crate) mod tests {
                         events.push(Event::Reach(nodes[i + 1 + rng.below(N - i - 1)]));
                     }
                     4 if i < HIGH => events.push(Event::MemoUse(memos[rng.below(memos.len())])),
-                    5 => events.push(Event::Warn(format!("w{}", rng.below(6)))),
-                    6 => events.push(Event::PkgCommit(package(rng.below(6)), rng.below(2) == 0)),
+                    5 => events.push(Event::Warn(format!("w{}", rng.below(6)).into())),
+                    6 => events.push(Event::PkgCommit(
+                        Box::new(package(rng.below(6))),
+                        rng.below(2) == 0,
+                    )),
                     7 => events.push(Event::Console(rng.below(12) as u32)),
                     8 => events.push(Event::ToolchainImpl(Box::new(ToolchainImpl {
                         implementation: ctk(&format!("impl{}", rng.below(3))),
                         exec_platform: ctk(&format!("exec{}", rng.below(2))).label,
                         location: None,
                     }))),
-                    _ => events.push(Event::Print(format!("p{i}"))),
+                    _ => events.push(Event::Print(format!("p{i}").into())),
                 }
             }
             if rng.below(3) == 0 {
                 // An aspect memo (a few keys; same value per key).
                 let memo = rng.below(4) as u64;
                 events.push(Event::MemoBegin(memo));
-                events.push(Event::Print(format!("memo {memo}")));
+                events.push(Event::Print(format!("memo {memo}").into()));
                 if i + 1 < N {
                     events.push(Event::Reach(nodes[i + 1 + rng.below(N - i - 1)]));
                 }
-                events.push(Event::MemoEnd(Some(memo * 10)));
+                events.push(Event::MemoEnd(memo * 10));
             }
             if rng.below(8) == 0 {
                 events.push(Event::Flush);
             }
             if rng.below(7) == 0 {
-                events.push(Event::Error(format!("n{i} failed")));
+                events.push(Event::Error(format!("n{i} failed").into()));
             } else {
                 events.push(Event::Done);
                 events.push(Event::PlanPush);
@@ -2197,7 +2201,7 @@ pub(crate) mod tests {
                 },
                 transcript: Transcript {
                     events: vec![
-                        Event::Access(ctk("a").label.into()),
+                        Event::access_label(ctk("a").label),
                         Event::Reach(nodes[root]),
                     ],
                 },

@@ -721,7 +721,7 @@ impl TapeReplay {
         key_of: impl Fn(super::eval::key::NodeId) -> Option<&'k super::eval::key::NodeKey>,
     ) -> Option<TrackOp> {
         use super::eval::key::NodeKey;
-        use super::eval::transcript::{Accessed, Event, SegmentKind, TapeOp};
+        use super::eval::transcript::{Event, SegmentKind, TapeOp};
         let tables = &mut self.tables;
         // A node's id once interned (looked up by the node, not hashed).
         fn by_node(
@@ -745,10 +745,10 @@ impl TapeReplay {
         }
         Some(match op {
             TapeOp::Effect(Event::ScopeEnter(name)) => {
-                let id = match tables.scopes.iter().position(|known| known == name) {
+                let id = match tables.scopes.iter().position(|known| known == *name) {
                     Some(id) => id,
                     None => {
-                        tables.scopes.push(name);
+                        tables.scopes.push(*name);
                         tables.scopes.len() - 1
                     }
                 };
@@ -777,10 +777,10 @@ impl TapeReplay {
             TapeOp::Plan { position, .. } => TrackOp::Plan {
                 position: *position,
             },
-            TapeOp::Effect(Event::Access(Accessed::Label(label))) => {
+            TapeOp::Effect(Event::AccessLabel(label)) => {
                 TrackOp::Access(intern(&mut tables.labels, &mut tables.label_ids, label))
             }
-            TapeOp::Effect(Event::Access(Accessed::Node(node))) => TrackOp::Access(
+            TapeOp::Effect(Event::Access(node)) => TrackOp::Access(
                 by_node(tables, *node, |tables| match key_of(*node) {
                     Some(NodeKey::Tgt(label)) => {
                         Some(intern(&mut tables.labels, &mut tables.label_ids, label))
@@ -792,7 +792,7 @@ impl TapeReplay {
                 }),
             ),
             TapeOp::Effect(Event::PkgCommit(package, printed)) => TrackOp::PkgCommit {
-                package: intern(&mut tables.packages, &mut tables.package_ids, package),
+                package: intern(&mut tables.packages, &mut tables.package_ids, &**package),
                 printed: *printed,
             },
             TapeOp::Effect(Event::Source(label)) => {

@@ -32,7 +32,7 @@ use super::super::key::{CtKey, NodeKey, Observes};
 use super::super::linearize::chains;
 use super::super::linearize::driver::Published;
 use super::super::shared::EvalShared;
-use super::super::transcript::{Accessed, CqueryEdge, Event, ToolchainImpl, Transcript};
+use super::super::transcript::{CqueryEdge, Event, ToolchainImpl, Transcript};
 use super::super::value::{Ct1Ok, Ct1Value, NodeValue, TransitionValue};
 use super::bodies::Phase1Cx;
 use super::host::Host;
@@ -408,8 +408,8 @@ impl<'c, 'e> EvalHost<'c, 'e> {
                     Some(own) => chains::on_ct1_failure(error, &own.key),
                     None => error,
                 };
-                self.events.push(Event::Error(error.clone()));
-                self.cx.emit(Event::Error(error.clone()));
+                self.events.push(Event::Error(error.as_str().into()));
+                self.cx.emit(Event::Error(error.as_str().into()));
                 Err(error)
             }
             Ok(()) => {
@@ -460,7 +460,7 @@ impl<'c, 'e> EvalHost<'c, 'e> {
     /// The memo's computation ended with `value` (its digest: pass 1
     /// compares a later use's with the first's).
     fn memo_end(&mut self, value: &impl std::fmt::Debug) {
-        self.emit(Event::MemoEnd(Some(digest(value))));
+        self.emit(Event::MemoEnd(digest(value)));
     }
 
     /// A memo value the engine keeps (phase 2 reads it; equal values for
@@ -564,7 +564,7 @@ impl Host for EvalHost<'_, '_> {
         let key = NodeKey::Tgt(label.clone());
         if self.cx.flags().tracking {
             let id = self.cx.id_of(&key);
-            self.emit(Event::Access(Accessed::Node(id)));
+            self.emit(Event::Access(id));
         }
         self.use_package(&label.package_id());
         match self.need(key.clone()) {
@@ -619,7 +619,7 @@ impl Host for EvalHost<'_, '_> {
         patterns: &[(String, String)],
         kind: Registration,
     ) -> Result<Vec<Label>, ResolutionError> {
-        self.emit(Event::ScopeEnter("expand_registration_patterns"));
+        self.emit(Event::ScopeEnter(&"expand_registration_patterns"));
         let expanded = super::super::super::expand_registration_patterns_in(
             &mut RegistrationHost(self),
             patterns,
@@ -659,7 +659,7 @@ impl Host for EvalHost<'_, '_> {
         &mut self,
         resolve: bool,
     ) -> Result<Vec<(String, String)>, String> {
-        self.emit(Event::ScopeEnter("module_execution_platforms"));
+        self.emit(Event::ScopeEnter(&"module_execution_platforms"));
         let found = super::loading::module_execution_platforms(self.shared, resolve);
         self.emit(Event::ScopeExit);
         found
@@ -675,7 +675,7 @@ impl Host for EvalHost<'_, '_> {
             let (definition, prints) =
                 super::loading::aspect_definition(self.shared, identity, true);
             if let Some(prints) = prints {
-                self.emit(Event::LoadPrints(prints));
+                self.emit(Event::LoadPrints(Box::new(prints)));
             }
             let definition =
                 definition?.ok_or_else(|| format!("Aspect '{identity}' is unknown"))?;
@@ -1024,15 +1024,15 @@ impl Host for EvalHost<'_, '_> {
     }
 
     fn warn_once(&mut self, warning: String) {
-        self.emit(Event::Warn(warning));
+        self.emit(Event::Warn(warning.into()));
     }
 
     fn warn(&mut self, warning: String) {
-        self.emit(Event::Warn(warning));
+        self.emit(Event::Warn(warning.into()));
     }
 
     fn print(&mut self, line: &str) {
-        self.emit(Event::Print(line.to_owned()));
+        self.emit(Event::Print(line.into()));
     }
 
     fn capture_cquery_edge(
@@ -1552,7 +1552,7 @@ impl Host for EvalHost<'_, '_> {
     }
 
     fn memo_failed(&mut self) {
-        self.emit(Event::MemoEnd(None));
+        self.emit(Event::MemoFailed);
     }
 }
 
@@ -1845,7 +1845,7 @@ impl super::super::super::RegistrationLoader for RegistrationHost<'_, '_, '_> {
     }
 
     fn warn(&mut self, warning: String) {
-        self.0.emit(Event::Warn(warning));
+        self.0.emit(Event::Warn(warning.into()));
     }
 
     /// A registered toolchain the expansion found: its analysis is

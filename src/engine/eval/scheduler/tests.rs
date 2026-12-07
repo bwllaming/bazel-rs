@@ -243,7 +243,7 @@ impl Toy {
                 }
             }
         }
-        cx.emit(Event::Warn(format!("{}", cx.current().0)));
+        cx.emit(Event::Warn(format!("{}", cx.current().0).into()));
         Ok(if spec.fails {
             failure(format!("{key:?} failed"))
         } else if let Some(text) = error {
@@ -790,7 +790,7 @@ fn transcripts_keep_the_successful_attempt_only() {
         evaluator.evaluate(&[tgt(0)], &mut NoRepositories, &mut DfsCycles::default());
         let id = evaluator.graph().get(&tgt(0)).unwrap();
         let transcript = evaluator.graph().entry(id).transcript().unwrap();
-        assert_eq!(transcript.events, [Event::Warn(id.0.to_string())]);
+        assert_eq!(transcript.events, [Event::Warn(id.0.to_string().into())]);
     }
 }
 

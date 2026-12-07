@@ -17,6 +17,12 @@ use super::super::ConfiguredTargetKey;
 use super::key::{CtKey, NodeId};
 
 /// One recorded effect of a body, in body order.
+///
+/// 16 bytes (mem4): transcripts hold millions of events until the walk ends
+/// (rules_py with the snapshot recording: ~10 M, mostly [`Event::Access`]
+/// and [`Event::Reach`]), so every payload is at most 8 bytes — rare large
+/// ones boxed ([`Text`], a boxed package id or print list), a scope's name a
+/// reference to a static name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Event {
     /// A dependency edge to a CT1 node (today an `analyze`/`analyze_key`
@@ -35,23 +41,26 @@ pub(crate) enum Event {
     /// up label, by its `Tgt` node where the body has one (snapshot-miss2:
     /// millions are held, cloned into the tape and interned by the
     /// tracker; a node id is one copy and one dense lookup).
-    Access(Accessed),
+    Access(NodeId),
+    /// [`Event::Access`] of a lookup the engine's services made
+    /// (`capture::access`) or one outside a body: the label.
+    AccessLabel(Box<Label>),
     /// A source file reached (`track_source`).
     Source(Label),
     /// A package first committed here (its load prints, `generated`,
     /// progress; `commit_load_unit`); `true`: its BUILD file printed (the
     /// incremental tracker's package record, S1 addition).
-    PkgCommit(PackageId, bool),
+    PkgCommit(Box<PackageId>, bool),
     /// A memo node used here: its first linearized use emits its effects
     /// (prints of an aspect predicate, a registered-toolchains cycle
     /// report, a toolchain implementation's forced platform).
     MemoUse(NodeId),
     /// A warning (`warnings.push`, deduplicated where the walk
     /// deduplicates).
-    Warn(String),
+    Warn(Text),
     /// An analysis print() line (`note_analysis_print`; transition
     /// applications replay theirs on every use).
-    Print(String),
+    Print(Text),
     /// A cquery graph edge (`capture_cquery_edge`); boxed (S1: keeps
     /// `Event` small, transcripts hold millions).
     CqueryEdge(Box<CqueryEdge>),
@@ -63,7 +72,7 @@ pub(crate) enum Event {
     /// (`SharedScope::enter(name)`), or the target pattern phase / a test
     /// suite's expansion (`PatternScope`, `SuiteScope`: the names
     /// `"\0pattern"`, `"\0suite"`).
-    ScopeEnter(&'static str),
+    ScopeEnter(ScopeName),
     ScopeExit,
     /// A `plan_pending` flush point: the CT2 deltas planned so far merge
     /// here (pass 2).
@@ -76,7 +85,7 @@ pub(crate) enum Event {
     /// and a conflict (the walk's error there: the build stops).
     ToolchainImpl(Box<ToolchainImpl>),
     /// The body failed here (its value is the error).
-    Error(String),
+    Error(Text),
     /// The body's configured target joins the plan here (`plan.push`; S1:
     /// always the body's own key, so the event carries none).
     PlanPush,
@@ -92,16 +101,18 @@ pub(crate) enum Event {
     /// A `--toolchain_resolution_debug` INFO event (S2 addition): printed
     /// at its first linearized occurrence of an identical text (the walk
     /// prints each once per build).
-    Info(String),
+    Info(Text),
     /// A first-visit memo's computation begins (S2 addition: an aspect
     /// memo, by a digest of its key): the walk computes it at its first
     /// use only, the evaluator at every use; pass 1 replays the scope's
     /// events at the first linearized use and skips the later ones.
     MemoBegin(u64),
     /// The innermost memo scope ends: its value's digest (a later use's
-    /// must equal the first's: a context divergence otherwise), `None`: it
-    /// failed (not memoized; the walk computes it again).
-    MemoEnd(Option<u64>),
+    /// must equal the first's: a context divergence otherwise).
+    MemoEnd(u64),
+    /// The innermost memo scope ends and it failed (not memoized; the walk
+    /// computes it again).
+    MemoFailed,
     /// A console write a coordinator service made while the evaluator
     /// ran (a package's load prints, a repository's fetch output), the
     /// index of the write the evaluation captured (S1 interface addition:
@@ -111,23 +122,108 @@ pub(crate) enum Event {
     /// commit, an aspect definition's `.bzl` load), written where the
     /// sequential engine emits them (`Engine::emit_load_prints`: a
     /// module's lines once, at the first linearized emission).
-    LoadPrints(std::sync::Arc<[crate::loading::LoadPrintEvent]>),
+    LoadPrints(Box<std::sync::Arc<[crate::loading::LoadPrintEvent]>>),
 }
 
-/// [`Event::Access`]'s label.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Accessed {
-    /// The label of this `Tgt(label)` node (the lookup's own node).
-    Node(NodeId),
-    /// A lookup the engine's services made (`capture::access`) or one
-    /// outside a body.
-    Label(Box<Label>),
-}
-
-impl From<Label> for Accessed {
-    fn from(label: Label) -> Self {
-        Accessed::Label(Box::new(label))
+impl Event {
+    /// [`Event::MemoEnd`] of `Some` digest, else [`Event::MemoFailed`].
+    pub(crate) fn memo_end(digest: Option<u64>) -> Self {
+        match digest {
+            Some(digest) => Event::MemoEnd(digest),
+            None => Event::MemoFailed,
+        }
     }
+
+    /// [`Event::AccessLabel`] of `label`.
+    pub(crate) fn access_label(label: Label) -> Self {
+        Event::AccessLabel(Box::new(label))
+    }
+}
+
+/// The text of a rare event ([`Event::Warn`], [`Event::Print`],
+/// [`Event::Error`], [`Event::Info`]): a `String` behind one pointer, so
+/// that it keeps [`Event`] at 16 bytes. Compares, hashes and prints
+/// (`Debug`, `Display`) as its `String`.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+// One pointer on purpose: a `String` would make every event 32 bytes.
+#[allow(clippy::box_collection)]
+pub(crate) struct Text(Box<String>);
+
+impl Text {
+    pub(crate) fn into_string(self) -> String {
+        *self.0
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        Text(Box::new(text))
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Text(Box::new(text.to_owned()))
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self.0, f)
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&**self.0, f)
+    }
+}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.0.as_str() == other
+    }
+}
+
+/// The name of an incremental-tracker scope ([`Event::ScopeEnter`]): a
+/// reference to a static name (8 bytes where a `&'static str` takes 16).
+/// Compares, hashes and prints as the name.
+pub(crate) type ScopeName = &'static &'static str;
+
+/// The [`ScopeName`] of `name`: a literal's own static reference, or one
+/// leaked once per distinct name (a handful of scopes exist).
+pub(crate) fn scope_name(name: &'static str) -> ScopeName {
+    use std::sync::Mutex;
+    static NAMES: Mutex<Vec<ScopeName>> = Mutex::new(Vec::new());
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<ScopeName>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let same = |known: &&ScopeName| ***known == name;
+    if let Some(found) = CACHE.with(|cache| cache.borrow().iter().find(same).copied()) {
+        return found;
+    }
+    let found = {
+        let mut names = NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match names.iter().find(same).copied() {
+            Some(found) => found,
+            None => {
+                let leaked: ScopeName = Box::leak(Box::new(name));
+                names.push(leaked);
+                leaked
+            }
+        }
+    };
+    CACHE.with(|cache| cache.borrow_mut().push(found));
+    found
 }
 
 /// [`Event::CqueryEdge`]'s payload.
@@ -279,11 +375,9 @@ mod tests {
 
     #[test]
     fn transcript_reaches_in_order_and_tape_counts_plan_entries() {
-        assert!(
-            std::mem::size_of::<Event>() <= 80,
-            "{}",
-            std::mem::size_of::<Event>()
-        );
+        assert_eq!(std::mem::size_of::<Event>(), 16);
+        assert!(std::ptr::eq(scope_name("scope"), scope_name("scope")));
+        assert_eq!(*scope_name("scope"), "scope");
         let mut transcript = Transcript::default();
         transcript.push(Event::Reach(NodeId(3)));
         transcript.push(Event::Warn("w".into()));

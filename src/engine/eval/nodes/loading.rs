@@ -43,7 +43,7 @@ use super::super::super::{
 use super::super::cx::Missing;
 use super::super::key::NodeKey;
 use super::super::shared::EvalShared;
-use super::super::transcript::{Accessed, Event};
+use super::super::transcript::Event;
 use super::super::value::NodeValue;
 use super::bodies::Phase1Cx;
 
@@ -562,7 +562,7 @@ pub(crate) fn package_body(
         .remove(id)
         .unwrap_or_default();
     if !aborted.is_empty() {
-        cx.emit(Event::LoadPrints(aborted.into()));
+        cx.emit(Event::LoadPrints(Box::new(aborted.into())));
     }
     // What the lane's materialization of a root it was blocked on wrote,
     // where the walk's inline load would have written it.
@@ -588,10 +588,12 @@ pub(crate) fn package_body(
         match step {
             LoadStep::Prints(prints) => {
                 if !prints.is_empty() {
-                    cx.emit(Event::LoadPrints(prints.into()));
+                    cx.emit(Event::LoadPrints(Box::new(prints.into())));
                 }
             }
-            LoadStep::Committed(printed) => cx.emit(Event::PkgCommit(id.clone(), printed)),
+            LoadStep::Committed(printed) => {
+                cx.emit(Event::PkgCommit(Box::new(id.clone()), printed))
+            }
             // (A build fails the package with errors.)
             LoadStep::InError(_) => {}
         }
@@ -760,7 +762,7 @@ fn resolve_group(
     active: &mut Vec<Label>,
 ) -> Result<GroupResult, Missing> {
     use crate::package::RuleKind;
-    cx.emit(Event::ScopeEnter("resolve_group"));
+    cx.emit(Event::ScopeEnter(&"resolve_group"));
     let result = (|| {
         let package = label.package_id();
         let pkg = match pkg_lookup(shared, cx, &package)? {
@@ -879,7 +881,7 @@ pub(crate) fn target_lookup(
     let key = NodeKey::Tgt(label.clone());
     if cx.flags().tracking {
         let id = cx.id_of(&key);
-        cx.emit(Event::Access(Accessed::Node(id)));
+        cx.emit(Event::Access(id));
     }
     let package = label.package_id();
     if !shared.loading.preloaded.contains_key(&package) {
