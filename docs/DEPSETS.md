@@ -73,6 +73,19 @@ element object; because every element Bazel accepts is immutable, the
 snapshot is observably the same value (type, fields, `dir()`, repr
 `struct(a = ..., b = ...)`, equality).
 
+A **frozen** struct or provider instance (a dependency's provider, a loaded
+`.bzl` file's constant) is snapshotted once for the whole process (mem3,
+`shared_frozen_struct`): the snapshot is kept by the value's address in a
+table of weak entries and handed to every later snapshot of the value — and
+of the frozen values inside it — and its `StructItem::frozen` element is the
+value itself (held with the evaluating heap's frozen heaps, which keep the
+value's heap alive, so the address cannot name another value while the
+snapshot lives; a dead entry is a miss). `to_list()` then returns the very
+object, as Bazel does. A struct of the running evaluation (not frozen yet)
+is snapshotted per depset as before. rules_py's toolchain depsets
+(rules_cc's `FeatureInfo`/`ArgsListInfo` trees in every dependent's depsets)
+held 0.89 GB of snapshots and 0.4 GB of per-element frozen heaps before.
+
 Deduplication uses Bazel's equality (StructImpl.equals/hashCode,
 `com/google/devtools/build/lib/packages/StructImpl.java:97-132`): the same
 provider (`struct()` never equals a provider instance) and equal field

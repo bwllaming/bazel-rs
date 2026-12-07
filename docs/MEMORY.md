@@ -42,6 +42,13 @@ The automatic `--loading_phase_threads` bound (`cap / 64 MB` per worker heap, at
   `PERF-ALLOC-HEAP` (frozen heaps by referrer) and `PERF-ALLOC-NODES` (planned actions by mnemonic:
   count and bytes split over inputs, dependencies, outputs, arguments, environment, extra, strings,
   execution info and source inputs). `covered=` is the share of RSS the walk attributes.
+  `PERF-ALLOC-HEAP-KIND` groups the frozen heaps by name (`rule` = a rule's context attributes, `analysis`
+  = a target's analysis, `unnamed` = a temporary module's or a private heap) with their count and
+  references; `PERF-ALLOC-HEAP-TYPE` splits their bytes by value type; `PERF-ALLOC-CONFIGURED` counts the
+  configured nodes setting each provider field. `BAZEL_RS_TIMING_ALLOC_FLAME=<path>` writes the whole
+  allocative flame graph (`stack;frames <bytes>` lines) for a closer look. To find where unnamed heaps
+  come from, a throwaway build that names every `Module::freeze`/`FrozenHeap::into_ref` heap after its
+  caller (`#[track_caller]` in the vendored starlark) shows the call sites in `PERF-ALLOC-HEAP-KIND`.
 - Allocation sites of everything live: a jemalloc heap profile. Build a profiling binary in its own
   target directory (no change to the sources):
 
@@ -391,3 +398,51 @@ only the first is a clean run —, the test runfiles trees' and manifests' ident
 and the configured rules' attribute maps (a select() or late-bound default deep-copies `CustomInvocation::attrs`:
 ~0.1 GB), loaded `.bzl` modules (~0.3 GB), the evaluator's phase-1 tables (~0.37 GB) and the shared runs' groups
 with their source lists (~0.16 GB). OpenROAD's goal of 4.5 GB is not reached.
+
+## Small frozen heaps and shared depset elements (mem3, rules_py and OpenROAD)
+
+rules_py's cold `build --nobuild //...` peaked at ~6.1 GB (genuine 3.3 GB; docs/OSS_CORPUS.md P8): 277,426
+configured targets, most of them rules_cc's rule-based toolchain targets (`cc_args`, `cc_feature`, `cc_tool`, ...)
+configured ~16 times over the toolchain transitions. `BAZEL_RS_TIMING_ALLOC` at the end of a warm analysis
+(snapshot off) and `PERF-ALLOC-HEAP-KIND`/`-TYPE` (frozen heaps by name and value type; the call sites of unnamed
+heaps from a throwaway `#[track_caller]` build) showed:
+
+| what | before | fix |
+|---|---|---|
+| a frozen struct or provider (a dependency's `FeatureInfo`/`ArgsListInfo` tree) snapshotted anew by every depset holding it, each element's value then copied onto a frozen heap of its own by its first `to_list()` | rules_py: 0.89 GB of snapshots (`shared:StructItem`), 688,731 frozen heaps reachable from the providers (0.50 GB) | the snapshot of a frozen value is kept by the value's address (weak entries) and shared; its element is the value itself, held with the evaluating heap's frozen heaps (docs/DEPSETS.md N49): 0.12 GB, 265,434 heaps |
+| immutable string lists and dicts made per read, each on a frozen heap of its own that the reading heap kept: `ctx.fragments.cpp.copts` and the other fragment lists, ctx surface lists and dicts, `string_dict`/`string_list_dict` attribute values, `cc_common` expanded options | OpenROAD: 37,710 fragment-list heaps (31 MB); rules_py: 58,874 `string_dict` heaps | `crate::frozen_share`: one frozen value per distinct content, shared (Starlark has no identity comparison; equal frozen values are the same observable value) |
+| `HeaderInfo`'s header getters: a frozen list per read; rules_cc reads its dependencies' lists in every compile | rules_py 24,267 heaps (58 MB), OpenROAD 28,386 (21 MB) | made once per `HeaderInfo`, shared by its copies |
+| a configured node's inline provider options (424 bytes; most nodes set one field or none) | rules_py `configured_nodes` 191 MB | the rare providers boxed (112 bytes), an empty node one shared allocation: 104 MB |
+| a depset struct snapshot's field names and provider key as `String`s, its fields in a growable vector | rules_py 0.12 GB after the first fix | interned (`IStr`), boxed slice: 68 MB |
+
+The frozen heaps reachable from the providers went from 688,731 to 184,542 on rules_py and from 291,973 to 55,186
+on OpenROAD. Warm `--nobuild` analysis (snapshot off) peaks: rules_py 5,669 -> 4,020 MB, OpenROAD 4,466 ->
+4,138 MB. The action dumps of rules_py `//...` (3.3 M lines) are byte-identical, the warm rules_py `build` after the
+change hits all 9,903 cached actions, and stdout is unchanged.
+
+Results (non-LTO builds of main 2620fb87 and the branch, one run each under the heavy lock, `--jobs=8`, private
+state; peak RSS of the bazel-rs process; the cold runs fetch everything):
+
+| run | main 2620fb87 | mem3 |
+|---|---|---|
+| rules_py cold `--nobuild //...` | 71.5 s, 6,180 MB | 72.2 s, 4,894 MB |
+| rules_py `build //...` (after the cold run) | 238.7 s, 5,950 MB | 229.8 s, 4,740 MB |
+| rules_py `--nobuild`, snapshot off (`BAZEL_RS_TIMING_ALLOC`'s run) | 45.3 s, 5,669 MB | 35.0 s, 4,020 MB |
+| OpenROAD cold `--nobuild //...` | 132.3 s, 4,812 MB | 194.0 s (slow downloads; CPU 247 s against 287 s), 4,230 MB; again: 103.4 s, 4,272 MB |
+| OpenROAD `--nobuild`, snapshot off | 34.8 s, 4,466 MB | 33.3 s, 4,138 MB |
+| ~/code cold `--nobuild //src/...` (528c2fdc) | 149.2 s, 6,386 MB | 126.6 s, 5,978 MB |
+| ~/code snapshot miss (`--define` changed) | 35.6 s, 6,173 MB | 31.1 s, 5,727 MB |
+
+`BAZEL_RS_SNAPSHOT=verify` reports `verified` on rules_py, OpenROAD and ~/code. The action dumps of OpenROAD
+`//src/utl:utl //src/sta:opensta_lib` (1.8 M lines) and ~/code `//src/...` (5.95 M lines; the repository tree
+paths of the two private caches normalized) are byte-identical, as are stdout and the rules_py dump.
+
+What remains, by size at the end of a warm rules_py analysis (3.45 GB resident): the frozen heaps (0.42 GB; the
+largest kind is each rule's context attributes, `ctx.attr`/`files`/`file`/... structs that a target's analysis heap
+keeps for the rest of the build: rules_py 50,450 heaps, 106 MB, OpenROAD 16,078 heaps, 119 MB — mostly the
+attribute structs' field maps and names and the `ctx.files` lists), the planned actions and the planning maps
+(`nodes`, `dry`, `plan`, `views`: ~0.6 GB), packages (0.1 GB) and the depset DAG (0.08 GB). The cold peak sits
+~0.8 GB above the warm one, during the deferred walk while the snapshot recording's tapes are alive. Building the
+attribute structs on the analysis heap (immutable, not frozen, so the module freeze keeps only what the providers
+hold) would release most of the attribute heaps; it changes how every `ctx.attr` value is allocated and is not done
+here.
