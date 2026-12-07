@@ -2,7 +2,6 @@
 //! all Target/provider/runfiles values use the engine's shared dependency views.
 use super::*;
 use crate::custom_rule::{CustomInvocation, SplitAttribute};
-use starlark::values::dict::AllocDict;
 
 type Pairs<'a> = Vec<(String, &'a DependencyTarget)>;
 
@@ -29,8 +28,9 @@ fn value<'v>(
     split_view: bool,
 ) -> anyhow::Result<Value<'v>> {
     let list = || {
-        heap.alloc(
-            pairs
+        immutable_list(
+            heap,
+            &pairs
                 .iter()
                 .map(|(_, target)| alloc_dependency(heap, target))
                 .collect::<Vec<_>>(),
@@ -55,7 +55,8 @@ fn value<'v>(
         }
         AttrValue::Label(_) | AttrValue::Labels(_) => list(),
         AttrValue::LabelKeyedStringDict(_) if split_view => list(),
-        AttrValue::LabelKeyedStringDict(entries) => heap.alloc(AllocDict(
+        AttrValue::LabelKeyedStringDict(entries) => immutable_dict(
+            heap,
             pairs
                 .iter()
                 .map(|(label, target)| {
@@ -67,21 +68,24 @@ fn value<'v>(
                     Ok((alloc_dependency(heap, target), heap.alloc(text.as_str())))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?,
-        )),
-        AttrValue::StringKeyedLabelDict(entries) => heap.alloc(AllocDict(
+        )?,
+        AttrValue::StringKeyedLabelDict(entries) => immutable_dict(
+            heap,
             entries
                 .iter()
                 .map(|(key, label)| Ok((heap.alloc(key.as_str()), last(label)?)))
                 .collect::<anyhow::Result<Vec<_>>>()?,
-        )),
-        AttrValue::LabelListDict(entries) => heap.alloc(AllocDict(
+        )?,
+        AttrValue::LabelListDict(entries) => immutable_dict(
+            heap,
             entries
                 .iter()
                 .map(|(key, labels)| {
                     Ok((
                         heap.alloc(key.as_str()),
-                        heap.alloc(
-                            labels
+                        immutable_list(
+                            heap,
+                            &labels
                                 .iter()
                                 .map(|label| last(label))
                                 .collect::<anyhow::Result<Vec<_>>>()?,
@@ -89,7 +93,7 @@ fn value<'v>(
                     ))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?,
-        )),
+        )?,
         _ => bail!("split transition on a non-dependency attribute"),
     })
 }
@@ -214,7 +218,8 @@ pub(super) fn split_attr<'v>(
             groups.len() <= 1 || groups.iter().all(|(key, _)| key.is_some()),
             "split transition cannot mix the empty patch key with named keys"
         );
-        let dict = heap.alloc(AllocDict(
+        let dict = immutable_dict(
+            heap,
             groups
                 .iter()
                 .map(|(key, targets)| {
@@ -226,7 +231,7 @@ pub(super) fn split_attr<'v>(
                     ))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?,
-        ));
+        )?;
         attributes.push((name.as_str(), dict));
     }
     Ok(heap.alloc(AllocStruct(attributes)))

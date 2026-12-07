@@ -14,13 +14,13 @@ use starlark::collections::StarlarkHasher;
 use starlark::environment::{Methods, MethodsBuilder};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
-use starlark::starlark_simple_value;
 use starlark::values::dict::DictRef;
 use starlark::values::structs::StructRef;
 use starlark::values::{
-    Heap, NoSerialize, OwnedFrozenValue, ProvidesStaticType, StarlarkPagablePanic, StarlarkValue,
-    Value, starlark_value,
+    Coerce, Freeze, Heap, NoSerialize, ProvidesStaticType, StarlarkPagablePanic, StarlarkValue,
+    Trace, Value, ValueLike, starlark_value,
 };
+use starlark::{starlark_complex_value, starlark_simple_value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -115,35 +115,61 @@ mod values {
         pub(in crate::runfiles) fresh: bool,
     }
 
-    /// `ctx.outputs`: the frozen outputs struct plus, for executable and
-    /// test rules, the on-demand `executable` field
-    /// (analysis/starlark/StarlarkRuleContext.java:344-450).
-    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative, StarlarkPagablePanic)]
-    pub(crate) struct Outputs {
-        #[allocative(skip)]
-        pub fields: OwnedFrozenValue,
+    /// `ctx.outputs`: the immutable outputs struct plus, for executable
+    /// and test rules, the on-demand `executable` field
+    /// (analysis/starlark/StarlarkRuleContext.java:344-450). The struct is
+    /// a value of the rule's analysis heap (mem4), like the rest of the
+    /// context's attribute structs.
+    #[derive(
+        Debug,
+        ProvidesStaticType,
+        NoSerialize,
+        Allocative,
+        Trace,
+        Freeze,
+        Coerce,
+        StarlarkPagablePanic,
+    )]
+    #[repr(C)]
+    pub(crate) struct OutputsGen<V> {
+        pub fields: V,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
         #[allocative(skip)]
         pub executable: Option<DefaultExecutable>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
         #[allocative(skip)]
         pub active: Arc<AtomicBool>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
         pub label: String,
     }
 
     /// `ctx.executable`: a struct with Bazel's unknown-field message
     /// (analysis/starlark/StarlarkAttributesCollection.java:82-86).
-    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative, StarlarkPagablePanic)]
-    pub(crate) struct ExecutableStruct {
-        #[allocative(skip)]
-        pub fields: OwnedFrozenValue,
+    #[derive(
+        Debug,
+        ProvidesStaticType,
+        NoSerialize,
+        Allocative,
+        Trace,
+        Freeze,
+        Coerce,
+        StarlarkPagablePanic,
+    )]
+    #[repr(C)]
+    pub(crate) struct ExecutableStructGen<V> {
+        pub fields: V,
     }
 }
 pub use values::{EmptyFiles, FilesToRun, FilesToRunKind, Runfiles};
-pub(crate) use values::{ExecutableStruct, Outputs};
+use values::{ExecutableStructGen, OutputsGen};
 
 starlark_simple_value!(Runfiles);
 starlark_simple_value!(FilesToRun);
-starlark_simple_value!(Outputs);
-starlark_simple_value!(ExecutableStruct);
+starlark_complex_value!(pub(crate) Outputs);
+starlark_complex_value!(pub(crate) ExecutableStruct);
 
 static NEXT_SYMLINK: AtomicU64 = AtomicU64::new(0);
 static NEXT_FILES_TO_RUN: AtomicU64 = AtomicU64::new(1);
@@ -1610,7 +1636,7 @@ impl ContextRunfiles {
     }
 }
 
-impl Outputs {
+impl<V> OutputsGen<V> {
     fn active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
@@ -1620,8 +1646,8 @@ impl Outputs {
     }
 }
 
-fn struct_names(fields: &OwnedFrozenValue) -> Vec<String> {
-    StructRef::from_value(fields.value())
+fn struct_names(fields: Value<'_>) -> Vec<String> {
+    StructRef::from_value(fields)
         .map(|structure| {
             structure
                 .iter()
@@ -1631,15 +1657,14 @@ fn struct_names(fields: &OwnedFrozenValue) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn struct_field<'v>(fields: &OwnedFrozenValue, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-    let fields = heap.access_owned_frozen_value(fields);
+fn struct_field<'v>(fields: Value<'v>, name: &str) -> Option<Value<'v>> {
     StructRef::from_value(fields)?
         .iter()
         .find(|(key, _)| key.as_str() == name)
         .map(|(_, value)| value)
 }
 
-impl fmt::Display for Outputs {
+impl<'v, V: ValueLike<'v>> fmt::Display for OutputsGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Outputs.repr (StarlarkRuleContext.java:410-436).
         if !self.active() {
@@ -1649,7 +1674,7 @@ impl fmt::Display for Outputs {
         if let Some(default) = self.created() {
             fields.insert("executable".to_owned(), default.file.to_string());
         }
-        if let Some(structure) = StructRef::from_value(self.fields.value()) {
+        if let Some(structure) = StructRef::from_value(self.fields.to_value()) {
             for (name, value) in structure.iter() {
                 fields.insert(name.as_str().to_owned(), value.to_repr());
             }
@@ -1666,7 +1691,10 @@ impl fmt::Display for Outputs {
 }
 
 #[starlark_value(type = "Outputs")]
-impl<'v> StarlarkValue<'v> for Outputs {
+impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for OutputsGen<V>
+where
+    Self: ProvidesStaticType<'v>,
+{
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         // Outputs.checkMutable (StarlarkRuleContext.java:440-447): no field is
         // readable after the implementation returned (unknown_attribute_message).
@@ -1684,15 +1712,15 @@ impl<'v> StarlarkValue<'v> for Outputs {
                 default.file.clone(),
             ));
         }
-        struct_field(&self.fields, name, heap)
+        struct_field(self.fields.to_value(), name)
     }
 
-    fn has_attr(&self, name: &str, heap: Heap<'v>) -> bool {
+    fn has_attr(&self, name: &str, _heap: Heap<'v>) -> bool {
         if !self.active() {
             return false;
         }
         (name == "executable" && self.executable.is_some())
-            || struct_field(&self.fields, name, heap).is_some()
+            || struct_field(self.fields.to_value(), name).is_some()
     }
 
     fn dir_attr(&self) -> Vec<String> {
@@ -1700,7 +1728,7 @@ impl<'v> StarlarkValue<'v> for Outputs {
         if self.created().is_some() {
             names.push("executable".to_owned());
         }
-        names.extend(struct_names(&self.fields));
+        names.extend(struct_names(self.fields.to_value()));
         names
     }
 
@@ -1723,20 +1751,23 @@ impl<'v> StarlarkValue<'v> for Outputs {
     }
 }
 
-impl fmt::Display for ExecutableStruct {
+impl<'v, V: ValueLike<'v>> fmt::Display for ExecutableStructGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.fields.value())
+        write!(f, "{}", self.fields.to_value())
     }
 }
 
 #[starlark_value(type = "struct")]
-impl<'v> StarlarkValue<'v> for ExecutableStruct {
-    fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-        struct_field(&self.fields, name, heap)
+impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for ExecutableStructGen<V>
+where
+    Self: ProvidesStaticType<'v>,
+{
+    fn get_attr(&self, name: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+        struct_field(self.fields.to_value(), name)
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        struct_names(&self.fields)
+        struct_names(self.fields.to_value())
     }
 
     fn set_attr(&self, _attribute: &str, _new_value: Value<'v>) -> starlark::Result<()> {
@@ -1746,7 +1777,7 @@ impl<'v> StarlarkValue<'v> for ExecutableStruct {
     fn unknown_attribute_message(&self, attribute: &str) -> Option<String> {
         // StructImpl.getErrorMessageForUnknownField with allAttributesSuffix
         // (packages/StructImpl.java:86-95).
-        let mut names = struct_names(&self.fields);
+        let mut names = struct_names(self.fields.to_value());
         names.sort();
         Some(format!(
             "No attribute '{attribute}' in executable. Make sure there is a label type attribute marked as 'executable' with this name\nAvailable attributes: {}",
@@ -1758,12 +1789,12 @@ impl<'v> StarlarkValue<'v> for ExecutableStruct {
 /// `ctx.outputs` (executable/test rules carry the lazy executable).
 pub(crate) fn alloc_outputs<'v>(
     heap: Heap<'v>,
-    fields: OwnedFrozenValue,
+    fields: Value<'v>,
     executable: Option<DefaultExecutable>,
     active: Arc<AtomicBool>,
     label: String,
 ) -> Value<'v> {
-    heap.alloc(Outputs {
+    heap.alloc(OutputsGen {
         fields,
         executable,
         active,
@@ -1772,8 +1803,8 @@ pub(crate) fn alloc_outputs<'v>(
 }
 
 /// `ctx.executable`.
-pub(crate) fn alloc_executable_struct<'v>(heap: Heap<'v>, fields: OwnedFrozenValue) -> Value<'v> {
-    heap.alloc(ExecutableStruct { fields })
+pub(crate) fn alloc_executable_struct<'v>(heap: Heap<'v>, fields: Value<'v>) -> Value<'v> {
+    heap.alloc(ExecutableStructGen { fields })
 }
 
 /// BuiltinRestriction.failIfCalledOutsideDefaultAllowlist for the innermost

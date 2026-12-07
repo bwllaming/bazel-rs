@@ -864,6 +864,91 @@ fn checked_dependency<'a>(
     Ok(target)
 }
 
+/// An immutable list of `items` on the analysis heap: a context attribute
+/// value (immutable in Bazel), allocated beside the context instead of on a
+/// frozen heap of its own (mem4); mutating it fails as a frozen list does.
+fn immutable_list<'v>(heap: Heap<'v>, items: &[Value<'v>]) -> Value<'v> {
+    heap.alloc_immutable_list(items)
+}
+
+/// [`immutable_list`] of strings.
+fn immutable_strings<'v, S: AsRef<str>>(heap: Heap<'v>, items: &[S]) -> Value<'v> {
+    let items = items
+        .iter()
+        .map(|item| heap.alloc(item.as_ref()))
+        .collect::<Vec<_>>();
+    immutable_list(heap, &items)
+}
+
+/// An immutable dict of `items` (in order; a repeated key keeps its first
+/// place and its last value, as `AllocDict`) on the analysis heap
+/// ([`immutable_list`]).
+fn immutable_dict<'v>(
+    heap: Heap<'v>,
+    items: impl IntoIterator<Item = (Value<'v>, Value<'v>)>,
+) -> anyhow::Result<Value<'v>> {
+    let mut entries = starlark::collections::SmallMap::new();
+    for (key, value) in items {
+        entries.insert_hashed(
+            key.get_hashed()
+                .map_err(|error| anyhow!("unhashable dictionary key: {error}"))?,
+            value,
+        );
+    }
+    Ok(heap.alloc_immutable_dict(starlark::values::dict::Dict::new(entries)))
+}
+
+/// A lifted subrule attribute's value ([`ctx_attribute_structs`]),
+/// allocated only when the rule has one ([`alloc_lifted`]).
+enum Lifted<'a> {
+    None,
+    File(File),
+    Target(&'a DependencyTarget),
+    Targets(Vec<&'a DependencyTarget>),
+}
+
+/// The frozen dict of the lifted subrule attribute values a subrule
+/// invocation reads (crate::subrule::RuleEnvironment::lifted); `None`
+/// without lifted attributes (a subrule reading one fails alike).
+fn alloc_lifted(lifted: Vec<(&str, Lifted<'_>)>) -> anyhow::Result<Option<OwnedFrozenValue>> {
+    if lifted.is_empty() {
+        return Ok(None);
+    }
+    Module::with_temp_heap(|module| -> anyhow::Result<_> {
+        let heap = module.heap();
+        let items = lifted
+            .into_iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    Lifted::None => Value::new_none(),
+                    Lifted::File(file) => alloc_file(heap, file),
+                    Lifted::Target(target) => alloc_dependency(heap, target),
+                    Lifted::Targets(targets) => heap.alloc(
+                        targets
+                            .into_iter()
+                            .map(|target| alloc_dependency(heap, target))
+                            .collect::<Vec<_>>(),
+                    ),
+                };
+                (name, value)
+            })
+            .collect::<Vec<_>>();
+        module.set(
+            "lifted",
+            heap.alloc(starlark::values::dict::AllocDict(items)),
+        );
+        let frozen = module
+            .freeze_named(FrozenHeapName::User(Box::new(
+                "lifted subrule attributes".to_owned(),
+            )))
+            .map_err(|error| anyhow!("cannot freeze lifted subrule attributes: {error:?}"))?;
+        frozen
+            .get("lifted")
+            .map(Some)
+            .map_err(|error| anyhow!(error.to_string()))
+    })
+}
+
 /// A label-list attribute's `ctx.files` entry (StarlarkAttributesCollection
 /// .addAttribute, analysis/starlark/StarlarkAttributesCollection.java:398-409,
 /// over PrerequisiteArtifacts.nestedSet, PrerequisiteArtifacts.java:64-72):
@@ -881,7 +966,7 @@ fn prerequisite_files<'v, 'a>(
             files.push(alloc_file(heap, file.clone()));
         }
     }
-    heap.alloc(files)
+    immutable_list(heap, &files)
 }
 
 /// Configured prerequisites of a label-valued dictionary attribute.
@@ -922,7 +1007,7 @@ fn dict_prerequisites<'v, 'a>(
     }
     Ok(DictPrerequisites {
         values,
-        files: heap.alloc(files),
+        files: immutable_list(heap, &files),
     })
 }
 
@@ -940,42 +1025,24 @@ fn make_ctx<'v>(
     // ctx.attr/files/file/outputs values are immutable in Bazel
     // (Attribute.valueToStarlark / StarlarkList.immutableCopyOf /
     // Dict.immutableCopyOf, analysis/starlark/StarlarkAttributesCollection.java:300-390):
-    // mutating one fails with `trying to mutate a frozen list value`. Build
-    // them on a private heap and freeze it.
-    const NAMES: [&str; 7] = [
-        "attr",
-        "files",
-        "file",
-        "outputs",
-        "executable",
-        "lifted",
-        "split_attr",
-    ];
-    let owned = Module::with_temp_heap(|module| -> anyhow::Result<_> {
-        let structs =
-            ctx_attribute_structs(rule, invocation, context, dependencies, None, module.heap())?;
-        for (name, value) in NAMES.into_iter().zip(structs) {
-            module.set(name, value);
-        }
-        module.set(
-            "split_attr",
-            split::split_attr(invocation, dependencies, module.heap())?,
-        );
-        let frozen = module
-            .freeze_named(FrozenHeapName::User(Box::new(
-                "rule context attributes".to_owned(),
-            )))
-            .map_err(|error| anyhow!("cannot freeze rule context attributes: {error:?}"))?;
-        NAMES
-            .map(|name| frozen.get(name).map_err(|error| anyhow!(error.to_string())))
-            .into_iter()
-            .collect::<anyhow::Result<Vec<_>>>()
-    })?;
-    let [attr, files, file, outputs, executable, lifted, split_attr] =
-        <[OwnedFrozenValue; 7]>::try_from(owned)
-            .map_err(|_| anyhow!("internal error: rule context attribute structs"))?;
+    // mutating one fails with `trying to mutate a frozen list value`. They
+    // are values of the analysis heap (mem4): structs, strings and the
+    // vendored starlark's immutable lists and dicts
+    // (`Heap::alloc_immutable_list`, `Heap::alloc_immutable_dict`), so the
+    // module's freeze keeps only what the providers hold — a frozen heap of
+    // their own was kept by every target's analysis for the rest of the
+    // build.
+    let CtxAttributeStructs {
+        attr,
+        files,
+        file,
+        outputs,
+        executable,
+        lifted,
+    } = ctx_attribute_structs(rule, invocation, context, dependencies, None, heap)?;
+    let split_attr = split::split_attr(invocation, dependencies, heap)?;
     // Lifted subrule attributes are read by subrule invocations only.
-    context.subrule.lifted.replace(Some(lifted));
+    context.subrule.lifted.replace(alloc_lifted(lifted)?);
     // ctx.outputs (the Outputs object of every rule, docs/REPR.md) carries
     // the frozen outputs struct and, for executable and test rules, the
     // on-demand ctx.outputs.executable (StarlarkRuleContext.java:344-450).
@@ -987,8 +1054,6 @@ fn make_ctx<'v>(
         crate::rule_declarations::canonical_form(&rule.label),
     );
     let executable = crate::runfiles::alloc_executable_struct(heap, executable);
-    let [attr, files, file] =
-        [attr, files, file].map(|value| heap.access_owned_frozen_value(&value));
     let (collect_data, collect_default) = collected_runfiles(invocation, dependencies)?;
     let label = alloc_target(heap, &rule.label.to_string(), Vec::new())
         .get_attr_error("label", heap)
@@ -999,7 +1064,7 @@ fn make_ctx<'v>(
         crate::analysis_ctx::rule_context_repr(&rule.label.to_string()),
     );
     let backing = heap.alloc(AllocStruct([
-        ("split_attr", heap.access_owned_frozen_value(&split_attr)),
+        ("split_attr", split_attr),
         ("attr", attr),
         ("files", files),
         ("file", file),
@@ -1404,16 +1469,27 @@ fn collected_runfiles(
 }
 
 /// The `ctx.attr`, `ctx.files`, `ctx.file`, `ctx.outputs` and
-/// `ctx.executable` structs, and the dict of lifted subrule attribute values.
-fn ctx_attribute_structs<'v>(
+/// `ctx.executable` structs (immutable values of `heap`), and the lifted
+/// subrule attribute values.
+struct CtxAttributeStructs<'v, 'a> {
+    attr: Value<'v>,
+    files: Value<'v>,
+    file: Value<'v>,
+    outputs: Value<'v>,
+    executable: Value<'v>,
+    lifted: Vec<(&'a str, Lifted<'a>)>,
+}
+
+/// [`CtxAttributeStructs`] of a rule (or an aspect's `ctx.rule`).
+fn ctx_attribute_structs<'v, 'a>(
     rule: &Rule,
-    invocation: &crate::custom_rule::CustomInvocation,
+    invocation: &'a crate::custom_rule::CustomInvocation,
     context: &Context,
-    dependencies: &BTreeMap<String, DependencyTarget>,
+    dependencies: &'a BTreeMap<String, DependencyTarget>,
     // `Some` for an aspect's `ctx.rule`: the base aspects' attributes.
     base_aspects: Option<Vec<AspectAttributeMaps<'v>>>,
     heap: Heap<'v>,
-) -> anyhow::Result<[Value<'v>; 6]> {
+) -> anyhow::Result<CtxAttributeStructs<'v, 'a>> {
     // RuleContext attribute errors: `in A attribute of KIND rule L: `
     // (analysis/EventHandlingErrorReporter.java:92-101), private names masked.
     let attribute_prefix = |name: &str| {
@@ -1468,7 +1544,7 @@ fn ctx_attribute_structs<'v>(
         }
         let attr = match value {
             AttrValue::String(value) => heap.alloc(value.as_str()),
-            AttrValue::Strings(value) => heap.alloc(value.clone()),
+            AttrValue::Strings(value) => immutable_strings(heap, value),
             AttrValue::StringDict(entries) => {
                 crate::attribute_values::alloc_string_dict(heap, entries)?
             }
@@ -1476,7 +1552,13 @@ fn ctx_attribute_structs<'v>(
                 crate::attribute_values::alloc_string_list_dict(heap, entries)?
             }
             AttrValue::Int(value) => heap.alloc(*value),
-            AttrValue::Ints(values) => heap.alloc(values.clone()),
+            AttrValue::Ints(values) => {
+                let values = values
+                    .iter()
+                    .map(|value| heap.alloc(*value))
+                    .collect::<Vec<_>>();
+                immutable_list(heap, &values)
+            }
             AttrValue::LabelKeyedStringDict(entries) => {
                 // StarlarkAttributesCollection.Builder.convertAttributeValue
                 // (analysis/starlark/StarlarkAttributesCollection.java:361-369):
@@ -1498,7 +1580,7 @@ fn ctx_attribute_structs<'v>(
                 for (label, value) in entries {
                     items.push((targets.values[label.as_str()], heap.alloc(value.as_str())));
                 }
-                heap.alloc(starlark::values::dict::AllocDict(items))
+                immutable_dict(heap, items)?
             }
             AttrValue::StringKeyedLabelDict(entries) => {
                 // StarlarkAttributesCollection.convertStringToLabelMap
@@ -1516,9 +1598,9 @@ fn ctx_attribute_structs<'v>(
                 files.insert(name.clone(), targets.files);
                 let mut items = Vec::new();
                 for (key, label) in entries {
-                    items.push((key.as_str(), targets.values[label.as_str()]));
+                    items.push((heap.alloc(key.as_str()), targets.values[label.as_str()]));
                 }
-                heap.alloc(starlark::values::dict::AllocDict(items))
+                immutable_dict(heap, items)?
             }
             AttrValue::LabelListDict(entries) => {
                 // StarlarkAttributesCollection.convertStringToLabelListMap (:224-235).
@@ -1541,9 +1623,9 @@ fn ctx_attribute_structs<'v>(
                         .iter()
                         .map(|label| targets.values[label.as_str()])
                         .collect::<Vec<_>>();
-                    items.push((key.as_str(), heap.alloc(values)));
+                    items.push((heap.alloc(key.as_str()), immutable_list(heap, &values)));
                 }
-                heap.alloc(starlark::values::dict::AllocDict(items))
+                immutable_dict(heap, items)?
             }
             AttrValue::Bool(value) => heap.alloc(*value),
             AttrValue::Label(value) if crate::subrule::is_lifted_attribute(name) => {
@@ -1564,7 +1646,7 @@ fn ctx_attribute_structs<'v>(
                     })
                     .transpose()?;
                 let value = match target {
-                    None => Value::new_none(),
+                    None => Lifted::None,
                     Some(_) if spec.declaration.executable => bail!(
                         "{}executable subrule attributes (FilesToRunProvider) are {}",
                         attribute_prefix(name),
@@ -1573,12 +1655,12 @@ fn ctx_attribute_structs<'v>(
                     Some(target) if spec.allow_single_file => target
                         .files
                         .first()
-                        .map(|file| alloc_file(heap, file.clone()))
-                        .unwrap_or_else(Value::new_none),
+                        .map(|file| Lifted::File(file.clone()))
+                        .unwrap_or(Lifted::None),
                     Some(target) => value
                         .as_deref()
-                        .map(|_| alloc_dependency(heap, target))
-                        .unwrap_or_else(Value::new_none),
+                        .map(|_| Lifted::Target(target))
+                        .unwrap_or(Lifted::None),
                 };
                 lifted.push((name.as_str(), value));
                 continue;
@@ -1595,10 +1677,9 @@ fn ctx_attribute_structs<'v>(
                             &attribute_prefix(name),
                             consumer,
                         )
-                        .map(|target| alloc_dependency(heap, target))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                lifted.push((name.as_str(), heap.alloc(targets)));
+                lifted.push((name.as_str(), Lifted::Targets(targets)));
                 continue;
             }
             AttrValue::Label(value) => {
@@ -1620,8 +1701,9 @@ fn ctx_attribute_structs<'v>(
                     .unwrap_or_default();
                 files.insert(
                     name.clone(),
-                    heap.alloc(
-                        target_files
+                    immutable_list(
+                        heap,
+                        &target_files
                             .iter()
                             .cloned()
                             .map(|file| alloc_file(heap, file))
@@ -1678,7 +1760,7 @@ fn ctx_attribute_structs<'v>(
                 // (StarlarkAttributesCollection.convertAttributeValue,
                 // analysis/starlark/StarlarkAttributesCollection.java:351-357).
                 if starlark_transition(spec) {
-                    heap.alloc(dependency.into_iter().collect::<Vec<_>>())
+                    immutable_list(heap, &dependency.into_iter().collect::<Vec<_>>())
                 } else {
                     dependency.unwrap_or_else(Value::new_none)
                 }
@@ -1701,8 +1783,9 @@ fn ctx_attribute_structs<'v>(
                     name.clone(),
                     prerequisite_files(heap, targets.iter().map(|target| target.files.as_slice())),
                 );
-                heap.alloc(
-                    labels
+                immutable_list(
+                    heap,
+                    &labels
                         .iter()
                         .zip(&targets)
                         .map(|(_requested, target)| alloc_dependency(heap, target))
@@ -1739,15 +1822,17 @@ fn ctx_attribute_structs<'v>(
                     .unwrap_or_else(Value::new_none)
             }
             AttrValue::Outputs(values) => {
-                let output = heap.alloc(
-                    values
+                let output = immutable_list(
+                    heap,
+                    &values
                         .iter()
                         .map(|name| context.declare(name).map(|file| alloc_file(heap, file)))
                         .collect::<anyhow::Result<Vec<_>>>()?,
                 );
                 outputs.insert(name.clone(), output);
-                heap.alloc(
-                    values
+                immutable_list(
+                    heap,
+                    &values
                         .iter()
                         .map(|output| output_label(heap, rule, output))
                         .collect::<anyhow::Result<Vec<_>>>()?,
@@ -1805,14 +1890,14 @@ fn ctx_attribute_structs<'v>(
             }
         }
     }
-    Ok([
-        heap.alloc(AllocStruct(attrs)),
-        heap.alloc(AllocStruct(files)),
-        heap.alloc(AllocStruct(single_files)),
-        heap.alloc(AllocStruct(outputs)),
-        heap.alloc(AllocStruct(executables)),
-        heap.alloc(starlark::values::dict::AllocDict(lifted)),
-    ])
+    Ok(CtxAttributeStructs {
+        attr: heap.alloc(AllocStruct(attrs)),
+        files: heap.alloc(AllocStruct(files)),
+        file: heap.alloc(AllocStruct(single_files)),
+        outputs: heap.alloc(AllocStruct(outputs)),
+        executable: heap.alloc(AllocStruct(executables)),
+        lifted,
+    })
 }
 
 /// The typed `build_setting_default` of a build-setting rule invocation.
@@ -1875,11 +1960,12 @@ fn builtin_ctx_attrs<'v>(
             rule.label,
             crate::rule_declarations::NOT_ANALYZED
         );
-        Ok(heap.alloc(Vec::<Value<'v>>::new()))
+        Ok(immutable_list(heap, &[]))
     };
     let labels = |values: &[String]| -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc(
-            values
+        Ok(immutable_list(
+            heap,
+            &values
                 .iter()
                 .map(|label| crate::starlark_types::alloc_label(heap, label))
                 .collect::<anyhow::Result<Vec<_>>>()?,
@@ -1902,7 +1988,7 @@ fn builtin_ctx_attrs<'v>(
                 .as_deref()
                 .map(|text| heap.alloc(text))
                 .unwrap_or_else(Value::new_none),
-            ("tags", _) => heap.alloc(target.tags.clone()),
+            ("tags", _) => immutable_strings(heap, &target.tags),
             // Explicit values are stored; otherwise Rule.getAttr computes them
             // from the interior call stack, "" outside macros (Rule.java:395-405).
             ("generator_name" | "generator_function" | "generator_location", _)
@@ -1941,7 +2027,7 @@ fn builtin_ctx_attrs<'v>(
                     name.to_owned(),
                     prerequisite_files(heap, metadata_files.into_iter()),
                 );
-                heap.alloc(targets)
+                immutable_list(heap, &targets)
             }
             // The constraint values of the target's toolchain resolution
             // and of its compatibility check (crate::engine): Targets with
@@ -1967,10 +2053,10 @@ fn builtin_ctx_attrs<'v>(
                     name.to_owned(),
                     prerequisite_files(heap, constraint_files.into_iter()),
                 );
-                heap.alloc(targets)
+                immutable_list(heap, &targets)
             }
             (_, NativeType::LabelList) => {
-                files.insert(name.to_owned(), heap.alloc(Vec::<Value<'v>>::new()));
+                files.insert(name.to_owned(), immutable_list(heap, &[]));
                 empty_targets(name)?
             }
             (_, NativeType::NodepLabelList) => labels(&target.labels(name))?,
@@ -1984,7 +2070,7 @@ fn builtin_ctx_attrs<'v>(
                     _ => "",
                 }),
             },
-            (_, NativeType::StringList) => heap.alloc(target.strings(name)),
+            (_, NativeType::StringList) => immutable_strings(heap, &target.strings(name)),
             (_, NativeType::StringDict) => match explicit {
                 Some(AttrValue::StringDict(entries)) => {
                     crate::attribute_values::alloc_string_dict(heap, entries)?
@@ -2013,8 +2099,8 @@ fn builtin_ctx_attrs<'v>(
     // target lists even when the target has select() conditions.
     if !builtin.kind.dependency_resolution {
         for name in ["_action_listener", "_config_dependencies"] {
-            files.insert(name.to_owned(), heap.alloc(Vec::<Value<'v>>::new()));
-            values.push((name.to_owned(), heap.alloc(Vec::<Value<'v>>::new())));
+            files.insert(name.to_owned(), immutable_list(heap, &[]));
+            values.push((name.to_owned(), immutable_list(heap, &[])));
         }
     }
     for (name, value) in values {
@@ -2604,7 +2690,7 @@ fn aspect_attribute_maps<'v>(
                 // list of its prerequisites (StarlarkAttributesCollection.
                 // convertAttributeValue: the transition factory isSplit).
                 if starlark_transition(spec) {
-                    heap.alloc(dependency.into_iter().collect::<Vec<_>>())
+                    immutable_list(heap, &dependency.into_iter().collect::<Vec<_>>())
                 } else {
                     dependency.unwrap_or_else(Value::new_none)
                 }
@@ -2625,17 +2711,24 @@ fn aspect_attribute_maps<'v>(
                     name.clone(),
                     prerequisite_files(heap, targets.iter().map(|target| target.files.as_slice())),
                 );
-                heap.alloc(
-                    targets
+                immutable_list(
+                    heap,
+                    &targets
                         .iter()
                         .map(|target| alloc_dependency(heap, target))
                         .collect::<Vec<_>>(),
                 )
             }
             AttrValue::String(value) => heap.alloc(value.as_str()),
-            AttrValue::Strings(values) => heap.alloc(values.clone()),
+            AttrValue::Strings(values) => immutable_strings(heap, values),
             AttrValue::Int(value) => heap.alloc(*value),
-            AttrValue::Ints(values) => heap.alloc(values.clone()),
+            AttrValue::Ints(values) => {
+                let values = values
+                    .iter()
+                    .map(|value| heap.alloc(*value))
+                    .collect::<Vec<_>>();
+                immutable_list(heap, &values)
+            }
             AttrValue::Bool(value) => heap.alloc(*value),
             AttrValue::StringDict(entries) => {
                 crate::attribute_values::alloc_string_dict(heap, entries)?
@@ -2820,14 +2913,24 @@ fn make_aspect_ctx<'v>(
             )?);
         }
         match (invocation, &application.native) {
-            (Some(invocation), _) => ctx_attribute_structs(
-                rule,
-                invocation,
-                context,
-                &application.dependencies,
-                Some(base_aspects),
-                heap,
-            )?,
+            (Some(invocation), _) => {
+                let structs = ctx_attribute_structs(
+                    rule,
+                    invocation,
+                    context,
+                    &application.dependencies,
+                    Some(base_aspects),
+                    heap,
+                )?;
+                [
+                    structs.attr,
+                    structs.files,
+                    structs.file,
+                    structs.outputs,
+                    structs.executable,
+                    Value::new_none(),
+                ]
+            }
             (None, Some(native)) => {
                 let [attr, files, file, executable] = native_aspect::attribute_structs(
                     rule,

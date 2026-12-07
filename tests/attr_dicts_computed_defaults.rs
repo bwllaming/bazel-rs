@@ -505,6 +505,20 @@ fn rule_context_attribute_values_are_frozen_like_bazel() {
         ctx.files.l.append(None)
     elif ctx.attr.mode == "string_dict":
         ctx.attr.sd["a"] = "b"
+    elif ctx.attr.mode == "ints":
+        ctx.attr.i.append(1)
+    elif ctx.attr.mode == "deps":
+        ctx.attr.d.append(None)
+    elif ctx.attr.mode == "dep_files":
+        ctx.files.d.append(None)
+    elif ctx.attr.mode == "keyed":
+        ctx.attr.k[ctx.attr.d[0]] = "y"
+    elif ctx.attr.mode == "outputs":
+        ctx.outputs.o.append(None)
+    elif ctx.attr.mode == "visibility":
+        ctx.attr.visibility.append(None)
+    for o in ctx.outputs.o:
+        ctx.actions.write(o, "")
     out = ctx.actions.declare_file(ctx.label.name + ".out")
     ctx.actions.write(out, "ok\n")
     return [DefaultInfo(files = depset([out]))]
@@ -515,13 +529,18 @@ r = rule(implementation = _impl, attrs = {
     "l": attr.label_list_dict(),
     "s": attr.string_list(),
     "sd": attr.string_dict(),
+    "i": attr.int_list(),
+    "d": attr.label_list(),
+    "k": attr.label_keyed_string_dict(),
+    "o": attr.output_list(),
 })
 "#,
     );
     f.file(
         "BUILD.bazel",
-        "load(':defs.bzl', 'r')\nfilegroup(name = 'a')\n[r(name = m, mode = m, m = {'x': ':a'}, l = {'p': [':a']}, s = ['q'], sd = {'a': 'c'}) for m in ['dict', 'list', 'strings', 'tags', 'files', 'string_dict', 'none']]\n",
+        "load(':defs.bzl', 'r')\nfilegroup(name = 'a', srcs = ['a.txt'])\n[r(name = m, mode = m, m = {'x': ':a'}, l = {'p': [':a']}, s = ['q'], sd = {'a': 'c'}, i = [1], d = [':a'], k = {':a': 'x'}, o = [m + '.o']) for m in ['dict', 'list', 'strings', 'tags', 'files', 'string_dict', 'ints', 'deps', 'dep_files', 'keyed', 'outputs', 'visibility', 'none']]\n",
     );
+    f.file("a.txt", "a\n");
     for (target, kind) in [
         ("dict", "dict"),
         ("list", "list"),
@@ -529,6 +548,12 @@ r = rule(implementation = _impl, attrs = {
         ("tags", "list"),
         ("files", "list"),
         ("string_dict", "dict"),
+        ("ints", "list"),
+        ("deps", "list"),
+        ("dep_files", "list"),
+        ("keyed", "dict"),
+        ("outputs", "list"),
+        ("visibility", "list"),
     ] {
         f.rejected(
             &f.run("build", &[&format!("//:{target}")]),
