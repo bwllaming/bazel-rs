@@ -2065,7 +2065,7 @@ pub(crate) mod file {
         Ok(File::new(crate::starlark_types::FileData {
             path,
             short_path,
-            owner,
+            owner: owner.into(),
             is_source,
             is_directory,
             is_symlink,

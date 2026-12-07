@@ -2576,7 +2576,7 @@ mod tests {
                 short_path: path
                     .trim_start_matches("bazel-out/k8-fastbuild/bin/")
                     .to_owned(),
-                owner: String::new(),
+                owner: String::new().into(),
                 is_source: false,
                 is_directory: false,
                 is_symlink: false,

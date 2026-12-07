@@ -2175,7 +2175,7 @@ mod tests {
             path.clone(),
             path,
             Some((producer.into(), 0)),
-            "//pkg:p.txt".into(),
+            "//pkg:p.txt",
             false,
             false,
         )
@@ -2273,7 +2273,7 @@ mod tests {
                 path.clone(),
                 path,
                 Some(("//pkg:w#1".into(), 0)),
-                "//pkg:q.txt".into(),
+                "//pkg:q.txt",
                 false,
                 false,
             )

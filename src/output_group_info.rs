@@ -582,7 +582,7 @@ mod tests {
         File::new(crate::starlark_types::FileData {
             path: format!("bazel-out/k8-fastbuild/bin/{name}"),
             short_path: name.to_owned(),
-            owner: "//p:r".to_owned(),
+            owner: "//p:r".to_owned().into(),
             is_source: false,
             is_directory: false,
             is_symlink: false,

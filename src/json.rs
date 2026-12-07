@@ -1901,7 +1901,7 @@ x['nested'].append(4)
                 is_symlink: false,
                 path: "x".into(),
                 short_path: "x".into(),
-                owner: "\0".repeat(600_000),
+                owner: "\0".repeat(600_000).into(),
                 is_source: true,
             });
             assert!(matches!(

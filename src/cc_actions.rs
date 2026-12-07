@@ -2181,7 +2181,7 @@ mod tests {
                 &File::new(crate::starlark_types::FileData {
                     path: path.to_owned(),
                     short_path: path.to_owned(),
-                    owner: String::new(),
+                    owner: String::new().into(),
                     is_source: true,
                     is_directory: false,
                     is_symlink: false,
@@ -2214,7 +2214,7 @@ mod tests {
                 &File::new(crate::starlark_types::FileData {
                     path: "a.cc".into(),
                     short_path: "a.cc".into(),
-                    owner: String::new(),
+                    owner: String::new().into(),
                     is_source: true,
                     is_directory: false,
                     is_symlink: false,

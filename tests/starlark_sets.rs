@@ -970,7 +970,7 @@ fn rooted_sets_survive_real_gc_and_freeze_with_native_file_label_members() {
                     is_symlink: false,
                     path: "pkg/input.txt".to_owned(),
                     short_path: "pkg/input.txt".to_owned(),
-                    owner: "//pkg:rule".to_owned(),
+                    owner: "//pkg:rule".into(),
                     is_source: true,
                 }),
             ),

@@ -1257,7 +1257,7 @@ fn location_map(
                     .to_string_lossy()
                     .into_owned(),
                 short_path: output.generated_short_path(),
-                owner: rule.label.to_string(),
+                owner: rule.label.to_string().into(),
                 is_source: false,
             })],
         );
@@ -3255,7 +3255,7 @@ fn analyze_inner(
                         .to_string_lossy()
                         .into_owned(),
                     short_path: output.generated_short_path(),
-                    owner: rule.label.to_string(),
+                    owner: rule.label.to_string().into(),
                     is_source: false,
                 },
             )))

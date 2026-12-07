@@ -2774,7 +2774,7 @@ mod tests {
             path.clone(),
             path,
             Some(("//pkg:own#0".into(), 0)),
-            "//pkg:own".into(),
+            "//pkg:own",
             false,
             false,
         );
@@ -2796,7 +2796,7 @@ mod tests {
             PathBuf::from("pkg/src.txt"),
             PathBuf::from("pkg/src.txt"),
             None,
-            "//pkg:src.txt".into(),
+            "//pkg:src.txt",
             false,
             false,
         );
@@ -2824,7 +2824,7 @@ mod tests {
                 path.clone(),
                 path.clone(),
                 Some((producer.into(), 0)),
-                "//pkg:gen".into(),
+                "//pkg:gen",
                 false,
                 false,
             )
@@ -2855,7 +2855,7 @@ mod tests {
             own_path.clone(),
             own_path,
             Some(("//pkg:own#0".into(), 0)),
-            "//pkg:own".into(),
+            "//pkg:own",
             false,
             false,
         );

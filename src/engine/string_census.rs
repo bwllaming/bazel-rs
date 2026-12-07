@@ -190,9 +190,9 @@ impl<'a> Census<'a> {
         {
             return;
         }
-        self.category("artifact.owner").string(&data.owner);
+        self.category("artifact.owner").interned(&data.owner);
         if let Some((producer, _)) = &data.producer {
-            self.category("artifact.producer_id").string(producer);
+            self.category("artifact.producer_id").interned(producer);
         }
         self.category("artifact.paths").shared_path(&data.real);
         self.category("artifact.paths").shared_path(&data.exec);
@@ -203,7 +203,7 @@ impl<'a> Census<'a> {
         {
             self.category("file.path").string(&file.path);
             self.category("file.short_path").string(&file.short_path);
-            self.category("file.owner").string(&file.owner);
+            self.category("file.owner").interned(&file.owner);
         }
     }
 

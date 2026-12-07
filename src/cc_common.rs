@@ -872,7 +872,7 @@ mod tests {
             crate::starlark_types::File::new(crate::starlark_types::FileData {
                 path: path.to_owned(),
                 short_path: path.to_owned(),
-                owner: String::new(),
+                owner: String::new().into(),
                 is_source: true,
                 is_directory: false,
                 is_symlink: false,

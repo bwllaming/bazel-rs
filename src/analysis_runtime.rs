@@ -97,7 +97,7 @@ pub(crate) fn workspace_status_file(name: &str) -> File {
     File::new(crate::starlark_types::FileData {
         path: format!("bazel-out/{name}"),
         short_path: name.to_owned(),
-        owner: String::new(),
+        owner: String::new().into(),
         is_source: false,
         is_directory: false,
         is_symlink: false,
@@ -399,7 +399,7 @@ impl Context {
                 .to_string_lossy()
                 .into_owned(),
             short_path: output.generated_short_path(),
-            owner: self.label.to_string(),
+            owner: self.label.to_string().into(),
             is_source: false,
         });
         let mut declared = self.declared.borrow_mut();
@@ -439,7 +439,7 @@ impl Context {
                 format!("{root}/{relative}")
             },
             short_path: crate::label::generated_short_path(&relative),
-            owner: self.label.to_string(),
+            owner: self.label.to_string().into(),
             is_source: false,
         });
         let mut declared = self.declared.borrow_mut();

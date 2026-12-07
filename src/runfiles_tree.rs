@@ -268,7 +268,7 @@ mod tests {
                 is_symlink: false,
                 path: "x".into(),
                 short_path: "x".into(),
-                owner: (*owner).to_owned(),
+                owner: (*owner).to_owned().into(),
                 is_source: true,
             }));
         }

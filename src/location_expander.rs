@@ -310,7 +310,7 @@ mod tests {
         File::new(crate::starlark_types::FileData {
             path: path.to_owned(),
             short_path: short_path.to_owned(),
-            owner: String::new(),
+            owner: String::new().into(),
             is_source: false,
             is_directory: false,
             is_symlink: false,

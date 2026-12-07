@@ -939,7 +939,7 @@ mod tests {
             is_symlink: false,
             path: "pkg/input.txt".to_owned(),
             short_path: "pkg/input.txt".to_owned(),
-            owner: "//pkg:input.txt".to_owned(),
+            owner: "//pkg:input.txt".to_owned().into(),
             is_source: true,
         })
     }

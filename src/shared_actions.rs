@@ -877,7 +877,7 @@ mod tests {
             short_path: crate::label::split_generated_root(path)
                 .map_or(path, |(_, relative)| relative)
                 .to_owned(),
-            owner: owner.to_owned(),
+            owner: owner.to_owned().into(),
             is_source: !path.starts_with("bazel-out/"),
             is_directory: false,
             is_symlink: false,

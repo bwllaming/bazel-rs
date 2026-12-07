@@ -369,6 +369,24 @@ impl allocative::Allocative for IStr {
     }
 }
 
+// The paged form (starlark's heap paging) is the `String`'s.
+impl starlark::pagable::StarlarkSerialize for IStr {
+    fn starlark_serialize(
+        &self,
+        ctx: &mut dyn starlark::pagable::StarlarkSerializeContext,
+    ) -> starlark::Result<()> {
+        self.as_str().to_owned().starlark_serialize(ctx)
+    }
+}
+
+impl starlark::pagable::StarlarkDeserialize for IStr {
+    fn starlark_deserialize(
+        ctx: &mut dyn starlark::pagable::StarlarkDeserializeContext<'_>,
+    ) -> starlark::Result<Self> {
+        String::starlark_deserialize(ctx).map(IStr::from)
+    }
+}
+
 impl std::fmt::Display for IStr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(self.as_str(), f)

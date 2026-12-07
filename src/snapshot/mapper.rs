@@ -1453,7 +1453,7 @@ def make(plan, label):
                 let file = File::new(crate::starlark_types::FileData {
                     path: format!("bazel-out/k8-fastbuild/bin/pkg/{name}"),
                     short_path: format!("pkg/{name}"),
-                    owner: format!("//pkg:{name}"),
+                    owner: format!("//pkg:{name}").into(),
                     is_source: false,
                     is_directory: false,
                     is_symlink: false,

@@ -48,7 +48,9 @@ mod owned {
     pub struct FileData {
         pub path: String,
         pub short_path: String,
-        pub owner: String,
+        /// The owning label, interned (mem4: every File of a target names
+        /// it).
+        pub owner: crate::interner::IStr,
         pub is_source: bool,
         /// A tree artifact (ctx.actions.declare_directory).
         pub is_directory: bool,
@@ -3388,7 +3390,7 @@ mod tests {
             is_symlink: false,
             path: path.to_owned(),
             short_path: path.to_owned(),
-            owner: "//pkg:rule".to_owned(),
+            owner: "//pkg:rule".to_owned().into(),
             is_source: true,
         })
     }
@@ -3637,7 +3639,7 @@ names = [main.repo_name, external.repo_name]
                 let label = alloc_label(module.heap(), &canonical).unwrap();
                 let hash = label.get_hashed().unwrap().hash();
                 let mut owned_file = file("pkg/input");
-                owned_file.make_mut().owner = canonical.clone();
+                owned_file.make_mut().owner = canonical.clone().into();
                 module.set("label", label);
                 module.set("file", alloc_file(module.heap(), owned_file.clone()));
                 module.set(

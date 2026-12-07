@@ -101,8 +101,12 @@ impl std::fmt::Debug for Artifact {
 struct ArtifactData {
     real: SharedPath,
     exec: SharedPath,
-    producer: Option<(String, usize)>,
-    owner: String,
+    /// The producing action's id (interned, mem4: every output of an
+    /// action names it) and the output's index.
+    producer: Option<(crate::interner::IStr, usize)>,
+    /// The owning label (interned, mem4: every artifact of a target names
+    /// it).
+    owner: crate::interner::IStr,
     /// A source artifact (no producer) whose `owner` is the canonical label
     /// of an external repository's file (`Label::parse_canonical` succeeds
     /// with a non-empty repository): computed once at construction for
@@ -147,16 +151,17 @@ impl Artifact {
         real: PathBuf,
         exec: PathBuf,
         producer: Option<(String, usize)>,
-        owner: String,
+        owner: impl Into<crate::interner::IStr>,
         directory: bool,
         constant_metadata: bool,
     ) -> Self {
+        let owner = owner.into();
         let external = producer.is_none() && external_owner(&owner);
         let file = Self::compute_file(&exec, producer.is_some(), external, &owner, directory);
         Self(Arc::new(ArtifactData {
             real: real.into(),
             exec: exec.into(),
-            producer,
+            producer: producer.map(|(id, index)| (id.into(), index)),
             external,
             owner,
             directory,
@@ -191,7 +196,7 @@ impl Artifact {
             real: exec.clone(),
             exec,
             external: producer.is_none() && external_owner(&file.owner),
-            producer,
+            producer: producer.map(|(id, index)| (id.into(), index)),
             owner: file.owner.clone(),
             directory: file.is_directory,
             constant_metadata,
@@ -205,7 +210,7 @@ impl Artifact {
         exec_path: &Path,
         generated: bool,
         external: bool,
-        owner: &str,
+        owner: &crate::interner::IStr,
         directory: bool,
     ) -> File {
         // W0-A work counter: one File computed (a source owner's label
@@ -237,7 +242,7 @@ impl Artifact {
             is_symlink: false,
             path: exec.into_owned(),
             short_path,
-            owner: owner.to_owned(),
+            owner: owner.clone(),
             is_source: !generated,
         })
     }
@@ -252,7 +257,7 @@ impl Artifact {
     fn with_producer_id(&self, id: &str) -> Self {
         let mut artifact = self.clone();
         if let Some((producer, _)) = artifact.make_mut().producer.as_mut() {
-            *producer = id.to_owned();
+            *producer = id.to_owned().into();
         }
         artifact
     }
@@ -2382,7 +2387,7 @@ fn derive_note(ids: &mut BTreeSet<String>, artifact: &Artifact) {
         // (Most are there: one action produces many files.)
         && !ids.contains(id.as_str())
     {
-        ids.insert(id.clone());
+        ids.insert(id.to_string());
     }
 }
 
@@ -6920,7 +6925,10 @@ impl Engine {
         };
         let produced = |artifact: &Artifact| crate::request::Produced {
             real: artifact.real.to_path_buf(),
-            producer: artifact.producer.clone(),
+            producer: artifact
+                .producer
+                .as_ref()
+                .map(|(id, index)| (id.to_string(), *index)),
         };
         // What the run targets read from their configurations, once per
         // configuration (every run plan's is the top-level one today).
@@ -7265,7 +7273,10 @@ impl Engine {
 fn planned_run(plan: RunPlan, configuration: usize) -> Option<crate::request::PlannedRun> {
     let produced = |artifact: &Artifact| crate::request::Produced {
         real: artifact.real.to_path_buf(),
-        producer: artifact.producer.clone(),
+        producer: artifact
+            .producer
+            .as_ref()
+            .map(|(id, index)| (id.to_string(), *index)),
     };
     let executable = plan.executable.as_ref()?;
     Some(crate::request::PlannedRun {
@@ -10422,7 +10433,7 @@ impl Engine {
                         is_symlink: false,
                         path: path.to_string_lossy().into_owned(),
                         short_path: output.generated_short_path(),
-                        owner: rule.label.to_string(),
+                        owner: rule.label.to_string().into(),
                         is_source: false,
                     })],
                 );
@@ -10714,7 +10725,9 @@ impl Engine {
                     short_path: setup_path
                         .strip_prefix("external/")
                         .map_or_else(|| setup_path.to_owned(), |rest| format!("../{rest}")),
-                    owner: "@@bazel_tools//tools/genrule:genrule-setup.sh".to_owned(),
+                    owner: "@@bazel_tools//tools/genrule:genrule-setup.sh"
+                        .to_owned()
+                        .into(),
                     is_source: true,
                 });
                 let view = crate::target_actions::ActionView::native(
@@ -13169,7 +13182,7 @@ impl Engine {
                     }
                     previous = Some((position, id.as_str()));
                     seen.insert((position, id.as_str()))
-                        .then(|| (position, id.clone()))
+                        .then(|| (position, id.to_string()))
                 })
                 .collect();
             drop(seen);
@@ -15152,7 +15165,7 @@ fn input_group(
         }
         if let Some((action_id, output_index)) = &artifact.producer {
             dependencies.push(Dependency {
-                action_id: action_id.into(),
+                action_id: action_id.clone(),
                 output_index: *output_index,
                 destination: artifact.exec.clone(),
             });
@@ -16378,7 +16391,7 @@ fn plan_listed_action(
         }
         if let Some((action_id, output_index)) = &artifact.producer {
             dependencies.push(Dependency {
-                action_id: action_id.into(),
+                action_id: action_id.clone(),
                 output_index: *output_index,
                 destination: artifact.exec.clone(),
             });
@@ -16587,7 +16600,7 @@ mod tests {
             PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/out.txt"),
             PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/out.txt"),
             Some(("//pkg:gen#genrule".into(), 0)),
-            "//pkg:gen".into(),
+            "//pkg:gen",
             false,
             false,
         )
@@ -16656,7 +16669,7 @@ mod tests {
             canonical.real.to_path_buf(),
             canonical.exec.to_path_buf(),
             Some(("//pkg:loser#genrule".into(), 0)),
-            "//pkg:gen".into(),
+            "//pkg:gen",
             false,
             false,
         );
@@ -16696,7 +16709,7 @@ mod tests {
             PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/other.txt"),
             PathBuf::from("bazel-out/k8-fastbuild/bin/pkg/other.txt"),
             Some(("//pkg:other#genrule".into(), 0)),
-            "//pkg:other".into(),
+            "//pkg:other",
             false,
             false,
         );
@@ -16730,7 +16743,7 @@ mod tests {
             canonical.real.to_path_buf(),
             canonical.exec.to_path_buf(),
             Some(("//pkg:loser#genrule".into(), 0)),
-            "//pkg:gen".into(),
+            "//pkg:gen",
             false,
             false,
         )
@@ -16741,7 +16754,7 @@ mod tests {
             PathBuf::from("pkg/s.txt"),
             PathBuf::from("pkg/s.txt"),
             None,
-            "//pkg:s.txt".into(),
+            "//pkg:s.txt",
             false,
             false,
         )
@@ -16962,7 +16975,7 @@ mod tests {
             exec.clone(),
             exec.clone(),
             Some(("//a:b#0".into(), 0)),
-            "//a:b".into(),
+            "//a:b",
             false,
             false,
         );
@@ -16970,7 +16983,7 @@ mod tests {
             exec.clone(),
             exec,
             Some(("//a:b[0011aabb]#0".into(), 0)),
-            "//a:b".into(),
+            "//a:b",
             false,
             false,
         );
@@ -17039,7 +17052,7 @@ mod tests {
                     short_path: crate::label::generated_short_path(
                         crate::label::split_generated_root(path).unwrap().1,
                     ),
-                    owner: owner.to_owned(),
+                    owner: owner.to_owned().into(),
                     is_source: false,
                     is_directory: false,
                     is_symlink: false,
@@ -17183,7 +17196,7 @@ mod tests {
                         .unwrap()
                         .1
                         .to_owned(),
-                    owner: "//p:b".to_owned(),
+                    owner: "//p:b".to_owned().into(),
                     is_source: false,
                     is_directory: false,
                     is_symlink: false,
@@ -17240,7 +17253,7 @@ mod tests {
                 exec.clone(),
                 exec,
                 Some(("action#0".into(), 0)),
-                owner.into(),
+                owner,
                 false,
                 false,
             )
@@ -17278,7 +17291,7 @@ mod tests {
             PathBuf::from("/root/external/dep/in"),
             PathBuf::from("external/dep/in"),
             None,
-            "//external/dep:in".into(),
+            "//external/dep:in",
             false,
             false,
         );
@@ -17296,7 +17309,7 @@ mod tests {
             exec.clone(),
             exec,
             Some(("//test:producer#0".into(), 0)),
-            "//test:producer".into(),
+            "//test:producer",
             false,
             false,
         );
@@ -17407,7 +17420,7 @@ mod tests {
                 assert_eq!(artifact.exec, Path::new(&file.path));
                 assert_eq!(
                     artifact.producer,
-                    execute_build.then(|| (id.to_owned(), 0)),
+                    execute_build.then(|| (id.into(), 0)),
                     "{name}, status label {embed_label:?}"
                 );
                 assert!(same_artifact(&index.get(&file).unwrap(), artifact));
@@ -17557,7 +17570,7 @@ mod tests {
                 PathBuf::from("/ws").join(exec),
                 PathBuf::from(exec),
                 None,
-                owner.into(),
+                owner,
                 false,
                 false,
             )
@@ -17580,7 +17593,7 @@ mod tests {
                     PathBuf::from("/ws").join("node_modules/o.txt"),
                     PathBuf::from("node_modules/o.txt"),
                     Some(("//:gen".into(), 0)),
-                    "//:gen".into(),
+                    "//:gen",
                     false,
                     false,
                 ),
@@ -18470,7 +18483,7 @@ m = macro(implementation=emit)
                 real.into(),
                 real.into(),
                 producer.map(|index| ("//app:gen".to_owned(), index)),
-                "//app:x".into(),
+                "//app:x",
                 false,
                 false,
             )
@@ -18499,7 +18512,7 @@ m = macro(implementation=emit)
                 real.into(),
                 exec.into(),
                 producer.map(|index| ("//app:gen".to_owned(), index)),
-                "//app:x".into(),
+                "//app:x",
                 false,
                 false,
             )
@@ -18576,7 +18589,7 @@ m = macro(implementation=emit)
                 "bazel-out/k8-fastbuild/bin/p/out".into(),
                 "bazel-out/k8-fastbuild/bin/p/out".into(),
                 Some((id.into(), index)),
-                owner.into(),
+                owner,
                 false,
                 false,
             )
@@ -18596,7 +18609,7 @@ m = macro(implementation=emit)
             "bazel-out/k8-fastbuild/bin/p/out".into(),
             "bazel-out/k8-fastbuild/bin/p/out".into(),
             None,
-            "//p:out".into(),
+            "//p:out",
             false,
             false,
         );
@@ -18607,7 +18620,7 @@ m = macro(implementation=emit)
     #[test]
     fn shared_input_occurrences_are_the_full_ones() {
         let artifact = |real: &str, exec: &str, owner: &str| {
-            Artifact::new(real.into(), exec.into(), None, owner.into(), false, false)
+            Artifact::new(real.into(), exec.into(), None, owner, false, false)
         };
         let py = |name: &str| {
             artifact(
@@ -18689,14 +18702,7 @@ m = macro(implementation=emit)
     #[test]
     fn same_real_duplicates_need_no_source_path_comparison() {
         let artifact = |real: &str, exec: &str| {
-            Artifact::new(
-                real.into(),
-                exec.into(),
-                None,
-                "@@py//:files".into(),
-                false,
-                false,
-            )
+            Artifact::new(real.into(), exec.into(), None, "@@py//:files", false, false)
         };
         let plan = |inputs: Vec<Artifact>| {
             let action = Action {
@@ -18995,7 +19001,7 @@ m = macro(implementation=emit)
                 PathBuf::from("/real/local/root/p/in"),
                 PathBuf::from(exec),
                 producer,
-                "@@dep+//p:target".into(),
+                "@@dep+//p:target",
                 false,
                 false,
             );
@@ -19006,7 +19012,7 @@ m = macro(implementation=emit)
             PathBuf::from("/root/external/dep/in"),
             PathBuf::from("external/dep/in"),
             None,
-            "//external/dep:in".into(),
+            "//external/dep:in",
             false,
             false,
         );
@@ -19048,7 +19054,7 @@ m = macro(implementation=emit)
         File::new(FileData {
             path: path.to_string_lossy().into_owned(),
             short_path: path.to_string_lossy().into_owned(),
-            owner: String::new(),
+            owner: String::new().into(),
             is_source: true,
             is_directory: false,
             is_symlink: false,

@@ -2032,7 +2032,7 @@ fn suffixed(file: &File, suffix: &str, owner: &str) -> File {
         is_symlink: false,
         path: format!("{}{suffix}", file.path),
         short_path: format!("{}{suffix}", file.short_path),
-        owner: owner.to_owned(),
+        owner: owner.to_owned().into(),
         is_source: false,
     })
 }
@@ -2193,7 +2193,7 @@ mod tests {
             is_symlink: false,
             path: format!("bazel-out/x/bin/{path}"),
             short_path: path.to_owned(),
-            owner: owner.to_owned(),
+            owner: owner.to_owned().into(),
             is_source: false,
         })
     }
@@ -2217,7 +2217,7 @@ mod tests {
             short_path: path
                 .strip_prefix("external/")
                 .map_or_else(|| path.to_owned(), |rest| format!("../{rest}")),
-            owner: owner.to_owned(),
+            owner: owner.to_owned().into(),
             is_source: true,
         })
     }

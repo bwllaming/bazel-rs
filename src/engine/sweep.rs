@@ -326,7 +326,7 @@ impl Rewrite {
         artifact
             .producer
             .as_ref()
-            .is_some_and(|(id, _)| self.aliases.contains_key(id))
+            .is_some_and(|(id, _)| self.aliases.contains_key(id.as_str()))
     }
 
     fn caches(&self) -> std::sync::MutexGuard<'_, Caches> {
@@ -337,7 +337,7 @@ impl Rewrite {
         let Some((id, _)) = artifact.producer.as_ref() else {
             return;
         };
-        let Some(to) = self.aliases.get(id) else {
+        let Some(to) = self.aliases.get(id.as_str()) else {
             return;
         };
         let key = Arc::as_ptr(&artifact.0) as usize;
