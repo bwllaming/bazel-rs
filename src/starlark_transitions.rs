@@ -1390,7 +1390,7 @@ fn evaluate(
     }
     // The `settings` dict and `attr` struct are immutable
     // (Dict.Builder.buildImmutable, StructImpl): built on a private heap and
-    // frozen, as rule context attributes are (crate::analysis).
+    // frozen.
     let frozen = Module::with_temp_heap(|module| -> anyhow::Result<_> {
         let heap = module.heap();
         let mut entries = Vec::new();

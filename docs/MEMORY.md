@@ -484,7 +484,9 @@ The snapshot miss of rules_py went 4,705 → 4,285 MB with the transcripts, → 
 → 3,885 MB with the interned owners. `BAZEL_RS_SNAPSHOT=verify` reports `verified` on rules_py, OpenROAD and ~/code;
 the action dumps of rules_py `//...` (3.3 M lines), OpenROAD `//src/utl:utl //src/sta:opensta_lib` (1.8 M lines) and
 ~/code `//src/...` (5.96 M lines) are byte-identical, as is stdout. Mutating any context attribute value fails as before (also an
-aspect's `ctx.rule` lists, mutable before: they are the same immutable values now).
+aspect's `ctx.rule` lists of a Starlark rule, mutable before: they are the same immutable values now; a native
+rule's `ctx.rule.attr` under an aspect, `native_aspect.rs`, still builds mutable lists and dicts, as before — genuine's
+are immutable).
 
 What remains: the peaks are at the end of the deferred walk, where the evaluator's tables (the key interner
 ~0.12 GB on rules_py, transcripts ~0.06 GB, attempts and published values ~0.1 GB, the speculative scratch engine's

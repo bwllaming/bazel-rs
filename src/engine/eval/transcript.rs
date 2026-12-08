@@ -126,14 +126,6 @@ pub(crate) enum Event {
 }
 
 impl Event {
-    /// [`Event::MemoEnd`] of `Some` digest, else [`Event::MemoFailed`].
-    pub(crate) fn memo_end(digest: Option<u64>) -> Self {
-        match digest {
-            Some(digest) => Event::MemoEnd(digest),
-            None => Event::MemoFailed,
-        }
-    }
-
     /// [`Event::AccessLabel`] of `label`.
     pub(crate) fn access_label(label: Label) -> Self {
         Event::AccessLabel(Box::new(label))
