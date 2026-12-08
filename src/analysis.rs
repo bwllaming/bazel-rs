@@ -2177,6 +2177,7 @@ pub fn analyze_in(
         allow_analysis_failures: false,
         evaluating_for_analysis_test: false,
         retain_actions: true,
+        tool_configuration: false,
         views_key: None,
         prerequisite_failures: Vec::new(),
         output_root: crate::label::GENERATED_EXEC_ROOT,
@@ -2488,6 +2489,10 @@ fn analyze_aspect_inner(
                     .heap()
                     .alloc(crate::target_actions::TargetActions::new(
                         &context.actions.borrow(),
+                        crate::target_actions::ViewOwner {
+                            label: &context.label,
+                            tool: target.tool_configuration,
+                        },
                         application.repositories.clone(),
                     )),
             );
@@ -3032,6 +3037,10 @@ pub(crate) struct ConfiguredOutputs<'a> {
     /// Keep the target's `Target.actions` views (crate::target_actions):
     /// an analysis test of the request names it.
     pub retain_actions: bool,
+    /// The configuration is a tool (exec) configuration
+    /// (BuildConfigurationValue.isToolConfiguration): its actions'
+    /// descriptions end in ` [for tool]` (crate::target_actions).
+    pub tool_configuration: bool,
     /// The configured target's key, for the views of a rule target that
     /// keeps none: a reader asks for them (crate::target_actions::Lazy,
     /// B61). `None`: the shared "not kept" marker.
@@ -3674,17 +3683,23 @@ fn analyze_inner(
                 );
             }
             if target.retain_actions {
+                let view_owner = crate::target_actions::ViewOwner {
+                    label: &context.label,
+                    tool: target.tool_configuration,
+                };
                 custom.insert(
                     crate::target_actions::PROVIDER_ID.to_owned(),
                     module
                         .heap()
                         .alloc(crate::target_actions::TargetActions::with_native(
                             &context.actions.borrow(),
+                            view_owner,
                             target_runfiles
                                 .files_to_run
                                 .as_ref()
                                 .map(|files_to_run| {
                                     crate::target_actions::runfiles_support_views(
+                                        view_owner,
                                         files_to_run,
                                         &target.runfiles,
                                         &target.action_env,

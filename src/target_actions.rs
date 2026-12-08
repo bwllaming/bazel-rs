@@ -56,6 +56,10 @@ pub(crate) fn not_kept() -> starlark::values::OwnedFrozenValue {
 #[derive(Clone, Debug, Allocative)]
 pub(crate) struct ActionView {
     mnemonic: String,
+    /// The action's repr (AbstractAction.repr: prettyPrint, `action
+    /// 'DESCRIPTION'` with AbstractAction.describe(); RunfilesTreeAction's
+    /// `runfiles for LABEL`).
+    repr: String,
     /// SpawnAction.getStarlarkArgv: the spawn's argv; `None` for writes and
     /// template expansions.
     argv: Option<Vec<String>>,
@@ -95,8 +99,31 @@ fn native_string(bytes: &[u8]) -> String {
     text
 }
 
+/// The owner of a configured target's actions as their descriptions name
+/// it: Label.toString of the target (an aspect's: its base target's) and
+/// whether its configuration is a tool configuration
+/// (BuildConfigurationValue.isToolConfiguration: an exec configuration).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewOwner<'a> {
+    pub label: &'a crate::label::Label,
+    pub tool: bool,
+}
+
+impl ViewOwner<'_> {
+    /// `action 'DESCRIPTION'` (AbstractAction.prettyPrint) of a raw
+    /// progress message: `%{label}` replaced, ` [for tool]` appended in a
+    /// tool configuration.
+    pub(crate) fn pretty(&self, raw: &str) -> String {
+        let mut message = raw.replace("%{label}", &self.label.to_string());
+        if self.tool {
+            message.push_str(" [for tool]");
+        }
+        format!("action '{message}'")
+    }
+}
+
 impl ActionView {
-    fn of(registered: &RegisteredAction) -> Self {
+    fn of(registered: &RegisteredAction, owner: ViewOwner<'_>) -> Self {
         let action = &registered.action;
         let template = match &action.extra.transform {
             Some(crate::action::Transform::Template { substitutions, .. }) => Some(substitutions),
@@ -155,6 +182,10 @@ impl ActionView {
         };
         ActionView {
             mnemonic,
+            repr: format!(
+                "action '{}'",
+                crate::action_console::describe_as(action, &owner.label.to_string(), owner.tool)
+            ),
             argv,
             content,
             substitutions,
@@ -175,9 +206,11 @@ impl ActionView {
 }
 
 impl ActionView {
-    /// A natively planned action's view (no content or substitutions).
+    /// A natively planned action's view (no content or substitutions)
+    /// whose repr is `repr`.
     pub(crate) fn native(
         mnemonic: &str,
+        repr: String,
         argv: Option<Vec<String>>,
         inputs: Vec<File>,
         outputs: Vec<File>,
@@ -190,6 +223,7 @@ impl ActionView {
             .collect();
         ActionView {
             mnemonic: mnemonic.to_owned(),
+            repr,
             argv,
             content: Content::None,
             substitutions: None,
@@ -240,6 +274,7 @@ fn transform_mnemonic(
 /// then RunfilesTreeAction (the runfiles tree artifact over the runfiles'
 /// artifacts, the manifest and the repository mapping manifest).
 pub(crate) fn runfiles_support_views(
+    owner: ViewOwner<'_>,
     files_to_run: &crate::runfiles::FilesToRun,
     options: &crate::runfiles_tree::RunfilesOptions,
     action_env: &crate::action_env::ActionEnvironment,
@@ -252,8 +287,14 @@ pub(crate) fn runfiles_support_views(
     ) else {
         return Vec::new();
     };
+    // The descriptions (getRawProgressMessage): RepoMappingManifestAction
+    // (:128-130), SourceManifestAction (:328-330, "Creating source
+    // manifest"), SymlinkTreeAction (:195-198, the runfiles directory's
+    // exec path); RunfilesTreeAction has none and prints as `runfiles for
+    // LABEL` (:142-150).
     let mut views = vec![ActionView::native(
         "RepoMappingManifest",
+        owner.pretty("Writing repo mapping manifest for %{label}"),
         None,
         Vec::new(),
         vec![repo_mapping.clone()],
@@ -270,6 +311,7 @@ pub(crate) fn runfiles_support_views(
         });
         views.push(ActionView::native(
             "SourceSymlinkManifest",
+            owner.pretty("Creating source manifest for %{label}"),
             None,
             Vec::new(),
             vec![input_manifest.clone()],
@@ -280,6 +322,13 @@ pub(crate) fn runfiles_support_views(
         {
             views.push(ActionView::native(
                 "SymlinkTree",
+                owner.pretty(&format!(
+                    "Creating runfiles tree {}",
+                    manifest
+                        .path
+                        .strip_suffix("/MANIFEST")
+                        .unwrap_or(&manifest.path)
+                )),
                 None,
                 vec![input_manifest],
                 vec![manifest.clone()],
@@ -296,6 +345,7 @@ pub(crate) fn runfiles_support_views(
     contents.push(repo_mapping.clone());
     views.push(ActionView::native(
         "RunfilesTree",
+        format!("runfiles for {}", owner.label),
         None,
         contents,
         vec![tree.clone()],
@@ -650,9 +700,16 @@ impl fmt::Display for TargetActions {
 impl<'v> StarlarkValue<'v> for TargetActions {}
 
 impl TargetActions {
-    pub(crate) fn new(actions: &[RegisteredAction], repositories: Arc<RepositorySet>) -> Self {
+    pub(crate) fn new(
+        actions: &[RegisteredAction],
+        owner: ViewOwner<'_>,
+        repositories: Arc<RepositorySet>,
+    ) -> Self {
         TargetActions {
-            actions: actions.iter().map(ActionView::of).collect(),
+            actions: actions
+                .iter()
+                .map(|action| ActionView::of(action, owner))
+                .collect(),
             repositories: Some(repositories),
         }
     }
@@ -661,11 +718,16 @@ impl TargetActions {
     /// ([`runfiles_support_views`]).
     pub(crate) fn with_native(
         actions: &[RegisteredAction],
+        owner: ViewOwner<'_>,
         native: Vec<ActionView>,
         repositories: Option<Arc<RepositorySet>>,
     ) -> Self {
         TargetActions {
-            actions: actions.iter().map(ActionView::of).chain(native).collect(),
+            actions: actions
+                .iter()
+                .map(|action| ActionView::of(action, owner))
+                .chain(native)
+                .collect(),
             repositories,
         }
     }
@@ -794,10 +856,9 @@ fn files_depset<'v>(heap: Heap<'v>, files: &[File]) -> Value<'v> {
 }
 
 impl fmt::Display for ActionValue {
-    // AbstractAction.repr: prettyPrint, `action 'PROGRESS'`.
+    // AbstractAction.repr: prettyPrint, `action 'DESCRIPTION'`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let view = &self.actions[self.index];
-        write!(f, "action '{}'", view.mnemonic)
+        f.write_str(&self.actions[self.index].repr)
     }
 }
 

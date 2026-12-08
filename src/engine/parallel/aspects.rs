@@ -715,6 +715,7 @@ fn analyze(job: Job) -> Outcome {
         allow_analysis_failures: false,
         evaluating_for_analysis_test: false,
         retain_actions: false,
+        tool_configuration: false,
         views_key: None,
         prerequisite_failures: Vec::new(),
         output_root: &output_root,

@@ -1,0 +1,7 @@
+module(name = "action_repr")
+
+bazel_dep(name = "other")
+local_path_override(
+    module_name = "other",
+    path = "other",
+)

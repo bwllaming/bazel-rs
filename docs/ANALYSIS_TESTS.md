@@ -157,6 +157,7 @@ other than the kept genrules answer as below.
 | `inputs`, `outputs` | depsets of the action's files, in registration order |
 | `env` | the fixed environment |
 | `args` | always `None` (the `Args` objects are not kept) |
+| `repr()`, `str()` | AbstractAction.prettyPrint (B96): `action 'DESCRIPTION'`, DESCRIPTION being AbstractAction.describe(): the progress message (`progress_message`, a genrule's `message LABEL`, `Executing genrule LABEL`, `Writing file`/`Writing script OUTPUT`, `Expanding template OUTPUT`, `Creating symlink OUTPUT`, `Writing repo mapping manifest for LABEL`, `Creating source manifest for LABEL`, `Creating runfiles tree DIR`, else the mnemonic's default `MNEMONIC OUTPUT`) with `%{label}` (Label.toString), `%{output}` and `%{input}` (root-relative paths) replaced and ` [for tool]` appended in an exec configuration; RunfilesTreeAction's is `runfiles for LABEL` (tests/fixtures/action_repr) |
 
 A target merged with aspects (an aspect's `target` parameter merged with
 the aspects it requires, an attribute's aspect-applied dependency) answers

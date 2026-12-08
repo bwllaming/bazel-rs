@@ -1,0 +1,7 @@
+load("//:defs.bzl", "lib")
+
+lib(
+    name = "o",
+    visibility = ["//visibility:public"],
+    src = "o.tpl",
+)

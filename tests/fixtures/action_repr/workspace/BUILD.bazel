@@ -1,0 +1,53 @@
+load(":defs.bzl", "bin", "lib", "reader", "reader_test")
+
+# The target and host platform (no @platforms needed).
+platform(name = "p")
+
+lib(
+    name = "l",
+    src = "t.tpl",
+)
+
+bin(
+    name = "b",
+    data = ["t.tpl"],
+)
+
+genrule(
+    name = "g",
+    outs = ["g.txt"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "gm",
+    outs = ["gm.txt"],
+    cmd = "touch $@",
+    message = "Making the thing",
+)
+
+reader(
+    name = "r",
+    deps = [
+        ":l",
+        ":b",
+        "@other//:o",
+    ],
+    tools = [
+        ":l",
+        ":b",
+    ],
+)
+
+reader_test(
+    name = "t",
+    deps = [
+        ":g",
+        ":gm",
+        ":b",
+    ],
+    tools = [
+        ":gm",
+        ":b",
+    ],
+)

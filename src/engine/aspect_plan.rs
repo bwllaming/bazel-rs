@@ -131,6 +131,8 @@ pub(super) struct AspectCommit {
     /// Keep the application's `Target.actions` views: the base target is
     /// one an analysis test of the request inspects (crate::target_actions).
     pub(super) retain_actions: bool,
+    /// ConfiguredOutputs.tool_configuration of the base target's.
+    pub(super) tool_configuration: bool,
 }
 
 impl AspectCommit {
@@ -139,6 +141,7 @@ impl AspectCommit {
             allow_analysis_failures: false,
             evaluating_for_analysis_test: false,
             retain_actions: self.retain_actions,
+            tool_configuration: self.tool_configuration,
             views_key: None,
             prerequisite_failures: Vec::new(),
             output_root: &self.output_root,
@@ -1853,6 +1856,12 @@ fn plan_application<C: AspectCx>(
         retain_actions: cx
             .engine()
             .retains_actions(&base_key.label, base_key.config),
+        tool_configuration: cx
+            .engine()
+            .configurations
+            .get(base_key.config)
+            .native
+            .is_exec,
     };
     cx.analyze(&key, context, application, commit)
 }

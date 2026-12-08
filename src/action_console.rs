@@ -217,6 +217,15 @@ fn raw_progress(action: &Action) -> Option<String> {
             Transform::Symlink { progress, .. } | Transform::UnresolvedSymlink { progress, .. },
         ) => return Some(progress.clone()),
         Some(Transform::RunfilesTree { .. }) => return None,
+        // TemplateExpansionAction.getRawProgressMessage (:211-213).
+        Some(Transform::Template { .. }) => return Some("Expanding template %{output}".to_owned()),
+        // BuildInfoFileWriteAction.getRawProgressMessage.
+        Some(Transform::BuildInfo { volatile } | Transform::TemplateKeyed { volatile, .. }) => {
+            return Some(format!(
+                "Translating {} BuildInfo file",
+                if *volatile { "volatile" } else { "stable" }
+            ));
+        }
         _ => {}
     }
     if let Some(write) = &action.write {
@@ -239,6 +248,13 @@ fn raw_progress(action: &Action) -> Option<String> {
 /// AbstractAction.describe().
 pub fn describe(action: &Action) -> String {
     let owner = Owner::of(action);
+    describe_as(action, &owner.label, owner.tool)
+}
+
+/// AbstractAction.describe() of `action` owned by `label` (Label.toString)
+/// in a tool configuration when `tool`: the progress message with
+/// `%{label}`/`%{output}` replaced, else `MNEMONIC output`.
+pub fn describe_as(action: &Action, label: &str, tool: bool) -> String {
     let output = action.outputs.first().map(|path| root_relative(path));
     let Some(raw) = raw_progress(action) else {
         // defaultProgressMessage: `MNEMONIC output`, no tool suffix.
@@ -253,14 +269,14 @@ pub fn describe(action: &Action) -> String {
     };
     let mut message = raw;
     if message.contains("%{label}") {
-        message = message.replace("%{label}", &owner.label);
+        message = message.replace("%{label}", label);
     }
     if let Some(output) = &output
         && message.contains("%{output}")
     {
         message = message.replace("%{output}", output);
     }
-    if owner.tool {
+    if tool {
         message.push_str(" [for tool]");
     }
     message

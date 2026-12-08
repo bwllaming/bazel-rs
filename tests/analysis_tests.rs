@@ -250,3 +250,75 @@ check_test(name = "outer_test", target_under_test = ":inner_test")
         );
     }
 }
+
+/// B96: `repr()`/`str()` of a `Target.actions` action is
+/// AbstractAction.prettyPrint — `action 'DESCRIPTION'` with the progress
+/// message (placeholders replaced, ` [for tool]` in an exec configuration,
+/// else the mnemonic's default), RunfilesTreeAction's `runfiles for LABEL`
+/// — read by a rule (B61's views on demand) and by an analysis test
+/// (genrules), as genuine Bazel 9.3.1 prints them
+/// (tests/fixtures/action_repr/reference_receipt.json; protobuf's
+/// `test_compile_override_progress_message`).
+#[test]
+fn action_repr_like_bazel() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/action_repr");
+    let receipt: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture.join("reference_receipt.json")).unwrap())
+            .unwrap();
+    for environment in [vec![("BAZEL_RS_ANALYSIS", "walk")], vec![]] {
+        let f = Fixture::new();
+        copy_tree(&fixture.join("workspace"), &f.workspace());
+        let output = Command::new(TIMEOUT)
+            .args(["600s", env!("CARGO_BIN_EXE_bazel-rs")])
+            .args(["--ignore_all_rc_files", "--cache-dir=../cache", "build"])
+            .args(["--platforms=//:p", "--host_platform=//:p", "//:r", "//:t"])
+            .current_dir(f.workspace())
+            .env("BAZEL_RS_PROGRESS", "0")
+            .envs(environment.iter().copied())
+            .explicit_modules()
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{environment:?}: {stderr}");
+        assert_eq!(
+            materialized(&f.0.path().join("cache/actions"), "r.txt"),
+            receipt["outputs"]["bazel-bin/r.txt"].as_str().unwrap(),
+            "{environment:?}"
+        );
+        let lines: Vec<&str> = stderr.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with("DEBUG:") && line.ends_with(": ACTIONS"))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let mut printed = vec!["ACTIONS"];
+        printed.extend(
+            lines[start + 1..]
+                .iter()
+                .take_while(|line| line.starts_with("@@")),
+        );
+        assert_eq!(
+            printed.join("\n"),
+            receipt["prints"]["//:t"].as_str().unwrap(),
+            "{environment:?}: {stderr}"
+        );
+    }
+}
+
+/// The content of the materialized output `name` below `actions`.
+fn materialized(actions: &Path, name: &str) -> String {
+    let mut stack = vec![actions.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().is_some_and(|file| file == name) {
+                return fs::read_to_string(&path).unwrap();
+            }
+        }
+    }
+    panic!("no materialized output {name}");
+}

@@ -3169,6 +3169,8 @@ struct ComputeSnapshot {
     evaluating_for_analysis_test: bool,
     /// ConfiguredOutputs.retain_actions.
     retain_actions: bool,
+    /// ConfiguredOutputs.tool_configuration.
+    tool_configuration: bool,
     /// ConfiguredOutputs.views_key: the configured target's key.
     views_key: ConfiguredTargetKey,
     /// ConfiguredOutputs.prerequisite_failures.
@@ -8987,6 +8989,7 @@ impl Engine {
             allow_analysis_failures: snapshot.allow_analysis_failures,
             evaluating_for_analysis_test: snapshot.evaluating_for_analysis_test,
             retain_actions: snapshot.retain_actions,
+            tool_configuration: snapshot.tool_configuration,
             views_key: Some(&snapshot.views_key),
             prerequisite_failures: snapshot.prerequisite_failures.clone(),
         };
@@ -9679,6 +9682,7 @@ impl Engine {
             // aspect that propagates reads `target.actions` of the subject's
             // dependencies, B32).
             retain_actions: engine.retains_actions(&rule.label, config),
+            tool_configuration: engine.configurations.get(config).native.is_exec,
             views_key: key.clone(),
             prerequisite_failures,
         };
@@ -10714,6 +10718,20 @@ impl Engine {
                 declared.insert(config, artifact.exec.to_path_buf(), artifact.clone());
             }
             if retain_actions {
+                let view_owner = crate::target_actions::ViewOwner {
+                    label: &rule.label,
+                    tool: self.configurations.get(config).native.is_exec,
+                };
+                // Its repr: GenRuleBase.java:177-186's progress message.
+                let view_repr = view_owner.pretty(&match rule
+                    .native
+                    .as_deref()
+                    .and_then(|native| native.string("message"))
+                    .filter(|message| !message.is_empty())
+                {
+                    Some(message) => format!("{message} %{{label}}"),
+                    None => "Executing genrule %{label}".to_owned(),
+                });
                 // GenRuleBase.java:168-232: the GenRuleAction's view, its
                 // inputs the `srcs`, the tools, `$genrule_setup` and the
                 // workspace status files, in that order.
@@ -10732,6 +10750,7 @@ impl Engine {
                 });
                 let view = crate::target_actions::ActionView::native(
                     "Genrule",
+                    view_repr,
                     Some(vec![
                         "/bin/bash".to_owned(),
                         "-c".to_owned(),
@@ -10755,6 +10774,7 @@ impl Engine {
                     crate::target_actions::PROVIDER_ID.to_owned(),
                     crate::target_actions::TargetActions::with_native(
                         &[],
+                        view_owner,
                         vec![view],
                         Some(self.repositories.clone()),
                     )
