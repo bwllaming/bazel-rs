@@ -966,6 +966,94 @@ fn compiles_hold_a_shared_header_run_in_the_middle_of_their_inputs() {
     );
 }
 
+/// orc-cold: a compile lists the memoized run of its transitive headers as
+/// one block and checks its later inputs against that run's own set
+/// instead of a per-action copy. A header-parsing compile's source is a
+/// header of that very run: it stays where the run lists it, once, and the
+/// target's own header follows the run (`aquery` of `parse_headers`
+/// compiles over 160 transitive headers).
+#[test]
+fn header_parsing_compiles_list_their_header_once() {
+    if !Path::new("/usr/bin/gcc").exists() && !Path::new("/usr/bin/cc").exists() {
+        eprintln!("skipped: no host C compiler for cc_configure");
+        return;
+    }
+    let ws = Workspace::new();
+    let package = ws.root.join("many");
+    fs::create_dir_all(&package).unwrap();
+    let headers: Vec<String> = (0..160).map(|index| format!("h{index:03}.h")).collect();
+    for header in &headers {
+        fs::write(package.join(header), format!("/* {header} */\n")).unwrap();
+    }
+    fs::write(package.join("a.c"), "int f_a(void) { return 1; }\n").unwrap();
+    fs::write(package.join("top.h"), "/* top */\n").unwrap();
+    fs::write(
+        package.join("BUILD.bazel"),
+        format!(
+            "load(\"@rules_cc//cc:defs.bzl\", \"cc_library\")\n\
+             cc_library(name = \"base\", srcs = [\"a.c\"], hdrs = [{}])\n\
+             cc_library(name = \"top\", hdrs = [\"top.h\", \"h007.h\"], deps = [\":base\"], features = [\"parse_headers\"])\n",
+            headers
+                .iter()
+                .map(|header| format!("\"{header}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+    .unwrap();
+    let output = ws.aquery(
+        "cache",
+        &[
+            "--features=parse_headers",
+            "mnemonic('CppCompile', //many:top)",
+        ],
+    );
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut parses = 0;
+    for block in text
+        .split("\n\n")
+        .filter(|block| block.contains("Mnemonic: CppCompile"))
+    {
+        let Some(inputs) = block
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Inputs: ["))
+            .and_then(|line| line.strip_suffix(']'))
+        else {
+            continue;
+        };
+        let listed: Vec<&str> = inputs.split(", ").collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for input in &listed {
+            assert!(seen.insert(*input), "{input} listed twice: {listed:?}");
+        }
+        let positions: Vec<usize> = headers
+            .iter()
+            .map(|header| {
+                listed
+                    .iter()
+                    .position(|input| *input == format!("many/{header}"))
+                    .unwrap_or_else(|| panic!("{header} not listed: {listed:?}"))
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{listed:?}"
+        );
+        let own = listed
+            .iter()
+            .position(|input| *input == "many/top.h")
+            .unwrap_or_else(|| panic!("top.h not listed: {listed:?}"));
+        assert!(positions.last().unwrap() < &own, "{listed:?}");
+        parses += 1;
+    }
+    if parses == 0 {
+        eprintln!("skipped: the host toolchain parses no headers\n{text}");
+        return;
+    }
+    assert_eq!(parses, 2, "{text}");
+}
+
 /// OSS corpus B32: `--fission=yes` in `dbg` makes rules_cc's compile
 /// declare the `.dwo` beside its object (CcStarlarkInternal
 /// .declareOtherOutputFile, the object's root-relative directory) and pass

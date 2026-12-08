@@ -1372,8 +1372,37 @@ fn create_cc_compile_action<'v>(
         .headers_memo
         .clone()
         .filter(|memo| !inputs.iter().any(|file| memo.contains(file)));
-    for file in compilation
-        .headers
+    // That walk listed as one block when it begins the headers (the very
+    // references) and no file of it repeats: none of its files is listed
+    // yet (above) and none twice, so the pushes below would add each, in
+    // order. Every later file is then checked against the walk's own set
+    // instead of the per-action set holding a copy of it (a parse_headers
+    // target has one compile per header, each over every transitive
+    // header: copying them into `listed` was most of its analysis).
+    // Exactly the list the pushes form.
+    let block = headers_memo.clone().filter(|memo| {
+        memo.distinct()
+            && compilation.headers.len() >= memo.files().len()
+            && compilation
+                .headers
+                .iter()
+                .zip(memo.files())
+                .all(|(header, walked)| header.same(walked))
+    });
+    let push =
+        |inputs: &mut Vec<File>, listed: &mut crate::fast_hash::FxHashSet<File>, file: File| {
+            if !block.as_ref().is_some_and(|memo| memo.contains(&file)) {
+                push(inputs, listed, file);
+            }
+        };
+    let rest = match &block {
+        Some(memo) => {
+            inputs.extend(memo.files().iter().cloned());
+            &compilation.headers[memo.files().len()..]
+        }
+        None => &compilation.headers[..],
+    };
+    for file in rest
         .iter()
         .chain(&compilation.non_code_inputs)
         .chain(&compilation.direct_module_maps)

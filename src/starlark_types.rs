@@ -326,6 +326,12 @@ impl File {
     pub(crate) fn shared_data(&self) -> &Arc<FileData> {
         &self.0
     }
+
+    /// Whether `other` is this very reference (equal data, without
+    /// comparing it).
+    pub(crate) fn same(&self, other: &File) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl From<FileData> for File {
@@ -2026,6 +2032,11 @@ impl FlatFiles {
     /// Whether `file` is one of the files.
     pub(crate) fn contains(&self, file: &File) -> bool {
         self.set.contains(file)
+    }
+
+    /// Whether no file repeats (by its data): each is in the set once.
+    pub(crate) fn distinct(&self) -> bool {
+        self.set.len() == self.files.len()
     }
 
     /// Its blocks in action keys (`owned`: with the files' owners).
