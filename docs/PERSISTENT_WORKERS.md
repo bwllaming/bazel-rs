@@ -228,6 +228,20 @@ bazel-rs stages one spawn's inputs per working directory, so concurrent
 requests would need a shared execution root. That requires
 `WorkRequest.sandbox_dir` multiplex sandboxing, which is not modelled.
 
+Consequence: a worker whose output depends on state it keeps between
+requests sees fewer earlier requests in each bazel-rs process. rules_kotlin's
+KSP2 worker caches one processor class loader per *sorted* processor
+classpath but builds it in the first request's order, so of two targets
+with the same processors in different orders (`coffee_lib` and
+`ksp_mixed_resources_multiple_plugins`, KotlinPoet 1.13.2 and 1.17.0 on the
+classpath) the second one built in a process gets the first one's KotlinPoet.
+Genuine's single process makes the result depend on which request arrives
+first: two identical genuine builds of both targets gave both targets the
+1.17 style once and the 1.13 style once. bazel-rs, running the two
+concurrent requests in two processes, gives each target its own order's
+output (with `--worker_max_multiplex_instances=KotlinKsp2=1` it behaves like
+genuine, order-dependent too). docs/OSS_CORPUS.md C8.
+
 `--experimental_worker_multiplex_sandboxing` with
 `supports-multiplex-sandboxing` marks the key sandboxed. Otherwise
 multiplex keys are not sandboxed, as in genuine.

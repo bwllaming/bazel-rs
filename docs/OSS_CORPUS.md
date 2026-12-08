@@ -358,7 +358,9 @@ Notes:
   KotlinKsp2 command lines are identical on genuine, 0.5.1 and 0.5.7
   (aquery), and the processor classpath holds KotlinPoet 1.13.2 and
   1.17.0; the action runs in a multiplex worker, so the generated code
-  probably depends on that worker's state. Not numbered; open.
+  probably depends on that worker's state. parity-b96 confirmed it: genuine
+  nondeterminism, classified C8 (the KSP2 worker's class-loader cache; the
+  targets built together give different styles in two genuine runs).
 - **aspect-bazel-examples:** B78 fixed on b78-external (its row is that
   rerun): every Go output builds and the 5 tests that did not build pass
   (corpus-rerun3's 2,584 only-genuine files were 686 such Go outputs and
@@ -1627,6 +1629,33 @@ history before the corpus-rerun commit).
   corpus-rerun3 full hashing also found more C4 files: mypy caches' and
   next.js's absolute sandbox paths, rules_ruby's `bundle` repository
   (its absolute repository path).
+- C8 (parity-b96): rules_kotlin's KSP2 outputs (`coffee_lib`'s and
+  `ksp_mixed_resources_multiple_plugins`' Moshi adapter sources and the jars
+  built from them: KotlinPoet's `public override`/`: Unit` style or not).
+  Genuine nondeterminism: the KSP2 worker (Ksp2Task.getKspClassLoader)
+  caches one class loader per sorted processor classpath, built in the
+  first request's order; the two targets have the same processors in
+  different orders, with KotlinPoet 1.13.2 and 1.17.0 on the classpath, so
+  in genuine's one multiplex worker process the second target gets the
+  first one's KotlinPoet. Two identical genuine builds of both targets
+  (fresh output bases) gave both the 1.17 style once and both the 1.13 style
+  once; each target alone gets its own order's style. bazel-rs runs
+  concurrent multiplex requests in separate processes (declared divergence,
+  docs/PERSISTENT_WORKERS.md "Multiplex workers"), so each target gets its
+  own style; with `--worker_max_multiplex_instances=KotlinKsp2=1` it is
+  order-dependent like genuine. The command lines are identical on both
+  tools.
+- C9 (parity-b96; not cosmetic: a test status, intended):
+  aspect-bazel-examples' `//oci_python_image/hello_world:test_container`
+  (testcontainers) fails on bazel-rs with `PermissionError: [Errno 13]`
+  when it connects to the Ryuk container's mapped TCP port. The project
+  sets `--nosandbox_default_allow_network`. On this host genuine runs
+  processwrapper-sandbox (no user namespaces), which ignores the network
+  setting, so the test reaches Docker; bazel-rs's fallback sandbox enforces
+  it with Landlock's TCP denial, as linux-sandbox's network namespace would
+  on a host where it works (docs/SANDBOX.md "The fallback sandbox"). With
+  `--sandbox_default_allow_network` the test passes on bazel-rs too (see the
+  aspect-bazel-examples note).
 - Error message formats differ; for example, Starlark tracebacks use the
   `* file:line` style. The exit codes match.
 
