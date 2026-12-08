@@ -1238,3 +1238,65 @@ fn target_actions_outside_analysis_tests_like_bazel() {
         expected("bazel-bin/platform_reader/r.txt")
     );
 }
+
+/// A native rule's `ctx.rule.attr`/`files` values under an aspect are
+/// immutable, as genuine's (StarlarkAttributesCollection:
+/// StarlarkList.immutableCopyOf, Dict.immutableCopyOf): each parameterized
+/// application mutating one attribute (genrule, config_setting,
+/// test_suite) fails with `trying to mutate a frozen list/dict value`, its
+/// error prefixed with the aspect's description and parameters
+/// (tests/fixtures/native_aspect_immutable/reference_receipt.json).
+#[test]
+fn native_rule_aspect_attributes_are_immutable_like_bazel() {
+    let receipt: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/native_aspect_immutable/reference_receipt.json"
+    ))
+    .unwrap();
+    for environment in [vec![("BAZEL_RS_ANALYSIS", "walk")], vec![]] {
+        let ws = Workspace::fixture("native_aspect_immutable");
+        let output = Command::new(TIMEOUT)
+            .args(["--kill-after=5s", "600s", env!("CARGO_BIN_EXE_bazel-rs")])
+            .args(["--ignore_all_rc_files", "--cache-dir=cache", "build"])
+            .args(["--nobuild", "--keep_going", "//..."])
+            .current_dir(ws.path())
+            .envs(environment.iter().copied())
+            .explicit_modules()
+            .output()
+            .unwrap();
+        let text = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{environment:?}: {text}");
+        let mut printed: Vec<String> = text
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("MUT ")
+                    .or_else(|| line.split_once(": MUT ").map(|(_, rest)| rest))
+                    .map(|rest| format!("MUT {rest}"))
+            })
+            .collect();
+        printed.sort();
+        let expected: Vec<&str> = receipt["prints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        assert_eq!(printed, expected, "{environment:?}: {text}");
+        for (which, error) in receipt["errors"].as_object().unwrap() {
+            let prefix = error["prefix"].as_str().unwrap();
+            let at = text
+                .find(prefix)
+                .unwrap_or_else(|| panic!("{environment:?} {which}: no {prefix:?} in {text}"));
+            let block = &text[at..];
+            let block = &block[..block[1..]
+                .find("\nERROR:")
+                .map_or(block.len(), |end| end + 1)];
+            // Genuine's `Error in append: MESSAGE` / `Error: MESSAGE`.
+            let message = error["error"].as_str().unwrap();
+            let message = &message[message.find(": ").unwrap() + 2..];
+            assert!(
+                block.contains(message),
+                "{environment:?} {which}: {message:?} not in {block}"
+            );
+        }
+    }
+}

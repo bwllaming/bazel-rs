@@ -2304,9 +2304,15 @@ fn analyze_aspect_unscoped(
             Some(reported) => reported.0.clone(),
             None => {
                 let rule_class = application.rule.rule_class_name();
+                // RuleContext's prefix: getRuleClassNameForLogging, the
+                // aspect path's descriptions (`ASPECT[param="v"]`).
                 format!(
                     "in {} aspect on {} rule {}: {error:#}",
-                    application.aspect.identity,
+                    if application.aspect_path.is_empty() {
+                        application.aspect.description()
+                    } else {
+                        application.aspect_path.join(",")
+                    },
                     rule_class,
                     crate::rule_declarations::canonical_form(&application.rule.label),
                 )

@@ -1,0 +1,73 @@
+load(":defs.bzl", "flag", "probe")
+
+flag(
+    name = "f",
+    build_setting_default = "a",
+)
+
+genrule(
+    name = "g",
+    srcs = ["in.txt"],
+    outs = ["g.out"],
+    cmd = "cat $(SRCS) > $@",
+    features = ["x"],
+    tags = ["t"],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "cs",
+    define_values = {"d": "1"},
+    flag_values = {":f": "b"},
+    values = {"compilation_mode": "opt"},
+)
+
+test_suite(
+    name = "ts",
+    tests = [],
+)
+
+# One aspect application per mutated attribute: each fails like genuine's
+# (`trying to mutate a frozen list value` / `dict value`).
+[
+    probe(
+        name = "g_" + which.replace(".", "_"),
+        which = which,
+        deps = [":g"],
+    )
+    for which in [
+        "_action_listener",
+        "features",
+        "files.srcs",
+        "outs",
+        "srcs",
+        "tags",
+        "visibility",
+    ]
+]
+
+[
+    probe(
+        name = "cs_" + which,
+        which = which,
+        deps = [":cs"],
+    )
+    for which in [
+        "define_values",
+        "flag_values",
+        "values",
+    ]
+]
+
+[
+    probe(
+        name = "ts_" + which,
+        testonly = True,
+        which = which,
+        deps = [":ts"],
+    )
+    for which in [
+        "_implicit_tests",
+        "tests",
+    ]
+]

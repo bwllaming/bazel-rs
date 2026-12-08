@@ -1,0 +1,78 @@
+{
+ "schema": "native-aspect-immutable-reference-receipt/v1",
+ "purpose": "A native rule's ctx.rule.attr and ctx.rule.files under an aspect are immutable (StarlarkAttributesCollection: StarlarkList.immutableCopyOf, Dict.immutableCopyOf, Attribute.valueToStarlark): one parameterized aspect application per attribute (genrule, config_setting, test_suite; public, private, string, label, output and dict attributes) mutates its value and fails. Also the error prefix names the aspect's description with its parameters (`ASPECT[which=\"...\"]`). Genuine Bazel 9.3.1 capture; tests/aspects.rs native_rule_aspect_attributes_are_immutable_like_bazel asserts the prints, the prefixes and the errors.",
+ "reference": {
+  "binary": "bazel-9.3.1-linux-x86_64",
+  "sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+  "startup": "--batch --ignore_all_rc_files --output_user_root=<private>",
+  "commands": [
+   "build --lockfile_mode=off --nobuild --keep_going //..."
+  ],
+  "workspace": "tests/fixtures/native_aspect_immutable/workspace",
+  "exit_code": 1
+ },
+ "prints": [
+  "MUT @@//:cs define_values dict 1",
+  "MUT @@//:cs flag_values dict 1",
+  "MUT @@//:cs values dict 1",
+  "MUT @@//:g _action_listener list 0",
+  "MUT @@//:g features list 1",
+  "MUT @@//:g files.srcs list 1",
+  "MUT @@//:g outs list 1",
+  "MUT @@//:g srcs list 1",
+  "MUT @@//:g tags list 1",
+  "MUT @@//:g visibility list 1",
+  "MUT @@//:ts _implicit_tests list 0",
+  "MUT @@//:ts tests list 0"
+ ],
+ "errors": {
+  "_action_listener": {
+   "prefix": "in //:defs.bzl%mut[which=\"_action_listener\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "_implicit_tests": {
+   "prefix": "in //:defs.bzl%mut[which=\"_implicit_tests\"] aspect on test_suite rule //:ts:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "define_values": {
+   "prefix": "in //:defs.bzl%mut[which=\"define_values\"] aspect on config_setting rule //:cs:",
+   "error": "Error: trying to mutate a frozen dict value"
+  },
+  "features": {
+   "prefix": "in //:defs.bzl%mut[which=\"features\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "files.srcs": {
+   "prefix": "in //:defs.bzl%mut[which=\"files.srcs\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "flag_values": {
+   "prefix": "in //:defs.bzl%mut[which=\"flag_values\"] aspect on config_setting rule //:cs:",
+   "error": "Error: trying to mutate a frozen dict value"
+  },
+  "outs": {
+   "prefix": "in //:defs.bzl%mut[which=\"outs\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "srcs": {
+   "prefix": "in //:defs.bzl%mut[which=\"srcs\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "tags": {
+   "prefix": "in //:defs.bzl%mut[which=\"tags\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "tests": {
+   "prefix": "in //:defs.bzl%mut[which=\"tests\"] aspect on test_suite rule //:ts:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  },
+  "values": {
+   "prefix": "in //:defs.bzl%mut[which=\"values\"] aspect on config_setting rule //:cs:",
+   "error": "Error: trying to mutate a frozen dict value"
+  },
+  "visibility": {
+   "prefix": "in //:defs.bzl%mut[which=\"visibility\"] aspect on genrule rule //:g:",
+   "error": "Error in append: trying to mutate a frozen list value"
+  }
+ }
+}

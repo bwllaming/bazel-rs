@@ -45,7 +45,11 @@ Targets with `ctx.rule.files` entries (also the ones only an aspect
 needs: `toolchain_type`, `target_settings`, `parents`, `required_settings`,
 `constraint_values`, `flag_values`, `aspect_hints`, `*_compatible_with`,
 `$genrule_setup`, the allowlist; crate::engine `native_aspect_edges`),
-`nodep` labels and `outs` Labels. `ctx.rule.file`/`executable` are empty
+`nodep` labels and `outs` Labels. Lists and dicts in `ctx.rule.attr` and
+`ctx.rule.files` are immutable, as genuine's (StarlarkList.immutableCopyOf,
+Dict.immutableCopyOf, Attribute.valueToStarlark; mutating one fails with
+`trying to mutate a frozen list value`/`dict value`,
+tests/fixtures/native_aspect_immutable). `ctx.rule.file`/`executable` are empty
 (no native attribute is a single-file or executable label). `attr_aspects`
 propagates along the native attribute names (`'*'`: all of them, `tools`
 in the exec configuration). `required_providers` is checked against the

@@ -6,7 +6,6 @@
 //! value of the `licenses` attribute.
 use super::*;
 use crate::native_rules::{NativeType, PrivateAttrKind};
-use starlark::values::dict::AllocDict;
 use std::fmt;
 
 /// The configured facts of a native base rule an aspect application needs
@@ -253,8 +252,9 @@ pub(super) fn attribute_structs<'v>(
             .collect()
     };
     let labels = |values: &[String]| -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc(
-            values
+        Ok(immutable_list(
+            heap,
+            &values
                 .iter()
                 .map(|label| crate::starlark_types::alloc_label(heap, &canonical(label)))
                 .collect::<anyhow::Result<Vec<_>>>()?,
@@ -275,7 +275,7 @@ pub(super) fn attribute_structs<'v>(
                 .as_deref()
                 .map(|text| heap.alloc(text))
                 .unwrap_or_else(Value::new_none),
-            ("tags", _) => heap.alloc(native.tags.clone()),
+            ("tags", _) => immutable_strings(heap, &native.tags),
             ("visibility", _) => labels(&base.visibility)?,
             ("generator_name" | "generator_function" | "generator_location", _)
                 if !matches!(explicit, Some(AttrValue::String(_))) =>
@@ -299,7 +299,7 @@ pub(super) fn attribute_structs<'v>(
                 Some(AttrValue::String(text)) => heap.alloc(text.as_str()),
                 _ => heap.alloc(string_default(&native.rule_class, name)),
             },
-            (_, NativeType::StringList) => heap.alloc(native.strings(name)),
+            (_, NativeType::StringList) => immutable_strings(heap, &native.strings(name)),
             (_, NativeType::StringDict) => match explicit {
                 Some(AttrValue::StringDict(entries)) => {
                     crate::attribute_values::alloc_string_dict(heap, entries)?
@@ -322,8 +322,9 @@ pub(super) fn attribute_structs<'v>(
                 _ => Value::new_none(),
             },
             (_, NativeType::NodepLabelList) => labels(&native.labels(name))?,
-            (_, NativeType::OutputList) => heap.alloc(
-                native
+            (_, NativeType::OutputList) => immutable_list(
+                heap,
+                &native
                     .strings(name)
                     .iter()
                     .map(|output| output_label(heap, rule, output))
@@ -346,8 +347,9 @@ pub(super) fn attribute_structs<'v>(
                     name.to_owned(),
                     prerequisite_files(heap, targets.iter().map(|t| t.files.as_slice())),
                 );
-                heap.alloc(
-                    targets
+                immutable_list(
+                    heap,
+                    &targets
                         .iter()
                         .map(|target| alloc_dependency(heap, target))
                         .collect::<Vec<_>>(),
@@ -372,7 +374,7 @@ pub(super) fn attribute_structs<'v>(
                         (alloc_dependency(heap, target), heap.alloc(value.as_str()))
                     })
                     .collect::<Vec<_>>();
-                heap.alloc(AllocDict(items))
+                immutable_dict(heap, items)?
             }
             (_, NativeType::LabelListDict) => bail!(
                 "{}: native attribute '{name}' of type {} has no ctx.rule.attr value",
@@ -386,8 +388,8 @@ pub(super) fn attribute_structs<'v>(
         let public = private.public_name();
         let value = match private.kind {
             PrivateAttrKind::EmptyTargets => {
-                files.insert(public.clone(), heap.alloc(Vec::<Value<'v>>::new()));
-                heap.alloc(Vec::<Value<'v>>::new())
+                files.insert(public.clone(), immutable_list(heap, &[]));
+                immutable_list(heap, &[])
             }
             PrivateAttrKind::IsExecutable => heap.alloc(matches!(
                 native.attrs.get("executable"),
@@ -410,8 +412,9 @@ pub(super) fn attribute_structs<'v>(
                     public.clone(),
                     prerequisite_files(heap, targets.iter().map(|t| t.files.as_slice())),
                 );
-                heap.alloc(
-                    targets
+                immutable_list(
+                    heap,
+                    &targets
                         .iter()
                         .map(|target| alloc_dependency(heap, target))
                         .collect::<Vec<_>>(),
