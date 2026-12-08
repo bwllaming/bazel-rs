@@ -105,6 +105,25 @@ noted):
   `label` and `output_groups` (readable) when the target declares an
   OutputGroupInfo.
 
+### Inputs: the headers' memoized walk as one block
+
+The inputs are a list without repeats in the order above, each later file
+checked against what is listed. The compilation context's `headers` begin
+with their memoized walk (`file_list_with_memo`, docs/DEPSETS.md: a large
+depset node's flattened files and their set, shared by every action over it)
+and the walk may become the action's shared run. When the headers begin with
+that walk's very references, the walk's files are distinct and none of them
+is listed yet, every one of them would be added in order: they are listed as
+one block, and each later file (the rest of the headers, the module maps,
+the source, the toolchain's files, ...) is checked against the walk's own set
+and the action's set of the others — instead of copying every transitive
+header into a per-action set first. The list is exactly the one the per-file
+checks formed. A `parse_headers` target has one compile per header, each
+over every transitive header: OpenROAD's `@boost.geometry` (1,056 headers,
+~10k transitive) spent 2.8 s in this copy, the deferred walk's critical path
+(`deps(@boost.geometry)`: cc_library compute 10.5 → 4.8 s; its `aquery
+--include_commandline` output, 6,297 actions, byte-identical).
+
 ## What is verified
 
 The direct nullable-API fixture (`tests/fixtures/cc_features/tools/build_defs/cc/link_args.bzl`,

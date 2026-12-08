@@ -76,6 +76,47 @@ was `-L../<32-hex stage>` (TEST-SURVEY L2).
 * A canonical name longer than NAME_MAX (255 bytes; genuine fails with "File
   name too long") gets the slot `#long-<digest>`.
 
+## Hashing side by side
+
+A publication hashes every file of the finished slot (`stage_content`,
+`snapshot_scanned`), and the re-probe after it verifies the published tree
+again (`verify_snapshot_at`: a fresh tree's files are younger than the racy
+margin and sealing changed their ctime, so every one is hashed). On a cold
+run these are freshly extracted archives on the critical path (OpenROAD:
+`@llvm-project` 47k files, kepler-formal's `@boost_headers` 92k).
+
+* **Walk, then hash.** The walk (names, types, modes, links, directory
+  listings, the store-path scan of link targets) stays serial; each regular
+  file is queued and hashed after it (`hash_files`): side by side on up to 8
+  threads (`hash_threads`, from 64 files on), each thread scanning for store
+  paths with its own `EmbeddedPaths::fork`, merged afterwards (what a scan
+  finds is a set and a flag, the same in any order).
+* **By name in the directory's descriptor** (`AtFile`): the walk opens each
+  directory (`openat`, no link followed) and a file is hashed with
+  `statat`/`openat`/`fstat` relative to it — the same checks as
+  `stream_stable` (a regular single-link file whose type, mode, size, times,
+  device, inode and link count do not change while it is opened and read).
+  On the overlay root filesystem every component of every path lookup
+  contends across threads (docs/HARDLINK_STAGING.md); by full path the
+  hashing threads spent 19 s of kernel time on OpenROAD's cold run, by
+  descriptor 3 s.
+* **The serial result.** The entries are the serial walk's; a failure is the
+  first in walk order (a file whose hash fails before a later walk failure
+  is reported, as the serial walk hashed it first); every directory is
+  checked unchanged after its files were read (as the serial walk checked it
+  after its children). A verification decides as before: the first file in
+  walk order whose hash fails or differs decides (the files counted as
+  hashed up to it), then the walk's own mismatch; it opens a directory only
+  once a file in it needs hashing (a warm verification trusts fingerprints
+  and opens nothing), and it does not match when an opened directory is not
+  the one the walk saw or is no longer the one at its path (its files were
+  read by the descriptor).
+
+Measured (OpenROAD pre-filled cold `build --nobuild`, `BAZEL_RS_TIMING_TIMELINE`
+spans `hash-tree` and `reprobe`): `@llvm-project` 0.96 + 1.15 s → 0.53 +
+0.69 s, `@boost_headers` 1.93 + 2.17 s → 0.89 + 1.43 s (docs/OSS_CORPUS.md
+"Findings and fixes (branch orc-cold)").
+
 ## Sealed trees
 
 Published trees are immutable entries of a store that every command,
