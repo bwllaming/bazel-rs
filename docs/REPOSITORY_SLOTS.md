@@ -99,7 +99,10 @@ run these are freshly extracted archives on the critical path (OpenROAD:
   On the overlay root filesystem every component of every path lookup
   contends across threads (docs/HARDLINK_STAGING.md); by full path the
   hashing threads spent 19 s of kernel time on OpenROAD's cold run, by
-  descriptor 3 s.
+  descriptor 3 s. The directory descriptors a walk holds until its files
+  are hashed (`@llvm-project`: 5,060) count against a process-wide budget
+  (a sixteenth of the descriptor limit, 256 to 65,536); past it a directory
+  is not opened and its files are hashed by path.
 * **The serial result.** The entries are the serial walk's; a failure is the
   first in walk order (a file whose hash fails before a later walk failure
   is reported, as the serial walk hashed it first); every directory is

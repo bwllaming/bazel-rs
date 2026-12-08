@@ -3329,18 +3329,21 @@ fn verify_snapshot_at(
     struct Directory {
         path: PathBuf,
         metadata: fs::Metadata,
-        opened: std::cell::OnceCell<std::sync::Arc<std::os::fd::OwnedFd>>,
+        opened: std::cell::OnceCell<std::sync::Arc<HeldDirectory>>,
     }
     impl Directory {
         fn open(
             &self,
             directories: &mut Vec<Opened>,
-        ) -> Result<&std::sync::Arc<std::os::fd::OwnedFd>, String> {
+        ) -> Result<Option<&std::sync::Arc<HeldDirectory>>, String> {
             if let Some(opened) = self.opened.get() {
-                return Ok(opened);
+                return Ok(Some(opened));
             }
-            let opened = open_directory_at(None, &self.path)?;
-            let identity = rustix::fs::fstat(&opened)
+            // (Past the budget: its files hashed by path.)
+            let Some(opened) = open_directory_at(None, &self.path)? else {
+                return Ok(None);
+            };
+            let identity = rustix::fs::fstat(&opened.0)
                 // (The types differ by platform: i32 and u64 on macOS.)
                 .map(
                     #[allow(clippy::unnecessary_cast)]
@@ -3352,7 +3355,9 @@ fn verify_snapshot_at(
                 walked: identity_of(&self.metadata),
                 opened: identity,
             });
-            Ok(self.opened.get_or_init(|| std::sync::Arc::new(opened)))
+            Ok(Some(
+                self.opened.get_or_init(|| std::sync::Arc::new(opened)),
+            ))
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -3431,7 +3436,10 @@ fn verify_snapshot_at(
             return Ok(true);
         }
         // Hashed after the walk, in this order.
-        let directory = parent.map(|parent| parent.open(directories)).transpose()?;
+        let directory = match parent {
+            Some(parent) => parent.open(directories)?,
+            None => None,
+        };
         to_hash.push(ToHash {
             name,
             file: AtFile::new(directory, path)?,
@@ -4244,7 +4252,7 @@ fn snapshot_scanned(
     fn visit(
         root: &Path,
         path: &Path,
-        parent: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
+        parent: Option<&std::sync::Arc<HeldDirectory>>,
         files: &mut BTreeMap<String, Entry>,
         recorded_at: std::time::SystemTime,
         scan: &mut Option<&mut crate::repository_slots::EmbeddedPaths>,
@@ -4317,12 +4325,12 @@ fn snapshot_scanned(
         let directory = entry.directory;
         files.insert(name, entry);
         if directory {
-            let opened = std::sync::Arc::new(open_directory_at(parent, path)?);
+            let opened = open_directory_at(parent, path)?.map(std::sync::Arc::new);
             for child in fs::read_dir(path).map_err(|e| e.to_string())? {
                 visit(
                     root,
                     &child.map_err(|e| e.to_string())?.path(),
-                    Some(&opened),
+                    opened.as_ref(),
                     files,
                     recorded_at,
                     scan,
@@ -4382,16 +4390,13 @@ fn snapshot_scanned(
 /// each component across the hashing threads. `path` names it in errors and
 /// is the fallback without a descriptor (the walk's root itself).
 struct AtFile {
-    directory: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+    directory: Option<std::sync::Arc<HeldDirectory>>,
     name: std::ffi::OsString,
     path: PathBuf,
 }
 
 impl AtFile {
-    fn new(
-        directory: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
-        path: &Path,
-    ) -> Result<Self, String> {
+    fn new(directory: Option<&std::sync::Arc<HeldDirectory>>, path: &Path) -> Result<Self, String> {
         Ok(Self {
             directory: directory.cloned(),
             name: path
@@ -4415,6 +4420,7 @@ impl AtFile {
         };
         use rustix::fs::{AtFlags, Mode, OFlags};
         let io = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+        let directory = &directory.0;
         let lstat = || rustix::fs::statat(directory, &self.name, AtFlags::SYMLINK_NOFOLLOW);
         let before = lstat().map_err(io)?;
         regular_stat(&before)?;
@@ -4472,16 +4478,67 @@ impl Write for Tee<'_, '_> {
 /// The directory at `path` (named in `parent` when the walk has its
 /// descriptor), opened without following a link, for [`AtFile`].
 fn open_directory_at(
-    parent: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
+    parent: Option<&std::sync::Arc<HeldDirectory>>,
     path: &Path,
-) -> Result<std::os::fd::OwnedFd, String> {
+) -> Result<Option<HeldDirectory>, String> {
     use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match (parent, path.file_name()) {
-        (Some(parent), Some(name)) => rustix::fs::openat(parent, name, flags, Mode::empty()),
-        _ => rustix::fs::open(path, flags, Mode::empty()),
+    if !HeldDirectory::reserve() {
+        return Ok(None);
     }
-    .map_err(|error| std::io::Error::from(error).to_string())
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = match (parent, path.file_name()) {
+        (Some(parent), Some(name)) => rustix::fs::openat(&parent.0, name, flags, Mode::empty()),
+        _ => rustix::fs::open(path, flags, Mode::empty()),
+    };
+    match opened {
+        Ok(fd) => Ok(Some(HeldDirectory(fd))),
+        Err(error) => {
+            HeldDirectory::release();
+            Err(std::io::Error::from(error).to_string())
+        }
+    }
+}
+
+/// A directory descriptor held for hashing its files ([`AtFile`]), within
+/// a process-wide budget (a sixteenth of the descriptor limit, 256 to
+/// 65,536): a tree's walk holds one per directory until its files are
+/// hashed (`@llvm-project`: 5,060), several publications at once; past the
+/// budget a directory is not opened and its files are hashed by path.
+struct HeldDirectory(std::os::fd::OwnedFd);
+
+static HELD_DIRECTORIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl HeldDirectory {
+    fn budget() -> usize {
+        static BUDGET: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            rustix::process::getrlimit(rustix::process::Resource::Nofile)
+                .current
+                .map_or(65_536, |limit| {
+                    usize::try_from(limit / 16).unwrap_or(65_536)
+                })
+                .clamp(256, 65_536)
+        });
+        *BUDGET
+    }
+
+    fn reserve() -> bool {
+        use std::sync::atomic::Ordering;
+        if HELD_DIRECTORIES.fetch_add(1, Ordering::Relaxed) < Self::budget() {
+            return true;
+        }
+        Self::release();
+        false
+    }
+
+    fn release() {
+        HELD_DIRECTORIES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for HeldDirectory {
+    fn drop(&mut self) {
+        Self::release();
+    }
 }
 
 /// [`regular_metadata`] of a `stat`.
@@ -7659,5 +7716,39 @@ mod tests {
         fs::remove_file(root.join(&changed)).unwrap();
         let outcome = verify_snapshot_at(&root, &expected, VerifyMode::Stat, settled).unwrap();
         assert!(!outcome.matched);
+    }
+
+    /// orc-cold: past the descriptor budget a directory is not opened and
+    /// its files are hashed by path, with the same entries.
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_past_the_descriptor_budget_hashes_by_path() {
+        use std::sync::atomic::Ordering;
+        let temp = temp();
+        let store = temp.path().join("store");
+        let root = temp.path().join("tree");
+        fs::create_dir_all(&root).unwrap();
+        many_files(&root, 2 * PARALLEL_HASH_FILES, &store, "+ext+own");
+        let opened = snapshot(&root).unwrap();
+        // (Other tests running meanwhile hash by path too: the same results.)
+        let budget = HeldDirectory::budget();
+        HELD_DIRECTORIES.fetch_add(budget, Ordering::Relaxed);
+        let by_path = snapshot(&root);
+        let verified = verify_snapshot_at(
+            &root,
+            &opened
+                .iter()
+                .map(|(name, entry)| {
+                    let mut entry = entry.clone();
+                    entry.stat = None;
+                    (name.clone(), entry)
+                })
+                .collect(),
+            VerifyMode::Stat,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+        );
+        HELD_DIRECTORIES.fetch_sub(budget, Ordering::Relaxed);
+        assert_eq!(by_path.unwrap(), opened);
+        assert!(verified.unwrap().matched);
     }
 }
