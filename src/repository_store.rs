@@ -3442,7 +3442,7 @@ fn verify_snapshot_at(
         };
         to_hash.push(ToHash {
             name,
-            file: AtFile::new(directory, path)?,
+            file: AtFile::new(directory, path, &before)?,
             want,
             current,
         });
@@ -3490,7 +3490,17 @@ fn verify_snapshot_at(
             .files_hashed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         hashed += 1;
-        let (_, sha256) = result?;
+        let (_, sha256) = match result {
+            // Changed since the walk looked at it: not the tree recorded.
+            Err(error) if error == CHANGED_SINCE_WALK => {
+                return Ok(Verified {
+                    matched: false,
+                    refreshed: BTreeMap::new(),
+                    hashed,
+                });
+            }
+            result => result?,
+        };
         if sha256 != file.want.sha256 {
             return Ok(Verified {
                 matched: false,
@@ -4320,12 +4330,18 @@ fn snapshot_scanned(
             // directory.
             pending
                 .files
-                .push((name.clone(), AtFile::new(parent, path)?));
+                .push((name.clone(), AtFile::new(parent, path, &before)?));
         }
         let directory = entry.directory;
         files.insert(name, entry);
         if directory {
             let opened = open_directory_at(parent, path)?.map(std::sync::Arc::new);
+            // The directory opened is the one the walk looked at.
+            if let Some(opened) = &opened
+                && !opened.is(&before)?
+            {
+                return Err("direct repository changed during snapshot".into());
+            }
             for child in fs::read_dir(path).map_err(|e| e.to_string())? {
                 visit(
                     root,
@@ -4393,10 +4409,22 @@ struct AtFile {
     directory: Option<std::sync::Arc<HeldDirectory>>,
     name: std::ffi::OsString,
     path: PathBuf,
+    /// The walk's look at the file: what it recorded (its mode, its
+    /// fingerprint) holds for the bytes hashed only if the file is unchanged
+    /// from the walk until it is read.
+    walked: fs::Metadata,
 }
 
+/// A file read after the walk looked at it differs from what the walk saw
+/// (its snapshot fails; a verification does not match).
+const CHANGED_SINCE_WALK: &str = "direct repository changed during snapshot";
+
 impl AtFile {
-    fn new(directory: Option<&std::sync::Arc<HeldDirectory>>, path: &Path) -> Result<Self, String> {
+    fn new(
+        directory: Option<&std::sync::Arc<HeldDirectory>>,
+        path: &Path,
+        walked: &fs::Metadata,
+    ) -> Result<Self, String> {
         Ok(Self {
             directory: directory.cloned(),
             name: path
@@ -4404,19 +4432,32 @@ impl AtFile {
                 .ok_or("direct repository file without a name")?
                 .to_owned(),
             path: path.to_path_buf(),
+            walked: walked.clone(),
         })
     }
 
     /// [`hash_scanned`] of the file: the same checks ([`stream_stable`]'s:
     /// a regular single-link file whose identity, size, mode and times do
     /// not change while it is opened and read), on its directory's
-    /// descriptor.
+    /// descriptor; and the file is the one the walk saw, unchanged
+    /// ([`stable_since_walk`]): the serial walk hashed it right after its
+    /// look and checked it unchanged after the hash.
     fn hash(
         &self,
         scan: Option<&mut crate::repository_slots::EmbeddedPaths>,
     ) -> Result<(u64, String), String> {
+        #[cfg(test)]
+        tests::between_walk_and_hash(&self.path);
         let Some(directory) = &self.directory else {
-            return hash_scanned(&self.path, scan);
+            // By path: unchanged from the walk through stream_stable's own
+            // checks (its look before equals its looks after reading),
+            // then one look after it.
+            let hashed = hash_scanned(&self.path, scan)?;
+            let after = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+            if !stable(&self.walked, &after) {
+                return Err(CHANGED_SINCE_WALK.into());
+            }
+            return Ok(hashed);
         };
         use rustix::fs::{AtFlags, Mode, OFlags};
         let io = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
@@ -4424,6 +4465,9 @@ impl AtFile {
         let lstat = || rustix::fs::statat(directory, &self.name, AtFlags::SYMLINK_NOFOLLOW);
         let before = lstat().map_err(io)?;
         regular_stat(&before)?;
+        if !stable_since_walk(&self.walked, &before) {
+            return Err(CHANGED_SINCE_WALK.into());
+        }
         let file = rustix::fs::openat(
             directory,
             &self.name,
@@ -4482,62 +4526,39 @@ fn open_directory_at(
     path: &Path,
 ) -> Result<Option<HeldDirectory>, String> {
     use rustix::fs::{Mode, OFlags};
-    if !HeldDirectory::reserve() {
+    // Past the descriptor budget its files are hashed by path.
+    let Some(permit) = crate::fd_budget::try_directory() else {
         return Ok(None);
-    }
+    };
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let opened = match (parent, path.file_name()) {
         (Some(parent), Some(name)) => rustix::fs::openat(&parent.0, name, flags, Mode::empty()),
         _ => rustix::fs::open(path, flags, Mode::empty()),
     };
-    match opened {
-        Ok(fd) => Ok(Some(HeldDirectory(fd))),
-        Err(error) => {
-            HeldDirectory::release();
-            Err(std::io::Error::from(error).to_string())
-        }
+    match opened.map_err(std::io::Error::from) {
+        Ok(fd) => Ok(Some(HeldDirectory(fd, permit))),
+        // The descriptor table full: by path too, as past the budget.
+        Err(error) if crate::fd_budget::exhausted(&error) => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 
-/// A directory descriptor held for hashing its files ([`AtFile`]), within
-/// a process-wide budget (a sixteenth of the descriptor limit, 256 to
-/// 65,536): a tree's walk holds one per directory until its files are
-/// hashed (`@llvm-project`: 5,060), several publications at once; past the
-/// budget a directory is not opened and its files are hashed by path.
-struct HeldDirectory(std::os::fd::OwnedFd);
-
-static HELD_DIRECTORIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A directory descriptor held for hashing its files ([`AtFile`]), with a
+/// permit of crate::fd_budget's directory cap (shared with action staging,
+/// accounted in the action cap): a tree's walk holds one per directory until
+/// its files are hashed (`@llvm-project`: 5,060), several publications at
+/// once; past the cap (or with the table full) a directory is not opened
+/// and its files are hashed by path.
+struct HeldDirectory(std::os::fd::OwnedFd, crate::fd_budget::DirectoryPermit);
 
 impl HeldDirectory {
-    fn budget() -> usize {
-        static BUDGET: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-            rustix::process::getrlimit(rustix::process::Resource::Nofile)
-                .current
-                .map_or(65_536, |limit| {
-                    usize::try_from(limit / 16).unwrap_or(65_536)
-                })
-                .clamp(256, 65_536)
-        });
-        *BUDGET
-    }
-
-    fn reserve() -> bool {
-        use std::sync::atomic::Ordering;
-        if HELD_DIRECTORIES.fetch_add(1, Ordering::Relaxed) < Self::budget() {
-            return true;
-        }
-        Self::release();
-        false
-    }
-
-    fn release() {
-        HELD_DIRECTORIES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-impl Drop for HeldDirectory {
-    fn drop(&mut self) {
-        Self::release();
+    /// Whether this is the directory `walked` describes (device, inode).
+    fn is(&self, walked: &fs::Metadata) -> Result<bool, String> {
+        use std::os::unix::fs::MetadataExt;
+        let stat = rustix::fs::fstat(&self.0).map_err(|e| std::io::Error::from(e).to_string())?;
+        #[allow(clippy::unnecessary_cast)]
+        let same = stat.st_dev as u64 == walked.dev() && stat.st_ino as u64 == walked.ino();
+        Ok(same)
     }
 }
 
@@ -4566,6 +4587,25 @@ fn stable_stat(before: &rustix::fs::Stat, after: &rustix::fs::Stat) -> bool {
         && before.st_dev == after.st_dev
         && before.st_ino == after.st_ino
         && before.st_nlink == after.st_nlink
+}
+
+/// [`stable`] of the walk's metadata and a later `stat` of the same name:
+/// type and mode, size, modification and change times, device, inode and
+/// link count.
+fn stable_since_walk(walked: &fs::Metadata, stat: &rustix::fs::Stat) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // (The field types differ by platform.)
+    #[allow(clippy::unnecessary_cast)]
+    let same = walked.mode() == stat.st_mode as u32
+        && walked.size() == stat.st_size as u64
+        && walked.mtime() == stat.st_mtime as i64
+        && walked.mtime_nsec() == stat.st_mtime_nsec as i64
+        && walked.ctime() == stat.st_ctime as i64
+        && walked.ctime_nsec() == stat.st_ctime_nsec as i64
+        && walked.dev() == stat.st_dev as u64
+        && walked.ino() == stat.st_ino as u64
+        && walked.nlink() == stat.st_nlink as u64;
+    same
 }
 
 /// At least this many files are hashed side by side ([`hash_files`]).
@@ -7718,37 +7758,163 @@ mod tests {
         assert!(!outcome.matched);
     }
 
-    /// orc-cold: past the descriptor budget a directory is not opened and
-    /// its files are hashed by path, with the same entries.
+    /// orc-cold: past crate::fd_budget's directory cap a directory is not
+    /// opened and its files are hashed by path, with the same entries.
     #[cfg(unix)]
     #[test]
     fn a_walk_past_the_descriptor_budget_hashes_by_path() {
-        use std::sync::atomic::Ordering;
         let temp = temp();
         let store = temp.path().join("store");
         let root = temp.path().join("tree");
         fs::create_dir_all(&root).unwrap();
         many_files(&root, 2 * PARALLEL_HASH_FILES, &store, "+ext+own");
         let opened = snapshot(&root).unwrap();
-        // (Other tests running meanwhile hash by path too: the same results.)
-        let budget = HeldDirectory::budget();
-        HELD_DIRECTORIES.fetch_add(budget, Ordering::Relaxed);
+        // Every permit taken (other tests running meanwhile work by path
+        // too: the same results).
+        let mut held = Vec::new();
+        while let Some(permit) = crate::fd_budget::try_directory() {
+            held.push(permit);
+            if held.len() > 1 << 22 {
+                // No cap (an unlimited descriptor table): nothing to test.
+                return;
+            }
+        }
         let by_path = snapshot(&root);
         let verified = verify_snapshot_at(
             &root,
-            &opened
-                .iter()
-                .map(|(name, entry)| {
-                    let mut entry = entry.clone();
-                    entry.stat = None;
-                    (name.clone(), entry)
-                })
-                .collect(),
+            &unfingerprinted(&opened),
             VerifyMode::Stat,
             std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
         );
-        HELD_DIRECTORIES.fetch_sub(budget, Ordering::Relaxed);
+        drop(held);
         assert_eq!(by_path.unwrap(), opened);
         assert!(verified.unwrap().matched);
+    }
+
+    fn unfingerprinted(files: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+        files
+            .iter()
+            .map(|(name, entry)| {
+                let mut entry = entry.clone();
+                entry.stat = None;
+                (name.clone(), entry)
+            })
+            .collect()
+    }
+
+    /// Test seam: what runs on a file of a tree whose root a test registered,
+    /// between the walk's look at it and its hash ([`AtFile::hash`]).
+    type BetweenHook = Box<dyn Fn(&Path) + Send + Sync>;
+    static BETWEEN: std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<BetweenHook>)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn between_walk_and_hash(path: &Path) {
+        let hooks: Vec<_> = BETWEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(root, _)| path.starts_with(root))
+            .map(|(_, hook)| std::sync::Arc::clone(hook))
+            .collect();
+        for hook in hooks {
+            hook(path);
+        }
+    }
+
+    /// Runs `body` with `hook` registered for the files below `root`.
+    fn with_between<R>(root: &Path, hook: BetweenHook, body: impl FnOnce() -> R) -> R {
+        BETWEEN
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), std::sync::Arc::new(hook)));
+        let result = body();
+        BETWEEN
+            .lock()
+            .unwrap()
+            .retain(|(registered, _)| registered != root);
+        result
+    }
+
+    /// orc-review: a file changed after the walk looked at it and before
+    /// its hash (its mode, or its bytes of the same size) fails the
+    /// snapshot and does not match a verification — by its directory's
+    /// descriptor, serially and side by side, and by path past the
+    /// descriptor budget — as the serial walk's checks around the hash did.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_changed_between_the_walk_and_its_hash_is_caught() {
+        use std::os::unix::fs::PermissionsExt;
+        for (count, by_path) in [
+            (8, false),
+            (2 * PARALLEL_HASH_FILES, false),
+            (2 * PARALLEL_HASH_FILES, true),
+        ] {
+            for change in ["mode", "bytes"] {
+                let temp = temp();
+                let store = temp.path().join("store");
+                let root = temp.path().join("tree");
+                fs::create_dir_all(&root).unwrap();
+                many_files(&root, count, &store, "+ext+own");
+                let target = root.join("d3/e0/f3.txt");
+                let recorded = unfingerprinted(&snapshot(&root).unwrap());
+                let hook: BetweenHook = Box::new(move |path: &Path| {
+                    if path.ends_with("d3/e0/f3.txt") {
+                        if change == "mode" {
+                            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+                        } else {
+                            let size = fs::metadata(path).unwrap().len() as usize;
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            fs::write(path, vec![b'q'; size]).unwrap();
+                        }
+                    }
+                });
+                let held: Vec<_> = if by_path {
+                    std::iter::from_fn(crate::fd_budget::try_directory)
+                        .take(1 << 22)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let snapshotted = with_between(&root, hook, || snapshot(&root));
+                assert!(target.exists());
+                let error = snapshotted.unwrap_err();
+                assert!(
+                    error.contains("changed"),
+                    "{count} {by_path} {change}: {error}"
+                );
+                // Back as recorded (mode), then a verification sees the
+                // change happen after its look.
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+                let recorded = if change == "bytes" {
+                    unfingerprinted(&snapshot(&root).unwrap())
+                } else {
+                    recorded
+                };
+                let hook: BetweenHook = Box::new(move |path: &Path| {
+                    if path.ends_with("d3/e0/f3.txt") {
+                        if change == "mode" {
+                            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+                        } else {
+                            let size = fs::metadata(path).unwrap().len() as usize;
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            fs::write(path, vec![b'r'; size]).unwrap();
+                        }
+                    }
+                });
+                let verified = with_between(&root, hook, || {
+                    verify_snapshot_at(
+                        &root,
+                        &recorded,
+                        VerifyMode::Stat,
+                        std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+                    )
+                });
+                drop(held);
+                assert!(
+                    !verified.unwrap().matched,
+                    "{count} {by_path} {change}: a verification matched a changed file"
+                );
+            }
+        }
     }
 }

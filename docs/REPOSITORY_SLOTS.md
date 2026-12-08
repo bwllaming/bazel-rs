@@ -100,9 +100,17 @@ run these are freshly extracted archives on the critical path (OpenROAD:
   contends across threads (docs/HARDLINK_STAGING.md); by full path the
   hashing threads spent 19 s of kernel time on OpenROAD's cold run, by
   descriptor 3 s. The directory descriptors a walk holds until its files
-  are hashed (`@llvm-project`: 5,060) count against a process-wide budget
-  (a sixteenth of the descriptor limit, 256 to 65,536); past it a directory
-  is not opened and its files are hashed by path.
+  are hashed (`@llvm-project`: 5,060) each hold a permit of
+  crate::fd_budget's directory cap (shared with action staging and counted
+  in the action cap); past it, or with the descriptor table full, a
+  directory is not opened and its files are hashed by path. A directory
+  opened is checked to be the one the walk looked at (device, inode).
+* **The file the walk saw.** The walk records a file's mode and fingerprint
+  from its look at it; the hash checks that the file is unchanged since that
+  look (type and mode, size, times, device, inode, links: its first look by
+  descriptor against the walk's, or by path one look after the hash), as
+  the serial walk's checks around the hash did. A change in between fails
+  the snapshot (a publication), and a verification does not match.
 * **The serial result.** The entries are the serial walk's; a failure is the
   first in walk order (a file whose hash fails before a later walk failure
   is reported, as the serial walk hashed it first); every directory is
