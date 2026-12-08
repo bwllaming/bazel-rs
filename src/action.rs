@@ -1976,6 +1976,63 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// [`READ_HOOK`]'s callback.
+#[cfg(test)]
+type ReadHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: called with the path once [`hash_file_from`] has read a
+    /// file, before it compares the file's state with the one it started
+    /// from (another process linking or rewriting it during the read).
+    static READ_HOOK: std::cell::RefCell<Option<ReadHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The end of [`hash_file_from`]'s error for a file whose state (its change
+/// time included, unless the executor owns it) moved while it was read.
+const CHANGED_WHILE_READ: &str = "changed while it was being read";
+
+/// How often [`hash_linked_file`] reads a file again whose change time alone
+/// moved during the read.
+const LINKED_READ_ATTEMPTS: u32 = 10;
+
+/// [`hash_file_from`] (keyed by the change time, not owned) of a file other
+/// processes may hardlink while it is read: a repository tree file or a
+/// live source staged as a link to it, which a tool such as bazel_lib's
+/// copy_to_directory (`hardlink = "on"`: rules_oci's pulled image layouts)
+/// links into its output while another action of the same files —
+/// another configuration of it — reads or checks them. link() and unlink()
+/// move the change time without touching the bytes, so such a read is
+/// repeated (up to [`LINKED_READ_ATTEMPTS`] reads) while the file keeps its
+/// device, inode, size, modification time and mode. Only a read during
+/// which the change time stayed put gives a digest: an in-place rewrite that
+/// restored the size and modification time is read again, never taken for
+/// the old content.
+fn hash_linked_file(
+    path: &Path,
+    metadata: fs::Metadata,
+) -> Result<(Sha256Digest, fs::Metadata), String> {
+    let mut before = metadata;
+    let mut attempts = 1;
+    loop {
+        match hash_file_from(path, before.clone(), false, false) {
+            Err(error)
+                if error.ends_with(CHANGED_WHILE_READ) && attempts < LINKED_READ_ATTEMPTS =>
+            {
+                let now =
+                    fs::symlink_metadata(path).map_err(|e| io_error("cannot inspect", path, e))?;
+                if now.dev() != before.dev() || inode_state(&now) != inode_state(&before) {
+                    return Err(error);
+                }
+                attempts += 1;
+                before = now;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// The persistent digest memo of this command (crate::digest_memo::installed).
 fn digest_table() -> Option<&'static crate::digest_memo::Table> {
     #[cfg(test)]
@@ -2096,14 +2153,17 @@ fn hash_file_from(
         }
         hash.update(&buffer[..count]);
     }
+    #[cfg(test)]
+    READ_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
     let after = file
         .metadata()
         .map_err(|e| io_error("cannot inspect", path, e))?;
     if file_key(&after, owned) != key {
-        return Err(format!(
-            "input '{}' changed while it was being read",
-            path.display()
-        ));
+        return Err(format!("input '{}' {CHANGED_WHILE_READ}", path.display()));
     }
     let digest = Sha256Digest(hash.finalize().into());
     let settled_state = settled(&after, start, owned);
@@ -6053,7 +6113,7 @@ fn stage_tree_link(
     // only for the unchanged file, never for an in-place rewrite that kept
     // the size and restored the modification time (the persistent memo
     // keys repository tree files so as well, crate::digest_memo).
-    let (digest, metadata) = hash_file_from(&input.path, metadata, false, false)?;
+    let (digest, metadata) = hash_linked_file(&input.path, metadata)?;
     if digest != input.digest {
         return Err(changed());
     }
@@ -6215,7 +6275,7 @@ fn stage_live_link(
     {
         return Ok(false);
     }
-    let Ok((digest, metadata)) = hash_file_from(&input.path, metadata, false, false) else {
+    let Ok((digest, metadata)) = hash_linked_file(&input.path, metadata) else {
         return Ok(false);
     };
     if digest != input.digest {
@@ -6824,7 +6884,7 @@ fn holds_keyed(path: &Path, digest: Sha256Digest, mode: u32) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_file()
             && metadata.permissions().mode() & 0o7777 == mode
-            && hash_file_from(path, metadata, false, false).is_ok_and(|(found, _)| found == digest)
+            && hash_linked_file(path, metadata).is_ok_and(|(found, _)| found == digest)
     })
 }
 
@@ -14754,6 +14814,70 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
     /// in-place write, unless the path holds a file with the keyed content
     /// and mode (a republication of the same tree identity replaces every
     /// inode by identical bytes and modes).
+    /// A file another process hardlinks while it is read (rules_oci's
+    /// copy_to_directory over a pulled layout in two configurations: its
+    /// change time moves, its bytes do not) is read again; a size change
+    /// is not retried, and a same-size rewrite that restored the mtime is
+    /// read again and gives the new bytes' digest, never the old one.
+    #[test]
+    fn linked_files_are_read_again_when_only_their_change_time_moved() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.join("linked");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("blob");
+        fs::write(&file, b"layer bytes").unwrap();
+        let hook = |action: Box<dyn FnMut(&Path)>| {
+            READ_HOOK.with(|hook| *hook.borrow_mut() = Some(action));
+        };
+        let link_once = |file: &Path| -> Box<dyn FnMut(&Path)> {
+            let mut done = false;
+            let other = file.with_file_name("other-link");
+            Box::new(move |path: &Path| {
+                if !done {
+                    done = true;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    fs::hard_link(path, &other).unwrap();
+                    fs::remove_file(&other).unwrap();
+                }
+            })
+        };
+        // Without the retry the read fails.
+        hook(link_once(&file));
+        let error =
+            hash_file_from(&file, fs::symlink_metadata(&file).unwrap(), false, false).unwrap_err();
+        assert!(error.ends_with(CHANGED_WHILE_READ), "{error}");
+        hook(link_once(&file));
+        let (found, _) = hash_linked_file(&file, fs::symlink_metadata(&file).unwrap()).unwrap();
+        assert_eq!(found, digest(b"layer bytes"));
+        // Grown during the read: no second read.
+        hook(Box::new(|path: &Path| {
+            let mut handle = OpenOptions::new().append(true).open(path).unwrap();
+            handle.write_all(b"!").unwrap();
+        }));
+        let error = hash_linked_file(&file, fs::symlink_metadata(&file).unwrap()).unwrap_err();
+        assert!(error.ends_with(CHANGED_WHILE_READ), "{error}");
+        // The same size, the mtime restored: read again, the new bytes.
+        fs::write(&file, b"layer bytes").unwrap();
+        let mut done = false;
+        hook(Box::new(move |path: &Path| {
+            if !done {
+                done = true;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let mtime = fs::symlink_metadata(path).unwrap().modified().unwrap();
+                fs::write(path, b"other bytes").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(mtime)
+                    .unwrap();
+            }
+        }));
+        let (found, _) = hash_linked_file(&file, fs::symlink_metadata(&file).unwrap()).unwrap();
+        assert_eq!(found, digest(b"other bytes"));
+        READ_HOOK.with(|hook| *hook.borrow_mut() = None);
+    }
+
     #[test]
     fn tree_links_count_replaced_tree_files_as_modified_unless_identical() {
         let fixture = Fixture::new();

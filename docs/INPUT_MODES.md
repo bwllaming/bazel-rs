@@ -134,6 +134,18 @@ hardlinked it under `standalone`, or `chmod`ed and restored it) is accepted
 when the file still holds the keyed content and mode, hashed anew
 (`StagedFile::live`; repository tree links keep accepting a replaced file
 with the keyed content: a republished tree replaces every inode).
+Hashing such a file (a repository tree file or a live source, at staging
+and in the check) is keyed by its change time, which another process's
+link() or unlink() moves without touching the bytes: bazel_lib's
+copy_to_directory with `hardlink = "on"` (rules_oci's pulled image layouts)
+links the tree files into its output while the same action of another
+configuration reads them (B97: `changed while it was being read` or `was
+modified during execution` on aspect-bazel-examples' ubuntu layout). A read
+during which only the change time moved — the inode, size, modification
+time and mode unchanged — is repeated (up to ten reads, `hash_linked_file`);
+only a read during which the change time stayed put gives a digest, so a
+same-size rewrite that restored the modification time is read anew, never
+taken for the old bytes.
 
 **Sandboxed spawns** (review F2). The Landlock sandbox lets a spawn write
 `/tmp`, its TMPDIR, `/dev`, `/dev/shm`, TEST_TMPDIR and every
