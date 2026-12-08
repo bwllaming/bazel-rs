@@ -1017,6 +1017,23 @@ impl EmbeddedPaths {
         self.found
     }
 
+    /// An empty scan for the same store and repository: one per thread of
+    /// a tree hashed side by side, [`Self::merge`]d back afterwards (what a
+    /// scan finds is a set and a flag, the same in any order).
+    pub fn fork(&self) -> Self {
+        Self {
+            needle: self.needle.clone(),
+            own: self.own.clone(),
+            found: Embedded::default(),
+        }
+    }
+
+    /// Take in what a [`Self::fork`] found.
+    pub fn merge(&mut self, other: Self) {
+        self.found.self_referencing |= other.found.self_referencing;
+        self.found.refs.extend(other.found.refs);
+    }
+
     fn classify(&mut self, tail: &[u8]) {
         if let Some(rest) = tail
             .strip_prefix(SLOTS.as_bytes())

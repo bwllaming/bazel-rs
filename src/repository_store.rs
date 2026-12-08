@@ -2201,9 +2201,13 @@ where
     // tools write into it, as into genuine's `external/<name>`) and only
     // its published copy is sealed.
     if matches!(class, crate::repository_slots::SlotClass::Ordinary) {
+        let _span = crate::timeline::span("seal", || stage_key.to_owned());
         seal_below(&slot)?;
     }
-    let (files, encoded_snapshot) = published_content(files)?;
+    let (files, encoded_snapshot) = {
+        let _span = crate::timeline::span("published-content", || stage_key.to_owned());
+        published_content(files)?
+    };
     let mut digest = Sha256::new();
     digest.update(PROFILE.as_bytes());
     digest.update([0]);
@@ -2319,6 +2323,7 @@ where
                 copy
             }
         };
+        let _span = crate::timeline::span("install", || stage_key.to_owned());
         let encoded = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
         // Prepare metadata before replacing anything.
         let mut metadata_stage = tempfile::NamedTempFile::new_in(&manifests)
@@ -2377,6 +2382,7 @@ where
         Some(taint),
     ) = (&probe, executed_taint.take())
     {
+        let _span = crate::timeline::span("reprobe", || stage_key.to_owned());
         taint.reprobe(
             cache,
             stage_key,
@@ -2982,12 +2988,8 @@ fn read_opened(path: &Path) -> Result<Vec<u8>, Unread> {
     Ok(bytes)
 }
 
-/// SHA-256 and size of a regular file, hashed incrementally (constant memory).
-fn hash_stable(path: &Path) -> Result<(u64, String), String> {
-    hash_scanned(path, None)
-}
-
-/// [`hash_stable`], the same bytes also searched with `scan`.
+/// SHA-256 and size of a regular file, hashed incrementally (constant
+/// memory), the same bytes also searched with `scan`.
 fn hash_scanned(
     path: &Path,
     scan: Option<&mut crate::repository_slots::EmbeddedPaths>,
@@ -3294,14 +3296,75 @@ fn verify_snapshot_at(
                 .count() as u64,
         });
     }
-    fn visit(
+    /// A regular file the walk could not trust by its fingerprint: hashed
+    /// after the walk ([`hash_files`]), side by side for many.
+    struct ToHash<'e> {
+        name: String,
+        file: AtFile,
+        want: &'e Entry,
+        current: StatFingerprint,
+    }
+    /// How the walk ended: every entry visited, or at the first mismatch or
+    /// failure (the serial walk's early returns).
+    enum Walk {
+        Matched,
+        Mismatch,
+        Failed(String),
+    }
+    /// A directory opened for hashing: its path, its identity (device,
+    /// inode) when the walk looked at it, and the opened one's.
+    struct Opened {
+        path: PathBuf,
+        walked: (u64, u64),
+        opened: (u64, u64),
+    }
+    fn identity_of(metadata: &fs::Metadata) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    }
+    /// A directory of the walk, opened only once a file in it is to be
+    /// hashed (a warm verification trusts most files by their fingerprints
+    /// and opens nothing); each opened one is checked again after the
+    /// hashing (`directories`).
+    struct Directory {
+        path: PathBuf,
+        metadata: fs::Metadata,
+        opened: std::cell::OnceCell<std::sync::Arc<std::os::fd::OwnedFd>>,
+    }
+    impl Directory {
+        fn open(
+            &self,
+            directories: &mut Vec<Opened>,
+        ) -> Result<&std::sync::Arc<std::os::fd::OwnedFd>, String> {
+            if let Some(opened) = self.opened.get() {
+                return Ok(opened);
+            }
+            let opened = open_directory_at(None, &self.path)?;
+            let identity = rustix::fs::fstat(&opened)
+                // (The types differ by platform: i32 and u64 on macOS.)
+                .map(
+                    #[allow(clippy::unnecessary_cast)]
+                    |stat| (stat.st_dev as u64, stat.st_ino as u64),
+                )
+                .map_err(|error| std::io::Error::from(error).to_string())?;
+            directories.push(Opened {
+                path: self.path.clone(),
+                walked: identity_of(&self.metadata),
+                opened: identity,
+            });
+            Ok(self.opened.get_or_init(|| std::sync::Arc::new(opened)))
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn visit<'e>(
         root: &Path,
         path: &Path,
-        expected: &BTreeMap<String, Entry>,
+        parent: Option<&Directory>,
+        expected: &'e BTreeMap<String, Entry>,
         seen: &mut std::collections::BTreeSet<String>,
         start: std::time::SystemTime,
-        refreshed: &mut BTreeMap<String, StatFingerprint>,
-        hashed: &mut u64,
+        to_hash: &mut Vec<ToHash<'e>>,
+        directories: &mut Vec<Opened>,
     ) -> Result<bool, String> {
         let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         let name = path
@@ -3331,15 +3394,21 @@ fn verify_snapshot_at(
             if !want.directory || mode_of(&before)? != want.mode {
                 return Ok(false);
             }
+            let directory = Directory {
+                path: path.to_path_buf(),
+                metadata: before,
+                opened: std::cell::OnceCell::new(),
+            };
             for child in fs::read_dir(path).map_err(|e| e.to_string())? {
                 if !visit(
                     root,
                     &child.map_err(|e| e.to_string())?.path(),
+                    Some(&directory),
                     expected,
                     seen,
                     start,
-                    refreshed,
-                    hashed,
+                    to_hash,
+                    directories,
                 )? {
                     return Ok(false);
                 }
@@ -3361,46 +3430,91 @@ fn verify_snapshot_at(
         if trusted {
             return Ok(true);
         }
-        timing::PHASES
-            .files_hashed
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *hashed += 1;
-        let (_, sha256) = hash_stable(path)?;
-        if sha256 != want.sha256 {
-            return Ok(false);
-        }
-        // Hash matched: refresh the fingerprint (review R3) when the
-        // current stat is settled relative to THIS verify's start, so an
-        // external ctime bump (chmod/backup) doesn't re-hash forever.
-        if racy_safe(&current, start) && want.stat != Some(current) {
-            refreshed.insert(name, current);
-        }
+        // Hashed after the walk, in this order.
+        let directory = parent.map(|parent| parent.open(directories)).transpose()?;
+        to_hash.push(ToHash {
+            name,
+            file: AtFile::new(directory, path)?,
+            want,
+            current,
+        });
         Ok(true)
     }
     required_directory(root)?;
     let mut seen = std::collections::BTreeSet::new();
-    let mut refreshed = BTreeMap::new();
-    let mut hashed = 0;
-    if !visit(
+    let mut to_hash = Vec::new();
+    let mut directories = Vec::new();
+    let walk = match visit(
         root,
         root,
+        None,
         expected,
         &mut seen,
         start,
-        &mut refreshed,
-        &mut hashed,
-    )? {
-        return Ok(Verified {
+        &mut to_hash,
+        &mut directories,
+    ) {
+        Ok(true) => Walk::Matched,
+        Ok(false) => Walk::Mismatch,
+        Err(error) => Walk::Failed(error),
+    };
+    // The files queued before the walk ended, in walk order: the serial
+    // walk hashed each where it met it, so a hash that fails or differs
+    // decides before anything the walk met after it.
+    let at: Vec<&AtFile> = to_hash.iter().map(|file| &file.file).collect();
+    let mut refreshed = BTreeMap::new();
+    let mut hashed = 0;
+    let results = hash_files(&at, None);
+    // A directory the walk opened that is no longer the one at its path
+    // (replaced while its files were read by its descriptor) is no match:
+    // the files read are not the tree's.
+    let replaced = || {
+        directories.iter().any(|directory| {
+            // (Opened by its path after the walk's look: the same one, and
+            // still the one at its path.)
+            directory.opened != directory.walked
+                || fs::symlink_metadata(&directory.path)
+                    .map_or(true, |now| identity_of(&now) != directory.walked)
+        })
+    };
+    for (file, result) in to_hash.iter().zip(results) {
+        timing::PHASES
+            .files_hashed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        hashed += 1;
+        let (_, sha256) = result?;
+        if sha256 != file.want.sha256 {
+            return Ok(Verified {
+                matched: false,
+                refreshed: BTreeMap::new(),
+                hashed,
+            });
+        }
+        // Hash matched: refresh the fingerprint (review R3) when the
+        // current stat is settled relative to THIS verify's start, so an
+        // external ctime bump (chmod/backup) doesn't re-hash forever.
+        if racy_safe(&file.current, start) && file.want.stat != Some(file.current) {
+            refreshed.insert(file.name.clone(), file.current);
+        }
+    }
+    match walk {
+        Walk::Failed(error) => Err(error),
+        Walk::Mismatch => Ok(Verified {
             matched: false,
             refreshed: BTreeMap::new(),
             hashed,
-        });
+        }),
+        Walk::Matched if hashed > 0 && replaced() => Ok(Verified {
+            matched: false,
+            refreshed: BTreeMap::new(),
+            hashed,
+        }),
+        Walk::Matched => Ok(Verified {
+            matched: seen.len() == expected.len(),
+            refreshed,
+            hashed,
+        }),
     }
-    Ok(Verified {
-        matched: seen.len() == expected.len(),
-        refreshed,
-        hashed,
-    })
 }
 
 fn mode_of(metadata: &fs::Metadata) -> Result<u32, String> {
@@ -4102,6 +4216,16 @@ fn snapshot(root: &Path) -> Result<BTreeMap<String, Entry>, String> {
 
 /// [`snapshot`], searching every file's bytes (as they are hashed) and every
 /// link target with `scan`.
+///
+/// The walk (names, types, modes, links, directories) is serial; the
+/// regular files' bytes are hashed afterwards, side by side for a big tree
+/// ([`hash_files`]: a cold run's freshly extracted archives, hashed on the
+/// critical path when their repository is published and again by the
+/// re-probe, docs/REPOSITORY_SLOTS.md "Hashing side by side"). The result
+/// is the serial walk's: the same entries, the first failure in walk order
+/// (a file's hash failing before a later walk failure is reported, as the
+/// serial walk hashed it first), and every directory checked unchanged
+/// after its files were read.
 fn snapshot_scanned(
     root: &Path,
     mut scan: Option<&mut crate::repository_slots::EmbeddedPaths>,
@@ -4109,12 +4233,22 @@ fn snapshot_scanned(
     // Recording moment for fingerprint settling (review R3): taken once
     // before the walk; files younger than the racy margin get no stat.
     let recorded_at = std::time::SystemTime::now();
+    /// What the walk leaves for after it: the regular files to hash (by
+    /// name and path) and the directories to check unchanged once they are
+    /// read.
+    #[derive(Default)]
+    struct Pending {
+        files: Vec<(String, AtFile)>,
+        directories: Vec<(PathBuf, fs::Metadata)>,
+    }
     fn visit(
         root: &Path,
         path: &Path,
+        parent: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
         files: &mut BTreeMap<String, Entry>,
         recorded_at: std::time::SystemTime,
         scan: &mut Option<&mut crate::repository_slots::EmbeddedPaths>,
+        pending: &mut Pending,
     ) -> Result<(), String> {
         let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         let name = path
@@ -4163,7 +4297,7 @@ fn snapshot_scanned(
             );
             return Ok(());
         }
-        let mut entry = Entry {
+        let entry = Entry {
             directory: before.is_dir(),
             mode: mode(&before)?,
             size: 0,
@@ -4174,22 +4308,31 @@ fn snapshot_scanned(
         };
         if !entry.directory {
             regular_metadata(&before)?;
-            let (size, sha256) = hash_scanned(path, scan.as_deref_mut())?;
-            entry.size = size;
-            entry.sha256 = sha256;
+            // Hashed after the walk ([`hash_files`]), by its name in its
+            // directory.
+            pending
+                .files
+                .push((name.clone(), AtFile::new(parent, path)?));
         }
         let directory = entry.directory;
         files.insert(name, entry);
         if directory {
+            let opened = std::sync::Arc::new(open_directory_at(parent, path)?);
             for child in fs::read_dir(path).map_err(|e| e.to_string())? {
                 visit(
                     root,
                     &child.map_err(|e| e.to_string())?.path(),
+                    Some(&opened),
                     files,
                     recorded_at,
                     scan,
+                    pending,
                 )?;
             }
+            // Checked unchanged once its files are read, too (below).
+            pending
+                .directories
+                .push((path.to_path_buf(), before.clone()));
         }
         if !stable(
             &before,
@@ -4201,8 +4344,250 @@ fn snapshot_scanned(
     }
     required_directory(root)?;
     let mut files = BTreeMap::new();
-    visit(root, root, &mut files, recorded_at, &mut scan)?;
+    let mut pending = Pending::default();
+    let walked = visit(
+        root,
+        root,
+        None,
+        &mut files,
+        recorded_at,
+        &mut scan,
+        &mut pending,
+    );
+    // The files the walk queued before it ended (all of them, or those
+    // before its failure, which the serial walk hashed first).
+    let at: Vec<&AtFile> = pending.files.iter().map(|(_, file)| file).collect();
+    for ((name, _), hashed) in pending.files.iter().zip(hash_files(&at, scan)) {
+        let (size, sha256) = hashed?;
+        if let Some(entry) = files.get_mut(name) {
+            entry.size = size;
+            entry.sha256 = sha256;
+        }
+    }
+    walked?;
+    for (path, before) in &pending.directories {
+        if !stable(
+            before,
+            &fs::symlink_metadata(path).map_err(|e| e.to_string())?,
+        ) {
+            return Err("direct repository changed during snapshot".into());
+        }
+    }
     Ok(files)
+}
+
+/// A regular file of a tree being hashed, by its name in its directory's
+/// descriptor (opened by the walk): reading it resolves one name instead of
+/// every component of its path, which on an overlay filesystem contends on
+/// each component across the hashing threads. `path` names it in errors and
+/// is the fallback without a descriptor (the walk's root itself).
+struct AtFile {
+    directory: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+    name: std::ffi::OsString,
+    path: PathBuf,
+}
+
+impl AtFile {
+    fn new(
+        directory: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
+        path: &Path,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            directory: directory.cloned(),
+            name: path
+                .file_name()
+                .ok_or("direct repository file without a name")?
+                .to_owned(),
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// [`hash_scanned`] of the file: the same checks ([`stream_stable`]'s:
+    /// a regular single-link file whose identity, size, mode and times do
+    /// not change while it is opened and read), on its directory's
+    /// descriptor.
+    fn hash(
+        &self,
+        scan: Option<&mut crate::repository_slots::EmbeddedPaths>,
+    ) -> Result<(u64, String), String> {
+        let Some(directory) = &self.directory else {
+            return hash_scanned(&self.path, scan);
+        };
+        use rustix::fs::{AtFlags, Mode, OFlags};
+        let io = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+        let lstat = || rustix::fs::statat(directory, &self.name, AtFlags::SYMLINK_NOFOLLOW);
+        let before = lstat().map_err(io)?;
+        regular_stat(&before)?;
+        let file = rustix::fs::openat(
+            directory,
+            &self.name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io)?;
+        let opened = rustix::fs::fstat(&file).map_err(io)?;
+        regular_stat(&opened)?;
+        if !stable_stat(&before, &opened) {
+            return Err("direct repository file changed while opening".into());
+        }
+        let mut file = File::from(file);
+        let mut digest = Sha256::new();
+        let copied = match scan {
+            None => std::io::copy(&mut file, &mut digest),
+            Some(paths) => {
+                let mut scanned = paths.file();
+                let copied = std::io::copy(&mut file, &mut Tee(&mut digest, &mut scanned));
+                scanned.finish();
+                copied
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        if copied != before.st_size as u64
+            || !stable_stat(&before, &rustix::fs::fstat(&file).map_err(io)?)
+            || !stable_stat(&before, &lstat().map_err(io)?)
+        {
+            return Err("direct repository file changed while reading".into());
+        }
+        Ok((copied, format!("{:x}", digest.finalize())))
+    }
+}
+
+/// Both sinks of one read: the digest and the store-path scan.
+struct Tee<'a, 'b>(
+    &'a mut Sha256,
+    &'a mut crate::repository_slots::FileScan<'b>,
+);
+
+impl Write for Tee<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        self.1.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The directory at `path` (named in `parent` when the walk has its
+/// descriptor), opened without following a link, for [`AtFile`].
+fn open_directory_at(
+    parent: Option<&std::sync::Arc<std::os::fd::OwnedFd>>,
+    path: &Path,
+) -> Result<std::os::fd::OwnedFd, String> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match (parent, path.file_name()) {
+        (Some(parent), Some(name)) => rustix::fs::openat(parent, name, flags, Mode::empty()),
+        _ => rustix::fs::open(path, flags, Mode::empty()),
+    }
+    .map_err(|error| std::io::Error::from(error).to_string())
+}
+
+/// [`regular_metadata`] of a `stat`.
+fn regular_stat(stat: &rustix::fs::Stat) -> Result<(), String> {
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+        return Err(
+            "direct repository accepts only regular files and directories (no symlinks)".into(),
+        );
+    }
+    if stat.st_nlink != 1 {
+        return Err("hard-linked direct repository files are unsupported".into());
+    }
+    Ok(())
+}
+
+/// [`stable`] of two `stat`s: type and mode, size, modification and change
+/// times, device, inode and link count.
+fn stable_stat(before: &rustix::fs::Stat, after: &rustix::fs::Stat) -> bool {
+    before.st_mode == after.st_mode
+        && before.st_size == after.st_size
+        && before.st_mtime == after.st_mtime
+        && before.st_mtime_nsec == after.st_mtime_nsec
+        && before.st_ctime == after.st_ctime
+        && before.st_ctime_nsec == after.st_ctime_nsec
+        && before.st_dev == after.st_dev
+        && before.st_ino == after.st_ino
+        && before.st_nlink == after.st_nlink
+}
+
+/// At least this many files are hashed side by side ([`hash_files`]).
+const PARALLEL_HASH_FILES: usize = 64;
+
+/// The threads that hash one tree's files side by side.
+fn hash_threads(files: usize) -> usize {
+    if files < PARALLEL_HASH_FILES {
+        return 1;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    cores.min(8).min(files / (PARALLEL_HASH_FILES / 4)).max(1)
+}
+
+/// [`hash_scanned`] of each path, in order, side by side for many files
+/// (each thread scanning with its own [`EmbeddedPaths::fork`], merged into
+/// `scan` afterwards: what a scan finds does not depend on the order).
+/// Every path is hashed, also after one failed (the caller takes the first
+/// failure in order).
+///
+/// [`EmbeddedPaths::fork`]: crate::repository_slots::EmbeddedPaths::fork
+fn hash_files(
+    paths: &[&AtFile],
+    mut scan: Option<&mut crate::repository_slots::EmbeddedPaths>,
+) -> Vec<Result<(u64, String), String>> {
+    let threads = hash_threads(paths.len());
+    if threads <= 1 {
+        return paths
+            .iter()
+            .map(|path| path.hash(scan.as_deref_mut()))
+            .collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::OnceLock<Result<(u64, String), String>>> =
+        paths.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let forks: Vec<Option<crate::repository_slots::EmbeddedPaths>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                let mut fork = scan.as_deref().map(|scan| scan.fork());
+                let (next, results) = (&next, &results);
+                std::thread::Builder::new()
+                    .name("bazel-rs-hash".to_owned())
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(path) = paths.get(index) else {
+                                break;
+                            };
+                            let _ = results[index].set(path.hash(fork.as_mut()));
+                        }
+                        fork
+                    })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| match worker {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(_) => None,
+            })
+            .collect()
+    });
+    if let Some(scan) = scan.as_deref_mut() {
+        for fork in forks.into_iter().flatten() {
+            scan.merge(fork);
+        }
+    }
+    results
+        .into_iter()
+        .zip(paths)
+        .map(|(result, path)| {
+            // Left by threads that could not be spawned: hashed here.
+            result
+                .into_inner()
+                .unwrap_or_else(|| path.hash(scan.as_deref_mut()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -7155,5 +7540,124 @@ mod tests {
                 .unwrap()
                 .is_symlink()
         );
+    }
+
+    /// A tree of `count` files in nested directories (with a link), each
+    /// file's bytes naming it; `store` names the slot of `own` in one late
+    /// file and another tree in an early one (the scan's two findings).
+    #[cfg(unix)]
+    fn many_files(root: &Path, count: usize, store: &Path, own: &str) {
+        for index in 0..count {
+            let directory = root
+                .join(format!("d{}", index % 7))
+                .join(format!("e{}", index % 3));
+            fs::create_dir_all(&directory).unwrap();
+            let mut bytes = format!("file {index}\n").into_bytes();
+            if index == count - 3 {
+                bytes.extend_from_slice(
+                    format!("{}/external/{own}/x\n", store.display()).as_bytes(),
+                );
+            }
+            if index == 5 {
+                bytes.extend_from_slice(
+                    format!("{}/direct/trees/{}\n", store.display(), "a".repeat(64)).as_bytes(),
+                );
+            }
+            fs::write(directory.join(format!("f{index}.txt")), bytes).unwrap();
+        }
+        std::os::unix::fs::symlink("d0/e0/f0.txt", root.join("link")).unwrap();
+    }
+
+    /// orc-cold: a big tree's files are hashed side by side (by name in
+    /// their directory's descriptor, each thread scanning with its own
+    /// fork): the entries and what the scan finds are the serial hashing's.
+    #[cfg(unix)]
+    #[test]
+    fn a_big_tree_hashed_side_by_side_is_the_serial_snapshot() {
+        let temp = temp();
+        let store = temp.path().join("store");
+        let root = temp.path().join("tree");
+        fs::create_dir_all(&root).unwrap();
+        let count = 4 * PARALLEL_HASH_FILES + 5;
+        many_files(&root, count, &store, "+ext+own");
+        assert!(
+            hash_threads(count) > 1
+                || std::thread::available_parallelism().map_or(1, usize::from) == 1
+        );
+        let mut scan = crate::repository_slots::EmbeddedPaths::new(&store, "+ext+own");
+        let files = snapshot_scanned(&root, Some(&mut scan)).unwrap();
+        let found = scan.finish();
+        assert!(found.self_referencing);
+        assert_eq!(
+            found.refs.into_iter().collect::<Vec<_>>(),
+            vec![format!("direct/trees/{}", "a".repeat(64))]
+        );
+        let regular: Vec<_> = files
+            .iter()
+            .filter(|(_, entry)| !entry.directory && entry.symlink.is_none())
+            .collect();
+        assert_eq!(regular.len(), count);
+        for (name, entry) in regular {
+            let bytes = fs::read(root.join(name)).unwrap();
+            assert_eq!(entry.size, bytes.len() as u64, "{name}");
+            assert_eq!(
+                entry.sha256,
+                format!("{:x}", Sha256::digest(&bytes)),
+                "{name}"
+            );
+            // The serial hash of the same file.
+            assert_eq!(
+                hash_scanned(&root.join(name), None).unwrap(),
+                (entry.size, entry.sha256.clone())
+            );
+        }
+        assert_eq!(files["link"].symlink.as_deref(), Some("d0/e0/f0.txt"));
+        // Without the scan, the same entries.
+        assert_eq!(snapshot(&root).unwrap(), files);
+    }
+
+    /// orc-cold: a verification hashing many files side by side decides as
+    /// the serial one did: a match refreshes every settled fingerprint, one
+    /// file whose bytes differ (same size) is a mismatch, and the files are
+    /// counted as hashed up to the one that decides.
+    #[cfg(unix)]
+    #[test]
+    fn a_verification_hashing_side_by_side_decides_as_the_serial_one() {
+        let temp = temp();
+        let store = temp.path().join("store");
+        let root = temp.path().join("tree");
+        fs::create_dir_all(&root).unwrap();
+        let count = 4 * PARALLEL_HASH_FILES;
+        many_files(&root, count, &store, "+ext+own");
+        // Recorded without fingerprints: every file is hashed.
+        let expected: BTreeMap<String, Entry> = snapshot(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(name, mut entry)| {
+                entry.stat = None;
+                (name, entry)
+            })
+            .collect();
+        let settled = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let outcome = verify_snapshot_at(&root, &expected, VerifyMode::Stat, settled).unwrap();
+        assert!(outcome.matched);
+        assert_eq!(outcome.hashed, count as u64);
+        assert_eq!(outcome.refreshed.len(), count);
+        // One file rewritten with other bytes of its size.
+        let changed = expected
+            .keys()
+            .find(|name| name.ends_with("/f100.txt"))
+            .unwrap()
+            .clone();
+        let size = fs::metadata(root.join(&changed)).unwrap().len() as usize;
+        fs::write(root.join(&changed), vec![b'z'; size]).unwrap();
+        let outcome = verify_snapshot_at(&root, &expected, VerifyMode::Stat, settled).unwrap();
+        assert!(!outcome.matched);
+        assert!(outcome.refreshed.is_empty());
+        assert!(outcome.hashed >= 1 && outcome.hashed <= count as u64);
+        // A missing file is a mismatch before anything is hashed.
+        fs::remove_file(root.join(&changed)).unwrap();
+        let outcome = verify_snapshot_at(&root, &expected, VerifyMode::Stat, settled).unwrap();
+        assert!(!outcome.matched);
     }
 }
