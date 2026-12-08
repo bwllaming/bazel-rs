@@ -266,6 +266,27 @@ B34 since java-pathmap):
   analysis agrees with the snapshot (9,859 actions, 14 `map_each`
   functions, 10 distinct).
 
+- **parity-b96 (2026-12-08):** B96 fixed (an action's `repr()`), and
+  rules_kotlin's KSP2 outputs and aspect-bazel-examples' `test_container`
+  investigated: genuine nondeterminism (C8: the KSP2 worker's class-loader
+  cache in genuine's one multiplex process) and the fallback sandbox's
+  network denial (C9, intended). The rerun of aspect-bazel-examples found
+  B97 (a flaky `was modified during execution` of rules_oci's pulled
+  layout, built in two configurations at once), fixed on the branch. The
+  three projects were rerun with the same harness (all phases, `--jobs=8`,
+  every common output hashed) on the branch's release build (protobuf at
+  ceb3a514, before B97's fix; the other two at 8f42ecbd): protobuf 21 → 20
+  hash differences (`test_compile_override_progress_message.sh` matches),
+  rules_kotlin differing → cosmetic (its 7 hash differences: 3 KSP srcjars'
+  entry mtimes, C7; `coffee_lib`'s adapter source and the 3 jars built from
+  it, C8; genuine gave `coffee_lib` the 1.17 style this time,
+  `ksp_mixed_resources_multiple_plugins` in parity-b95), aspect-bazel-examples
+  unchanged (the same 157,188 / 1,898 / 0 / 1,187; its first rerun, before
+  B97's fix, failed `build` on the layout, and 20 qwik bundle names
+  differed with it). `test_container` passes on bazel-rs with
+  `--sandbox_default_allow_network` (on the kept state). Counts with these
+  rows: identical 30, same failure 9, cosmetic 18, differing 7, blocked 0.
+
 Times are wall seconds: genuine (g) against bazel-rs (rs); † marks a
 non-zero exit. Rows are grouped by class. "vs corpus-rerun2" compares
 with that run's latest row (the five parity-b95 rows: with corpus-rerun3's).
@@ -328,14 +349,14 @@ with that run's latest row (the five parity-b95 rows: with corpus-rerun3's).
 | with_cfg-examples | cosmetic only | unchanged | 31.2 / 24.5 | 4.2 / 0.5 / 0.1 | 10.1 / 6.3 | 1728 / 1078 | 213, 31, 0, 0 | PASSED:20 / same | 194 | C2 |
 | yalantinglibs | cosmetic only | unchanged | 12.0 / 7.2 | 3.3 / 0.3 / 0.2 | 82.3† / 64.5† | 756 / 236 | 128, 4, 0, 0 | FAILED TO BUILD:1 PASSED:2 SKIPPED:2 / same | 16 | C5 |
 | rules_java | cosmetic only | better: B94 fixed (parity-b95) | 24.8 / 26.8 | 4.7 / 0.3 / 0.2 | 8.6 / 4.9 | 1635 / 1766 | 1021, 14, 0, 0 | PASSED:321 / same | 1278 | C2 |
+| rules_kotlin | cosmetic only | reclassified: the KSP2 outputs are C8 (parity-b96; this row is its rerun) | 38.0 / 41.6 | 4.9 / 0.5 / 0.2 | 61.6 / 67.7 | 2336 / 1241 | 2235, 1116, 0, 7 | PASSED:268 / same | 1319 | C2, C7, C8 |
 | flatbuffers | differing | unchanged | 16.5† / 7.0† | 3.9† / 0.3† / 0.5† | 3.1† / 0.5† | 871 / 196 | 0, 0, 0, 0 | — | 91 | B82 |
 | rules_jvm_external-simple | differing | unchanged | 60.8† / 34.5† | 4.2† / 0.4† / 2.0† | 4.5† / 2.0† | 1622 / 560 | 0, 0, 0, 0 | — | 2 | B47 |
 | rules_pkg | differing | unchanged (b34-modes after its review, 2026-12-06; this row is its run) | 21.9 / 17.2 | 3.8 / 0.3 / 0.2 | 99.6† / 91.8† | 1284 / 577 | 955, 1, 0, 4 | FAILED:1 PASSED:104 SKIPPED:19 / FAILED:2 PASSED:103 SKIPPED:19 | 597 | B34 (sources below `/tmp`, sandboxed), C5, C7 |
 | rules_py | differing | better: P8 fixed (p8-snapshot); b34-modes before its review (2026-12-05, this row's run) | 43.3 / 68.0 | 8.3 / 1.0 / 0.4 | 202.5 / 241.0 | 4014 / 6044 | 4004, 0, 0, 4 | FAILED:2 PASSED:413 / same | 7996 | B34 (sources below `/tmp`, sandboxed; see notes), C7 |
 | rules_python-bzlmod | differing | b34-modes before its review (2026-12-05, this row's run): source entries matched | 45.4 / 32.9 | 4.9 / 0.5 / 0.3 | 45.5 / 38.9 | 1975 / 2580 | 319, 0, 0, 2 | PASSED:31 / same | 176 | B34 (repository modes and links: by design; sources below `/tmp`, sandboxed) |
-| protobuf | differing | better: B93 fixed (parity-b95) | 42.0† / 45.9† | 7.9† / 0.7† / 14.8† | 532.3† / 561.5† | 2491 / 2786 | 19843, 21244, 0, 21 | — | 3411 | B96, B34, C2, C5, C7 |
-| rules_kotlin | differing | better: B92 fixed (parity-b95) | 30.6 / 35.0 | 5.1 / 0.5 / 0.2 | 63.9 / 58.6 | 2207 / 1420 | 2235, 1116, 0, 6 | PASSED:268 / same | 1319 | KSP2 output, C2, C7 |
-| aspect-bazel-examples | differing | better: B78 fixed (b78-external; this row is its rerun): builds, 686 more outputs and 5 more tests | 126.6 / 98.6 | 6.3 / 0.7 / 0.6 | 142.5 / 160.1 | 2421 / 2061 | 157188, 1898, 0, 1187 | FAILED:2 PASSED:32 / FAILED:1 PASSED:33 | 6834 | C2, C4, C7, `test_container` |
+| protobuf | differing | better: B96 fixed (parity-b96; this row is its rerun, all phases) | 44.2† / 46.3† | 7.0† / 0.9† / 13.3† | 538.3† / 560.9† | 2644 / 2435 | 19843, 21244, 0, 20 | — | 3411 | B34, C2, C5, C7 |
+| aspect-bazel-examples | differing | unchanged (parity-b96 rerun with B97 fixed; `test_container` classified C9) | 147.7 / 99.9 | 6.2 / 1.0 / 0.5 | 145.0 / 161.4 | 2073 / 1942 | 157188, 1898, 0, 1187 | FAILED:2 PASSED:32 / FAILED:1 PASSED:33 | 6834 | C2, C4, C7, C9 |
 
 Notes:
 
@@ -346,7 +367,7 @@ Notes:
   the same 13,480 actions; all 19,201 `bazel-bin` files identical.
 - **protobuf:** the 22 hash differences: B93 (`php/build_extension.repo_mapping`,
   fixed on parity-b95: 21 left), B96 (`bazel/tests/test_compile_override_progress_message.sh`, the
-  generated analysis test that fails on bazel-rs), B34 (the
+  generated analysis test that fails on bazel-rs; fixed on parity-b96: 20 left), B34 (the
   `*_mvn-lib-resources.jar` entries' modes, 0444 against 0644) and C7
   (bnd's `Bnd-LastModified` in 12 `*_bundle`/`*_mvn-*` jars,
   `php/package.xml`'s `<time>`, the sdist and PECL tarballs' mtimes).
@@ -373,7 +394,12 @@ Notes:
   manifests: 1,187 left); the rest were not listed. Genuine fails 3 tests
   now: the two Angular tests and `//rails_api:cache_controller_test`, all
   three passing on bazel-rs (environment, not investigated); bazel-rs's
-  `//oci_python_image/hello_world:test_container` fails as before.
+  `//oci_python_image/hello_world:test_container` fails as before: C9
+  (parity-b96: testcontainers' TCP connection to its Ryuk container is
+  denied by the fallback sandbox under the project's
+  `--nosandbox_default_allow_network`; it passes with
+  `--sandbox_default_allow_network`). In parity-b96's rerun genuine failed
+  the two Angular tests; `cache_controller_test` passed on both.
 - **B34 and the corpus's location.** b34-modes stages settled sources as
   links to the live file (docs/INPUT_MODES.md). Its first run (2026-12-05,
   fc63c6ac) made rules_pkg (`pkg_tar_test` passed; the `preserve_mode` and
@@ -1034,7 +1060,7 @@ bugs first, ranked by the projects they affect in it; the "status" column
 says where each was found or fixed. B59–B71 are from the second batch
 (corpus-expand), B72–B79 from its reruns, B80–B81 from parity-small, B82
 from corpus-rerun2, B83–B84 from path-mapping, B85–B88 from parity-b83,
-B89–B91 from parity-b87, B92–B96 from corpus-rerun3. corpus-rerun3 (the
+B89–B91 from parity-b87, B92–B96 from corpus-rerun3, B97 from parity-b96. corpus-rerun3 (the
 released 0.5.7, all 64 projects, 2026-12-02, every output hashed) found no
 regression and left every open bug below as it was: B34 (4 projects now:
 rules_python-bzlmod, rules_pkg, rules_py, protobuf), B78 (1), B47 and B82
@@ -2538,7 +2564,7 @@ identically, 16 differ only cosmetically, 9 differ, 1 is blocked.
    below `/tmp` keeps blobs under `sandboxed`); repository files' modes a
    known difference by design (rules_python-bzlmod's zipapp;
    docs/INPUT_MODES.md).
-6. Smaller: B92 (genquery `buildfiles()`; fixed on parity-b95), B96 (`repr()` of an action),
+6. Smaller: B92 (genquery `buildfiles()`; fixed on parity-b95), B96 (`repr()` of an action; fixed on parity-b96),
    then B82 and B47 (where genuine fails too).
 7. Not investigated: rules_kotlin's KSP2 output (identical command lines;
    probably the multiplex worker's state), rules_py's test execution (about
