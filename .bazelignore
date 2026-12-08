@@ -7,6 +7,7 @@
 artifacts
 bazel-rs-out
 target
+tests/fixtures/action_repr/workspace
 tests/fixtures/action_tmpdir/workspace
 tests/fixtures/analysis_tests/workspace
 tests/fixtures/aquery/depsets
@@ -144,6 +145,7 @@ tests/fixtures/module_overrides/git
 tests/fixtures/module_overrides/repo_override
 tests/fixtures/module_print/registry
 tests/fixtures/module_print/workspace
+tests/fixtures/native_aspect_immutable/workspace
 tests/fixtures/native_aspects/workspace
 tests/fixtures/native_rules
 tests/fixtures/nobuild/published_workspace
