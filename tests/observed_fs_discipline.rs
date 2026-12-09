@@ -47,6 +47,10 @@ const ALLOWED_MODULES: &[&str] = &[
     // markers, copies; never an input of planning (the snapshot names
     // trees only, docs/REPOSITORY_SLOTS.md).
     "repository_slots",
+    // The bytecode the store compiles into an interpreter tree before it
+    // publishes it (docs/PYTHON_BYTECODE.md): it reads the unpublished
+    // slot only, and what it adds is part of the tree the store verifies.
+    "python_bytecode",
     "builtin_tools",
     "patching",
     "repository_ctx",
