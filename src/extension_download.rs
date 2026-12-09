@@ -1405,7 +1405,9 @@ pub(crate) mod tests {
     /// A loopback listener whose accept queue is full: the kernel drops
     /// every further SYN, so a connect neither succeeds nor is refused
     /// until the client's timeout (a host that never answers, without the
-    /// network). Keep the returned sockets alive while connecting.
+    /// network). Keep the returned sockets alive while connecting. Linux
+    /// only: macOS's TCP stack answers or resets past a full accept queue.
+    #[cfg(target_os = "linux")]
     pub(crate) fn blackhole() -> (Url, std::net::TcpListener, Vec<std::net::TcpStream>) {
         use std::os::fd::AsRawFd;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1436,6 +1438,7 @@ pub(crate) mod tests {
     /// connect timeout (doubling, capped) and the next follows at once:
     /// 100 + 200 + 400 + 800 + 800 ms here, where a fixed maximum would
     /// take 4 s; the failure is Bazel's "Connect timed out".
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_host_that_never_answers_is_given_up_on_after_the_doubling_timeouts() {
         let (url, _listener, _fillers) = blackhole();
