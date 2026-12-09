@@ -382,7 +382,16 @@ the logs are in `/tmp/opencode/w/corpus-rerun4-scratch` on the host.
   timestamp-validated `.pyc` files shipped in an archive are stale (P9),
   `make`, `tar --newer`.
 - **P9: CPython cannot cache bytecode in the sealed repository trees**
-  (options analyzed in docs/PYTHON_BYTECODE.md; none implemented yet).
+  (options analyzed in docs/PYTHON_BYTECODE.md). **Fixed on p9-pyc
+  (2026-12-09), option (a2):** a published interpreter tree gets its
+  `lib/python3.N` bytecode compiled in as derived manifest entries
+  (outside the identity, verified, never uploaded). Repro after: 20
+  startups 1.19–1.43 s (before 6.09–6.32 s; genuine 1.51 s), `-X
+  importtime` of asyncio 145–217 ms; rules_py's `unpack_test` 4.6–4.7 s
+  (before 15.2–15.4 s; genuine 4.5 s). The archive's three stale
+  `encodings/` pycs stay (content). rules_python 2.x links `__pycache__`
+  outside the tree itself (`/tmp/rules_python_pycache`) and is left
+  alone.
   Genuine's repository directories are writable, so the first Python
   process of a hermetic rules_python toolchain writes `__pycache__/*.pyc`
   into the toolchain's `lib/` (109 files after one test) and later processes
@@ -2048,7 +2057,8 @@ grpc and OpenROAD run no `test` phase.
   No project's bazel-rs peak grew by more than 10%; twelve fell by more
   (rules_py −2.1 GB, OpenROAD −0.9 GB, rules_java, rules_cc, rules_zig,
   with_cfg-examples −0.2–0.3 GB each).
-- **P9 (corpus-rerun4): Python bytecode in sealed repository trees.** See
+- **P9 (corpus-rerun4): Python bytecode in sealed repository trees.**
+  Fixed on p9-pyc (option a2; unpack_test 15.4 → 4.6 s, genuine 4.5). See
   "New bugs (corpus-rerun4)": every process of a hermetic rules_python
   interpreter compiles its stdlib imports from source (20 interpreter
   startups 6.0 against 1.5 s; rules_py's `unpack_test` 15.8 against 4.5 s).
