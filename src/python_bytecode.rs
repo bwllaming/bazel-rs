@@ -195,15 +195,17 @@ pub fn detect<'a>(root: &Path, entries: impl IntoIterator<Item = Listed<'a>>) ->
 
 /// Whether the file at `path` starts like an executable this host runs: an
 /// ELF of this architecture (Linux), a thin Mach-O of this architecture
-/// (macOS); with [`KNOB`] `scripts`, also a `#!` script.
+/// (macOS); with [`KNOB`] `scripts` (and in the library's own tests), also
+/// a `#!` script.
 fn host_executable(path: &Path) -> bool {
     let mut header = [0u8; 20];
     let read = std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header));
     if read.is_err() {
-        return knob("scripts") && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!"));
+        return (knob("scripts") || cfg!(test))
+            && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!"));
     }
     if header.starts_with(b"#!") {
-        return knob("scripts");
+        return knob("scripts") || cfg!(test);
     }
     native_header(&header)
 }

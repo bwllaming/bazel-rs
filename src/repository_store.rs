@@ -8061,4 +8061,263 @@ mod tests {
             }
         }
     }
+
+    /// A stand-in CPython (crate::python_bytecode accepts `#!` scripts in
+    /// the library's tests): writes `stand-in pyc <source>` as the cache file
+    /// of every source it is given, unless `marker` exists, then `action`
+    /// (shell) instead.
+    fn stand_in(marker: &Path, action: &str) -> String {
+        format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nif [ -e '{}' ]; then {action}; fi\n\
+             tr '\\000' '\\n' | while IFS= read -r src; do\n  \
+             dir=${{src%/*}}; base=${{src##*/}}\n  mkdir -p \"$dir/__pycache__\"\n  \
+             printf 'stand-in pyc %s\\n' \"$src\" > \"$dir/__pycache__/${{base%.py}}.cpython-313.pyc\"\n\
+             done\n",
+            marker.display()
+        )
+    }
+
+    /// An interpreter tree in rules_python's layout with `interpreter` as
+    /// its `bin/python3.13`.
+    fn interpreter_tree(stage: &Path, interpreter: &str) -> Result<Vec<u8>, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let lib = stage.join("lib/python3.13");
+        fs::create_dir_all(lib.join("json")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(stage.join("bin")).map_err(|e| e.to_string())?;
+        fs::write(lib.join("os.py"), b"sep = '/'\n").map_err(|e| e.to_string())?;
+        fs::write(lib.join("json/__init__.py"), b"").map_err(|e| e.to_string())?;
+        fs::write(lib.join("README.txt"), b"not a source\n").map_err(|e| e.to_string())?;
+        let python = stage.join("bin/python3.13");
+        fs::write(&python, interpreter).map_err(|e| e.to_string())?;
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        Ok(b"inputs".to_vec())
+    }
+
+    fn derived_names(manifest: &Manifest) -> Vec<&str> {
+        manifest
+            .files
+            .iter()
+            .filter(|(_, entry)| entry.derived)
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    /// P9 (a2, docs/PYTHON_BYTECODE.md): an interpreter tree's bytecode is
+    /// compiled in before it is sealed and recorded as derived entries:
+    /// outside the identity (the same tree without bytecode — a failed
+    /// compile — has the same identity), sealed, verified (a tampered,
+    /// removed or extra pyc is a mismatch: the next call executes again and
+    /// compiles anew), and kept when the same identity is executed again.
+    #[test]
+    fn interpreter_bytecode_is_derived_outside_the_identity_and_verified() {
+        let cache = temp();
+        let marker = cache.path().join("fail");
+        let script = stand_in(&marker, "exit 1");
+        let (tree, _) =
+            publish(cache.path(), b"", |stage| interpreter_tree(stage, &script)).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap()).unwrap();
+        assert_eq!(
+            derived_names(&manifest),
+            [
+                "lib/python3.13/__pycache__",
+                "lib/python3.13/__pycache__/os.cpython-313.pyc",
+                "lib/python3.13/json/__pycache__",
+                "lib/python3.13/json/__pycache__/__init__.cpython-313.pyc",
+            ]
+        );
+        let pyc = tree.join("lib/python3.13/json/__pycache__/__init__.cpython-313.pyc");
+        assert_eq!(
+            fs::read(&pyc).unwrap(),
+            b"stand-in pyc lib/python3.13/json/__init__.py\n"
+        );
+        let entry = &manifest.files["lib/python3.13/json/__pycache__/__init__.cpython-313.pyc"];
+        assert_eq!((entry.mode, entry.unsealed), (0o444, Some(0o644)));
+        assert_eq!(manifest.files["lib/python3.13/__pycache__"].mode, 0o555);
+        verify_published_tree(&published_tree(cache.path(), &tree).unwrap()).unwrap();
+        assert!(verify_snapshot(&tree, &manifest.files, VerifyMode::Full).unwrap());
+        // The identity covers the content only: the same tree whose compile
+        // fails (no bytecode at all) is the same publication.
+        fs::write(&marker, b"").unwrap();
+        let other = temp();
+        let (failed, _) =
+            publish(other.path(), b"", |stage| interpreter_tree(stage, &script)).unwrap();
+        assert_eq!(failed.file_name(), tree.file_name());
+        let failed_manifest: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(other.path(), &failed)).unwrap())
+                .unwrap();
+        assert!(derived_names(&failed_manifest).is_empty());
+        assert!(!failed.join("lib/python3.13/__pycache__").exists());
+        assert_eq!(
+            content_view(&failed_manifest.files),
+            content_view(&manifest.files)
+        );
+        assert_ne!(
+            failed_manifest.semantic_digest().unwrap(),
+            manifest.semantic_digest().unwrap()
+        );
+        fs::remove_file(&marker).unwrap();
+        // Warm calls reuse the tree with its bytecode.
+        let (again, status) = publish(cache.path(), b"", |_| panic!("must reuse")).unwrap();
+        assert_eq!((&again, status), (&tree, Publication::Reused));
+        // Tampering with a derived file (content, removal, an extra one) is
+        // a mismatch: the rule executes again and the bytecode is new.
+        type Tamper = fn(&Path);
+        let tampers: [(&str, Tamper); 3] = [
+            ("content", |pyc| fs::write(pyc, b"planted\n").unwrap()),
+            ("missing", |pyc| fs::remove_file(pyc).unwrap()),
+            ("extra", |pyc| {
+                fs::write(pyc.with_file_name("x.cpython-313.pyc"), b"").unwrap()
+            }),
+        ];
+        for (what, tamper) in tampers {
+            tampering(&pyc, || tamper(&pyc));
+            assert!(
+                verify_published_tree(&published_tree(cache.path(), &tree).unwrap()).is_err(),
+                "{what}"
+            );
+            let (again, status) =
+                publish(cache.path(), b"", |stage| interpreter_tree(stage, &script)).unwrap();
+            assert_eq!((&again, status), (&tree, Publication::Executed), "{what}");
+            assert_eq!(
+                fs::read(&pyc).unwrap(),
+                b"stand-in pyc lib/python3.13/json/__init__.py\n",
+                "{what}"
+            );
+            assert!(!pyc.with_file_name("x.cpython-313.pyc").exists());
+            verify_published_tree(&published_tree(cache.path(), &tree).unwrap()).unwrap();
+        }
+        // The same identity executed again keeps the published tree and its
+        // bytecode (here: a compile that would fail is never run).
+        fs::write(&marker, b"").unwrap();
+        let (again, status) = publish_spec(cache.path(), b"spec", b"", false, |stage| {
+            interpreter_tree(stage, &script)
+        })
+        .unwrap();
+        assert_eq!((&again, status), (&tree, Publication::Executed));
+        let kept: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap()).unwrap();
+        assert_eq!(derived_view(&kept.files), derived_view(&manifest.files));
+        no_stages(cache.path());
+        for cache in [cache.path(), other.path()] {
+            crate::repository_ctx::remove_tree(cache).unwrap();
+        }
+    }
+
+    /// [`publish`] of the repository and specification `name`.
+    fn publish_named(
+        cache: &Path,
+        name: &str,
+        provenance: &[u8],
+        run: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<(PathBuf, Publication), String> {
+        materialize(
+            cache,
+            name,
+            name.as_bytes(),
+            provenance,
+            |_, _| Ok(true),
+            |stage| {
+                run(stage).map(|inputs| Executed {
+                    inputs,
+                    recorded: br#"{"version":1}"#.to_vec(),
+                    resolved: Vec::new(),
+                    reproducible: false,
+                })
+            },
+        )
+    }
+
+    /// A compile that writes anything but the expected bytecode publishes
+    /// the tree as the repository left it; one that changes an entry the
+    /// repository produced fails the publication (its identity was computed
+    /// from that entry); a tree whose interpreter the host cannot run is
+    /// never compiled.
+    #[test]
+    fn interpreter_bytecode_failures_leave_the_tree_as_produced() {
+        let cache = temp();
+        let never = cache.path().join("never");
+        for (name, action) in [
+            (
+                "stray",
+                "mkdir -p lib/python3.13/__pycache__; echo > lib/python3.13/stray.txt",
+            ),
+            (
+                "partial",
+                "mkdir -p lib/python3.13/__pycache__; echo > lib/python3.13/__pycache__/os.cpython-313.pyc; exit 3",
+            ),
+            (
+                "misnamed",
+                "mkdir -p lib/python3.13/__pycache__; echo > lib/python3.13/__pycache__/os.cpython-312.pyc",
+            ),
+        ] {
+            let marker = cache.path().join(name);
+            fs::write(&marker, b"").unwrap();
+            let script = stand_in(&marker, &format!("{action}; exit 0"));
+            let (tree, _) = publish_named(cache.path(), name, b"", |stage| {
+                interpreter_tree(stage, &script)
+            })
+            .unwrap();
+            let manifest: Manifest =
+                serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap())
+                    .unwrap();
+            assert!(derived_names(&manifest).is_empty(), "{name}");
+            assert!(!tree.join("lib/python3.13/__pycache__").exists(), "{name}");
+            assert!(!tree.join("lib/python3.13/stray.txt").exists(), "{name}");
+            verify_published_tree(&published_tree(cache.path(), &tree).unwrap()).unwrap();
+        }
+        let script = stand_in(&never, "exit 0");
+        let error = publish_named(cache.path(), "changed", b"", |stage| {
+            interpreter_tree(
+                stage,
+                &script.replace(
+                    "PATH=/usr/bin:/bin\n",
+                    "PATH=/usr/bin:/bin\necho changed >> lib/python3.13/os.py\n",
+                ),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("lib/python3.13/os.py changed while its Python bytecode was compiled"),
+            "{error}"
+        );
+        // Not executable (and so not an interpreter of this host).
+        let (tree, _) = publish_named(cache.path(), "plain", b"", |stage| {
+            interpreter_tree(stage, &script)?;
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                stage.join("bin/python3.13"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(b"inputs".to_vec())
+        })
+        .unwrap();
+        assert!(!tree.join("lib/python3.13/__pycache__").exists());
+        no_stages(cache.path());
+        crate::repository_ctx::remove_tree(cache.path()).unwrap();
+    }
+
+    /// A manifest without derived entries keeps the semantic digest it
+    /// always had (receipts of earlier binaries stay valid).
+    #[test]
+    fn semantic_digest_without_derived_entries_is_unchanged() {
+        let cache = temp();
+        let (tree, _) = publish(cache.path(), b"", write).unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap()).unwrap();
+        let core = (
+            manifest.format,
+            &manifest.profile,
+            &manifest.identity,
+            &manifest.spec,
+            &manifest.recorded,
+            manifest.self_ref == Some(true),
+            content_view(&manifest.files),
+        );
+        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&core).unwrap()).into();
+        assert_eq!(manifest.semantic_digest().unwrap(), digest);
+        crate::repository_ctx::remove_tree(cache.path()).unwrap();
+    }
 }
