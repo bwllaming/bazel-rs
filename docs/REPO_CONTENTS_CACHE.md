@@ -167,9 +167,11 @@ server was idle `--repo_contents_cache_gc_idle_delay` (5m).
   parents, no special mode bits, every link inside the tree — also through
   the tree's other links: no intermediate component of a target may be a
   link of the tree).
-* **Final entry**: output files `manifest.json` (every entry of the tree:
-  path, directory/file/link, the mode the rule left before the store sealed
-  it, size, SHA-256, link target; and the pack's chunks),
+* **Final entry**: output files `manifest.json` (every entry of the tree
+  but the derived ones — the Python bytecode the store compiled in,
+  docs/PYTHON_BYTECODE.md —: path, directory/file/link, the mode the rule
+  left before the store sealed it, size, SHA-256, link target; and the
+  pack's chunks),
   `recorded_inputs`, `runtime_inputs` (the execution's runtime input
   provenance, part of the tree identity) and the pack chunks
   `repo_contents/NNNNNN`. The **pack** is the regular files' contents
