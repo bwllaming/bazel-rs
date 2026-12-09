@@ -1544,6 +1544,37 @@ fn stale_git_locks_of_the_worktree_are_removed() {
     assert!(repo.main().join(".git/x.lock").exists());
 }
 
+/// A `--worktree` that is the repository's checkout (or contains it) is
+/// refused before anything is touched: it would be checked out with
+/// `--force`, cleaned and, on a failure, removed — `.git` included (review).
+#[test]
+fn the_checkout_itself_is_refused_as_the_worktree() {
+    let repo = Repo::new();
+    let first = repo.commit(PACKAGES);
+    let second = repo.commit(&[("a/a.txt", "a2\n")]);
+    // An IDE's background git holds the repository's index lock.
+    fs::write(repo.main().join(".git/index.lock"), "").unwrap();
+    let main = repo.main();
+    let parent = main.parent().unwrap().to_path_buf();
+    for worktree in [main.clone(), parent, main.join(".")] {
+        let output = repo.affected(&[
+            &format!("--base={first}"),
+            &format!("--head={second}"),
+            &format!("--worktree={}", worktree.display()),
+            "--affected_command=build",
+        ]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("is the repository's checkout or contains it"),
+            "{stderr}"
+        );
+        assert!(main.join(".git/HEAD").is_file(), "{stderr}");
+        assert!(main.join("a/a.txt").is_file(), "{stderr}");
+    }
+    assert!(main.join(".git/index.lock").exists());
+}
+
 /// A worktree git cannot update (here: a damaged index) is created again,
 /// once, and the run answers as before.
 #[test]

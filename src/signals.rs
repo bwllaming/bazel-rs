@@ -340,6 +340,16 @@ extern "C" fn stop_children_and_exit(signal: libc::c_int) {
             // The child reaped by the thread that waits for it: ECHILD.
             let done = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
             if done != 0 {
+                // Reaped (or reaped elsewhere): its slot is freed, so a
+                // second signal never signals a reused process id (review).
+                for slot in &STOPPED_CHILDREN {
+                    let _ = slot.compare_exchange(
+                        pid,
+                        0,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                }
                 break;
             }
             let pause = libc::timespec {

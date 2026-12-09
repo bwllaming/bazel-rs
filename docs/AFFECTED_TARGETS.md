@@ -368,7 +368,11 @@ bazel-rs [STARTUP...] affected --base=REV [--head=REV] [--worktree=DIR]
   damaged index, a lock that is not a file), the run notes
   `<error>: creating the worktree <dir> again`. It then removes the
   worktree, runs `git worktree prune` and `git worktree add --force
-  --detach`, once.
+  --detach`, once — only for a linked worktree: a `--worktree` that is a
+  main checkout keeps its error. A `--worktree` that is the repository's
+  checkout, or contains it or its git directory, is refused before anything
+  is touched (it would be checked out with `--force`, cleaned with `-ffdx`
+  and could be removed).
 - **Signals.** On SIGINT or SIGTERM, `affected` first passes the signal on
   to the git it is running and waits up to 5 s for it. git removes its lock
   files when it ends by either signal. Then `affected` ends as before:

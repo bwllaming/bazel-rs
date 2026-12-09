@@ -967,6 +967,13 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
             .arg("-C")
             .arg(dir)
             .args(args)
+            // A git run from a hook (or a shell) exports these, which would
+            // point every command at the user's repository or worktree
+            // instead of `dir` (review).
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()),
     )
@@ -1061,22 +1068,26 @@ fn open_files() -> HashMap<PathBuf, u32> {
 /// killed without it, finishing): that is waited for, up to `wait`, and
 /// fails the checkout if it does not end. The others are removed, each with
 /// a note.
-fn remove_stale_git_locks(dir: &Path, wait: std::time::Duration) -> Result<(), String> {
+/// The git directory of `dir` when it is a linked worktree (its own admin
+/// directory, not the repository's common directory); `None` for a main
+/// checkout or anything git cannot answer for.
+fn linked_worktree_admin(dir: &Path) -> Option<PathBuf> {
     let (Ok(admin), Ok(common)) = (
         git(dir, &["rev-parse", "--absolute-git-dir"]),
         git(dir, &["rev-parse", "--git-common-dir"]),
     ) else {
+        return None;
+    };
+    let admin = PathBuf::from(admin).canonicalize().ok()?;
+    let common = dir.join(common).canonicalize().ok()?;
+    (admin != common).then_some(admin)
+}
+
+fn remove_stale_git_locks(dir: &Path, wait: std::time::Duration) -> Result<(), String> {
+    // Not a linked worktree: never the repository's own locks.
+    let Some(admin) = linked_worktree_admin(dir) else {
         return Ok(());
     };
-    let admin = PathBuf::from(admin);
-    let common = dir.join(common);
-    let (Ok(admin), Ok(common)) = (admin.canonicalize(), common.canonicalize()) else {
-        return Ok(());
-    };
-    if admin == common {
-        // Not a linked worktree: never the repository's own locks.
-        return Ok(());
-    }
     let mut locks = Vec::new();
     let mut pending = vec![admin];
     while let Some(directory) = pending.pop() {
@@ -1181,6 +1192,43 @@ fn seed_hidden_lockfile(cache: &Path, base: &Path, workspace: &Path) {
     }
 }
 
+/// A `--worktree` that is the repository's checkout, or contains it or its
+/// git directory, is refused: the worktree is checked out with `--force`,
+/// cleaned with `-ffdx` and may be removed and created again.
+fn refuse_checkout_as_worktree(top: &Path, worktree: &Path) -> Result<(), String> {
+    let canonical = |path: &Path| -> PathBuf {
+        // The worktree may not exist yet: its nearest existing ancestor.
+        let mut existing = path.to_path_buf();
+        let mut rest = Vec::new();
+        while !existing.exists() {
+            match (existing.parent(), existing.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_owned());
+                    existing = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+        let mut resolved = existing.canonicalize().unwrap_or(existing);
+        for name in rest.into_iter().rev() {
+            resolved.push(name);
+        }
+        resolved
+    };
+    let worktree = canonical(worktree);
+    let top = canonical(top);
+    let common = git(&top, &["rev-parse", "--git-common-dir"])
+        .map(|common| canonical(&top.join(common)))
+        .unwrap_or_else(|_| top.join(".git"));
+    if top.starts_with(&worktree) || common.starts_with(&worktree) {
+        return Err(format!(
+            "--worktree={} is the repository's checkout or contains it: name a directory of its own (it is checked out with --force, cleaned with -ffdx and may be removed)",
+            worktree.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Checks out `commit` in the worktree `dir` of the repository at `top`
 /// (created or repaired as needed), clean. The caller holds the worktree
 /// lock ([`lock_worktree`]).
@@ -1198,6 +1246,12 @@ fn checkout(top: &Path, dir: &Path, commit: &str) -> Result<(), String> {
         let updated = git(dir, &["checkout", "--quiet", "--force", "--detach", commit])
             .and_then(|_| git(dir, &["clean", "--quiet", "-ffdx"]));
         if let Err(error) = updated {
+            // Only a linked worktree is ever created again: an explicit
+            // `--worktree` naming a main checkout keeps its error (removing
+            // it would remove the repository, review).
+            if linked_worktree_admin(dir).is_none() {
+                return Err(error);
+            }
             // A worktree git cannot update (a damaged index, a lock that is
             // no file): created again, once.
             crate::eprint_line!(
@@ -1852,6 +1906,7 @@ pub fn run(binary: &Path, startup: &[String], args: &[String]) -> Result<i32, St
             common.join("bazel-rs-affected")
         }
     };
+    refuse_checkout_as_worktree(&top, &worktree)?;
     // Held until this process ends: concurrent runs wait for each other.
     let _worktree_lock = lock_worktree(&worktree)?;
     let scratch = std::env::temp_dir().join(format!("bazel-rs-affected-{}", std::process::id()));
