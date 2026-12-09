@@ -248,9 +248,11 @@ publication exists yet):
    a cross-platform toolchain the host cannot run does not.
 2. **Compile** (`python_bytecode::compile`): up to 8 interpreter
    processes (64 sources each at least), each given its share of the
-   sources on stdin, run `-s -S -B -X utf8 -c <script>` in the tree with a
-   clean environment (only `PYTHONHASHSEED=0`; no `PYTHON*`, no
-   `SOURCE_DATE_EPOCH`, no proxy, no `PATH`), in their own process group,
+   sources on stdin, run `-I -S -B -X utf8 -c <script>` in the tree with
+   an empty environment (no `PYTHON*`, no `SOURCE_DATE_EPOCH`, no proxy, no
+   `PATH`; isolated mode also keeps the working directory — the tree —
+   out of `sys.path`, so nothing in it shadows the standard library), each
+   leading its own process group,
    and on Linux in new user and network namespaces when the kernel allows
    it (`unshare(CLONE_NEWUSER|CLONE_NEWNET)` in the child, best effort:
    no network; the unmapped user does not show in the files written,
@@ -261,20 +263,32 @@ publication exists yet):
    invalidation mode — timestamp-based, since `SOURCE_DATE_EPOCH` is not
    set — and the relative source path as the code's file name (the import
    system substitutes the real one). It never overwrites a file; a source
-   that does not compile is skipped. Wall-clock limit 60 s for the whole
-   compile; the processes still running then are killed (by PID).
+   that does not compile or cannot be written (`OSError`) is skipped.
+   Wall-clock limit 60 s for the whole compile. The interpreters are
+   watched without being reaped (`waitid(WNOWAIT)`); when the compile ends
+   — finished, failed or timed out — every process group is killed
+   (`SIGKILL` to the group, whose leader still holds its ID), then the
+   leaders are reaped and unregistered from the memory watchdog. Nothing
+   an interpreter started can write after the check; the stdin/stderr
+   threads get a 1 s grace and are left detached if a process that left
+   its group still holds a pipe.
 3. **Check**: the tree is walked before and after (lstat, no hashing).
-   Every entry that existed must be unchanged (files and links: device,
-   inode, mode, size, mtime, ctime; directories: device, inode, mode).
-   Every new entry must be a `__pycache__` directory below `lib/python3.N`
-   or exactly `<dir>/__pycache__/<stem>.cpython-3N.pyc` of a source given
-   to the interpreter, without special mode bits. New files are hashed.
+   Every entry that existed is looked at again by itself and must be
+   unchanged (files and links: device, inode, mode, size, mtime, ctime;
+   directories: device, inode, mode). Every new entry must be a
+   `__pycache__` directory below `lib/python3.N` or exactly
+   `<dir>/__pycache__/<stem>.cpython-3N.pyc` — a regular file, not a FIFO,
+   socket or device — of a source given to the interpreter, without
+   special mode bits; a new entry the walk cannot read (a directory without
+   permissions, a name that is not UTF-8) is unexpected too. New files are
+   hashed (opened without following links and without blocking).
 4. **Record**: the new entries join the manifest with `derived: true`,
    sealed like everything else (`0444`/`0555`, `unsealed` 0644/0755).
    Then the slot is sealed and published as before.
 
 Failures: an interpreter that does not start, exits non-zero, times out,
-or writes anything unexpected → everything new is removed and the tree is
+or writes anything unexpected → everything new (names that are not UTF-8
+included) is removed and the tree is
 published without bytecode, as before (`BAZEL_RS_DEBUG_PYC=log` says why
 on stderr). The only error is an entry of the repository's that changed or
 vanished during the compile: the identity was computed from it, so the
@@ -352,8 +366,9 @@ build runs anyway (every `py_test` and `py_binary` of the toolchain,
 unsandboxed under `standalone` or processwrapper-sandbox; rules_python's
 pip rules such as `whl_library` run it through `rctx.execute`), so this
 adds no new trust. The run is still
-narrowed: clean environment, no network where namespaces exist, a time
-limit, its own process group, the tree as working directory; it can write
+narrowed: empty environment, isolated mode, no network where namespaces
+exist, a time limit, its own process group (killed as a whole at the end),
+the tree as working directory; it can write
 wherever the user can (no file-system sandbox), so the before/after walk
 only guards against accidents, not against a hostile binary (which could
 equally act during any test). A hang costs at most 60 s once per
@@ -372,6 +387,16 @@ publication; memory is that of up to 8 small Python processes.
   sees the files on the first build, where genuine sees them only after
   a first use (and its later builds then differ from its first one the
   same way). tests/python_bytecode.rs pins this.
+- An older rules_python whose toolchain `files` glob lacks the
+  `__pycache__` exclude, with a writable `lib/` in genuine, already makes
+  genuine's action inputs depend on which modules ran before; here such a
+  glob takes the compiled files into the inputs of every action using the
+  toolchain, from the first build on. They are derived, not reproducible
+  byte for byte, so those action keys differ between machines (and after a
+  republication) and the remote/disk action cache misses across them:
+  performance only, the outputs are the same. rules_python 1.x and later
+  exclude them (2.x links `__pycache__` out of the tree and is not
+  compiled at all).
 - Hiding derived entries from globs and listings was not implemented:
   the glob layer would need each tree's manifest, and the files are on
   disk for actions and tools anyway, so a hidden view would disagree with
