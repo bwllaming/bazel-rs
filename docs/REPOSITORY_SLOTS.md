@@ -152,6 +152,12 @@ CPython skips bytecode it cannot write (`importlib._bootstrap_external`
 `_write_atomic` errors are ignored), so a sealed tree changes nothing a
 Python process computes.
 
+* A tree holding a CPython the host can run (rules_python's layout) gets
+  its `lib/python3.N` bytecode compiled in before it is sealed, recorded
+  as *derived* manifest entries: outside the identity, verified like the
+  rest, never uploaded to the remote repository contents cache
+  (docs/PYTHON_BYTECODE.md, P9). Python processes then load it instead of
+  compiling every stdlib module they import.
 * The modes a manifest records — and the identity covers — are the sealed
   ones: the snapshot's modes without their write bits, the executable bit
   kept (`repository_store::sealed_view`). Every repository executed by

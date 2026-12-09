@@ -1,9 +1,11 @@
-# Python bytecode in sealed repository trees (P9) — design, not implemented
+# Python bytecode in sealed repository trees (P9)
 
-Status: **analysis only, no option implemented** (branch b98-b99, 2026-12-09).
-The lead decides. The corpus finding is in docs/OSS_CORPUS.md ("New bugs
-(corpus-rerun4)", P9). Measurements are from the scratch
-`/tmp/opencode/w/p9-scratch` on the host.
+Status: **option (a2) implemented** (branch p9-pyc, 2026-12-09):
+`src/python_bytecode.rs` and the derived manifest entries of
+`src/repository_store.rs`. See "Implementation (a2)" at the end; the
+analysis of the options below is the one the decision was made on
+(branch b98-b99). The corpus finding is in docs/OSS_CORPUS.md ("New bugs
+(corpus-rerun4)", P9).
 
 ## The problem
 
@@ -43,11 +45,15 @@ that starts `python -c "import json, email.message, http.client, asyncio"`
 rules_py's `unpack_test` shows the same effect: 15.8 s against 4.5 s.
 That test starts about 40 Python processes.
 
-B99 (committed on this branch) is a precondition for any answer that
+B99 (committed on b98-b99) is a precondition for any answer that
 ships pyc files. Extracted files now carry their archive mtimes as in
 genuine (`os.py`: 1704067200 in both tools), so a pyc built against a
 source stays valid. The three pyc files the python-build-standalone
-archive ships (in `encodings/`) are valid now, where before they were stale.
+archive ships (in `encodings/`) stay stale in both tools: they record the
+build time (1765307613), the archive gives their sources 1704067200.
+Genuine overwrites them on first use; in a sealed tree they are content
+and stay as shipped (an earlier version of this note said they were
+valid now, which was wrong).
 
 ## What the trees and the rules expect
 
@@ -218,3 +224,139 @@ after one test run. Rough steps:
 The cheapest stopgap that matches genuine's numbers (under the Landlock
 sandbox on this host) is (c). It changes what a process sees, and the
 test_source_writes receipt would diverge, so it is not recommended.
+
+## Implementation (a2)
+
+### What happens
+
+`repository_store::materialize_inner`, for a non-local execution whose
+slot is ordinary (it becomes the tree), after the tree's snapshot and
+identity and only when the tree is about to be published (no equal
+publication exists yet):
+
+1. **Detection** (`python_bytecode::detect`, from the snapshot, before
+   anything runs): exactly one `lib/python3.N/` with an `os.py` (N
+   digits; free-threaded `python3.Nt` layouts are skipped), a regular,
+   executable `bin/python3.N` (not a link), whose first bytes are an
+   executable of this host: ELF64 little-endian with this architecture's
+   `e_machine` (x86_64, aarch64) on Linux, a thin Mach-O 64 of this
+   architecture on macOS; nothing elsewhere. The sources are the regular
+   `*.py` files below `lib/python3.N` without a cache file in the tree.
+   rules_python's `python_repository` (python-build-standalone) matches;
+   a cross-platform toolchain the host cannot run does not.
+2. **Compile** (`python_bytecode::compile`): up to 8 interpreter
+   processes (64 sources each at least), each given its share of the
+   sources on stdin, run `-s -S -B -X utf8 -c <script>` in the tree with a
+   clean environment (only `PYTHONHASHSEED=0`; no `PYTHON*`, no
+   `SOURCE_DATE_EPOCH`, no proxy, no `PATH`), in their own process group,
+   and on Linux in new user and network namespaces when the kernel allows
+   it (`unshare(CLONE_NEWUSER|CLONE_NEWNET)` in the child, best effort:
+   no network; the unmapped user does not show in the files written,
+   they get the caller's owner; on a kernel without unprivileged user
+   namespaces the child runs as it is). The script compiles each source
+   with `py_compile` where the import system caches it
+   (`importlib.util.cache_from_source`), with the interpreter's default
+   invalidation mode — timestamp-based, since `SOURCE_DATE_EPOCH` is not
+   set — and the relative source path as the code's file name (the import
+   system substitutes the real one). It never overwrites a file; a source
+   that does not compile is skipped. Wall-clock limit 60 s for the whole
+   compile; the processes still running then are killed (by PID).
+3. **Check**: the tree is walked before and after (lstat, no hashing).
+   Every entry that existed must be unchanged (files and links: device,
+   inode, mode, size, mtime, ctime; directories: device, inode, mode).
+   Every new entry must be a `__pycache__` directory below `lib/python3.N`
+   or exactly `<dir>/__pycache__/<stem>.cpython-3N.pyc` of a source given
+   to the interpreter, without special mode bits. New files are hashed.
+4. **Record**: the new entries join the manifest with `derived: true`,
+   sealed like everything else (`0444`/`0555`, `unsealed` 0644/0755).
+   Then the slot is sealed and published as before.
+
+Failures: an interpreter that does not start, exits non-zero, times out,
+or writes anything unexpected → everything new is removed and the tree is
+published without bytecode, as before (`BAZEL_RS_DEBUG_PYC=log` says why
+on stderr). The only error is an entry of the repository's that changed or
+vanished during the compile: the identity was computed from it, so the
+fetch fails (the next command executes the rule again).
+
+`BAZEL_RS_DEBUG_PYC=off` disables it; `scripts` also accepts a `#!` script
+as the interpreter (the tests' stand-in). Like every `BAZEL_RS_DEBUG_*`
+variable these keep the process from saving an analysis snapshot.
+
+### Measured (P9 repro, rules_python 1.9.0 / Python 3.13)
+
+The runtime takes the compiled files: `python -v` loads every stdlib
+module of the repro from `__pycache__` ("matches"), except the archive's
+three stale `encodings/` files (see above). See docs/OSS_CORPUS.md P9
+and the p9-pyc report for the before/after numbers; compiling the 1,027
+missing files took 0.78 s (8 processes; 1.7 s with one).
+
+### Design and soundness notes
+
+- **Identity**: `content_view` (the identity's bytes, the receipt's
+  `semantic_digest` core, every "same content" comparison) drops derived
+  entries, so a tree has the same identity with or without bytecode, on
+  every machine, whatever the compile produced (bytecode is not
+  reproducible byte for byte). A republication of the same identity
+  compiles its own files: different bytes, same meaning.
+- **Verification**: derived entries are ordinary entries of `files` for
+  every check of the tree — the warm stat/hash verification
+  (`verify_snapshot`, `tree_view` in the full mode), the published-tree
+  checks (`check_published_tree`, `manifest_inventory`), the fingerprint
+  refresh. A tampered, removed or extra pyc is a mismatch exactly like a
+  changed source: the repository executes again and the tree is replaced.
+  The existing-tree check of a re-execution verifies the published tree
+  against our content plus its manifest's derived entries and keeps it.
+- **Semantic digest** (selection receipts): unchanged for manifests
+  without derived entries; with them, the derived view is framed in too,
+  so a receipt names the listing analysis could see.
+- **Remote repository contents cache**: `upload_publication` drops
+  derived entries; a hit is published like an execution and compiles its
+  own bytecode (if the host can run the interpreter).
+- **Analysis snapshot**: a tree's REPO record keys every entry below its
+  root by lstat (derived ones included) and its manifest; a republished
+  tree has new inodes and a new manifest, so a snapshot of the old one
+  misses. The store's own taint/re-probe logic is unchanged.
+- **GC**: trees are collected as wholes; derived files are inside them.
+- **Older binaries** (manifest format unchanged): they ignore the unknown
+  `derived` field and treat the entries as content. They verify them like
+  any other entry (all bytes on disk stay checked), their identity
+  comparison sees "different content" and republishes the tree without
+  bytecode once. No binary trusts more than what is on disk.
+- **Mutable copies** (`restore_mutable`): derived files are copied with
+  their unsealed modes like any file.
+- **Local repository rules** (replayed, compared by their snapshot
+  digest) and self-referencing slots are never compiled.
+
+Executing a downloaded interpreter during the fetch: it is the binary the
+build runs anyway (every `py_test` and `py_binary` of the toolchain,
+unsandboxed under `standalone` or processwrapper-sandbox; rules_python's
+pip rules such as `whl_library` run it through `rctx.execute`), so this
+adds no new trust. The run is still
+narrowed: clean environment, no network where namespaces exist, a time
+limit, its own process group, the tree as working directory; it can write
+wherever the user can (no file-system sandbox), so the before/after walk
+only guards against accidents, not against a hostile binary (which could
+equally act during any test). A hang costs at most 60 s once per
+publication; memory is that of up to 8 small Python processes.
+
+### Visible differences (documented, not hidden)
+
+- The published tree holds `__pycache__/*.cpython-3N.pyc` for every stdlib
+  module from the first build on; genuine's tree gets them for the
+  imported modules once a process ran (109 after the repro's test), and
+  stays without them under linux-sandbox. rules_python's globs exclude
+  `**/__pycache__/*.pyc*` (python_repository.bzl:150-157), so action
+  inputs and keys do not change. A glob over the tree without that
+  exclude (`glob(["lib/**"])`), a `repository_ctx` listing of another
+  repository's tree (`rctx.path(...).readdir()`) or `find` in an action
+  sees the files on the first build, where genuine sees them only after
+  a first use (and its later builds then differ from its first one the
+  same way). tests/python_bytecode.rs pins this.
+- Hiding derived entries from globs and listings was not implemented:
+  the glob layer would need each tree's manifest, and the files are on
+  disk for actions and tools anyway, so a hidden view would disagree with
+  what processes see. It can be added if a project depends on it.
+- Not covered: pip-installed wheel trees (`whl_library`; a second phase
+  would compile them with the matching interpreter), interpreters in
+  other layouts (system Pythons, `python3.Nt`), the archive's own stale
+  pycs.
