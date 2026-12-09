@@ -8295,6 +8295,28 @@ mod tests {
         })
         .unwrap();
         assert!(!tree.join("lib/python3.13/__pycache__").exists());
+        // A linked `__pycache__` (rules_python 2.x links them outside the
+        // tree) is never written through: its sources are not compiled.
+        let outside = cache.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let script = stand_in(&never, "exit 0");
+        let (tree, _) = publish_named(cache.path(), "linked", b"", |stage| {
+            interpreter_tree(stage, &script)?;
+            std::os::unix::fs::symlink(&outside, stage.join("lib/python3.13/json/__pycache__"))
+                .map_err(|e| e.to_string())?;
+            Ok(b"inputs".to_vec())
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap()).unwrap();
+        assert_eq!(
+            derived_names(&manifest),
+            [
+                "lib/python3.13/__pycache__",
+                "lib/python3.13/__pycache__/os.cpython-313.pyc"
+            ]
+        );
         no_stages(cache.path());
         crate::repository_ctx::remove_tree(cache.path()).unwrap();
     }

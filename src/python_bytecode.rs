@@ -102,7 +102,8 @@ pub struct Plan {
     lib: String,
     /// `cpython-3N`: CPython's `sys.implementation.cache_tag`.
     tag: String,
-    /// The sources under `lib` without a cache file, relative to the tree.
+    /// The sources under `lib` without a cache file (and whose `__pycache__`
+    /// is no link), relative to the tree.
     sources: Vec<String>,
 }
 
@@ -178,7 +179,17 @@ pub fn detect<'a>(root: &Path, entries: impl IntoIterator<Item = Listed<'a>>) ->
         .filter(|entry| entry.name.starts_with(&prefix) && entry.name.ends_with(".py"))
         .filter(|entry| !entry.name.split('/').any(|part| part == "__pycache__"))
         .filter(|entry| {
-            cache_file(entry.name, &tag).is_some_and(|cache| !entries.contains_key(cache.as_str()))
+            cache_file(entry.name, &tag).is_some_and(|cache| {
+                // Never through a link: rules_python 2.x links each
+                // `__pycache__` to a directory outside the tree
+                // (`/tmp/rules_python_pycache/...`, writable at run time),
+                // and a compile must write nothing outside the tree.
+                let pycache = cache.rsplit_once('/').map_or("", |(dir, _)| dir);
+                !entries.contains_key(cache.as_str())
+                    && entries
+                        .get(pycache)
+                        .is_none_or(|entry| entry.directory && !entry.symlink)
+            })
         })
         .map(|entry| entry.name.to_owned())
         .collect();
@@ -699,6 +710,20 @@ mod tests {
         ]);
         assert_eq!(detect(root.path(), listed(&two)), None);
         assert_eq!(detect(root.path(), listed(&tree[..2])), None);
+        // A linked `__pycache__` (rules_python 2.x): never written through.
+        let mut linked: Vec<Listed<'static>> = listed(&tree);
+        linked.push(Listed {
+            name: "lib/python3.13/json/__pycache__",
+            directory: false,
+            symlink: true,
+            mode: 0,
+        });
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                detect(root.path(), linked).unwrap().sources,
+                ["lib/python3.13/os.py"]
+            );
+        }
         // A shipped cache file is content: its source is not compiled.
         let mut shipped = tree.to_vec();
         shipped.extend([
