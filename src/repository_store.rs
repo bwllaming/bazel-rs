@@ -116,7 +116,18 @@ impl Manifest {
             content_view(&self.files),
         );
         let bytes = serde_json::to_vec(&core).map_err(|error| error.to_string())?;
-        Ok(Sha256::digest(bytes).into())
+        // What the store compiled into the tree (a listing analysis may
+        // read) when there is any; a manifest without derived entries keeps
+        // the digest it always had.
+        let derived = derived_view(&self.files);
+        if derived.is_empty() {
+            return Ok(Sha256::digest(bytes).into());
+        }
+        let derived = serde_json::to_vec(&derived).map_err(|error| error.to_string())?;
+        let mut digest = Sha256::new();
+        framed(&mut digest, &bytes);
+        framed(&mut digest, &derived);
+        Ok(digest.finalize().into())
     }
 }
 
@@ -154,6 +165,23 @@ struct Entry {
     /// first manifest's modes are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsealed: Option<u32>,
+    /// A *derived* entry (docs/PYTHON_BYTECODE.md, P9 a2): bytecode the
+    /// store compiled into the tree when it published it
+    /// (crate::python_bytecode), not anything the repository produced.
+    /// Outside the identity ([`content_view`] drops the entry), kept out of
+    /// the remote repository contents cache's uploads, but part of the tree
+    /// every verification checks ([`tree_view`]): a tampered, missing or
+    /// extra derived file is a mismatch like any other. Written only when
+    /// true. A binary before the field reads such an entry as an ordinary
+    /// one (unknown fields are ignored): it verifies it like content, and
+    /// its own republication of the same identity drops it, so no binary
+    /// ever trusts more than the bytes on disk.
+    #[serde(default, skip_serializing_if = "is_false")]
+    derived: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,12 +193,14 @@ struct StatFingerprint {
 }
 
 /// Identity-relevant view of a manifest: the entries WITHOUT their stat
-/// fingerprints. The content identity (and every persisted-bytes
-/// comparison) is over content — mode/size/hash/symlink — never over
-/// when or where the tree happens to be staged.
+/// fingerprints and without the derived entries ([`Entry::derived`]). The
+/// content identity (and every persisted-bytes comparison) is over content
+/// — mode/size/hash/symlink — never over when or where the tree happens to
+/// be staged, nor over what the store compiled into it.
 fn content_view(files: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
     files
         .iter()
+        .filter(|(_, entry)| !entry.derived)
         .map(|(name, entry)| {
             (
                 name.clone(),
@@ -182,6 +212,34 @@ fn content_view(files: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
             )
         })
         .collect()
+}
+
+/// The whole tree a manifest describes, as a snapshot of the disk sees it:
+/// every entry, the derived ones included, without the stat fingerprints,
+/// the unsealed modes and the derived marks (a snapshot cannot tell derived
+/// files from others). What a full verification compares.
+fn tree_view(files: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+    files
+        .iter()
+        .map(|(name, entry)| {
+            (
+                name.clone(),
+                Entry {
+                    stat: None,
+                    unsealed: None,
+                    derived: false,
+                    ..(*entry).clone()
+                },
+            )
+        })
+        .collect()
+}
+
+/// The derived entries of a manifest ([`Entry::derived`]), as [`tree_view`].
+fn derived_view(files: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+    let mut derived = tree_view(files);
+    derived.retain(|name, _| files.get(name).is_some_and(|entry| entry.derived));
+    derived
 }
 
 /// The manifest in `bytes`, if this binary may trust it: it parses (unknown
@@ -2193,14 +2251,32 @@ where
         crate::repository_slots::SlotClass::Ordinary
     };
     // The tree is published sealed ([`sealed_view`]): an ordinary slot,
-    // which becomes the tree, is sealed now (its root once in place); a
-    // self-referencing one stays the repository's writable directory (its
-    // tools write into it, as into genuine's `external/<name>`) and only
-    // its published copy is sealed.
-    if matches!(class, crate::repository_slots::SlotClass::Ordinary) {
-        let _span = crate::timeline::span("seal", || stage_key.to_owned());
-        seal_below(&slot)?;
-    }
+    // which becomes the tree, is sealed once its publication is decided
+    // below (its root once in place); a self-referencing one stays the
+    // repository's writable directory (its tools write into it, as into
+    // genuine's `external/<name>`) and only its published copy is sealed.
+    //
+    // An ordinary slot holding a Python interpreter the host can run gets
+    // its standard library's bytecode first, as derived entries outside the
+    // identity (crate::python_bytecode, docs/PYTHON_BYTECODE.md): only for
+    // a non-local execution (a local rule's tree is replayed and compared
+    // by its snapshot) and only when the tree is published.
+    let bytecode = (matches!(class, crate::repository_slots::SlotClass::Ordinary)
+        && matches!(probe, Probe::Warm { .. }))
+    .then(|| {
+        crate::python_bytecode::detect(
+            &slot,
+            files
+                .iter()
+                .map(|(name, entry)| crate::python_bytecode::Listed {
+                    name,
+                    directory: entry.directory,
+                    symlink: entry.symlink.is_some(),
+                    mode: entry.mode,
+                }),
+        )
+    })
+    .flatten();
     let (files, encoded_snapshot) = {
         let _span = crate::timeline::span("published-content", || stage_key.to_owned());
         published_content(files)?
@@ -2267,8 +2343,10 @@ where
     // republishes nothing else; the slot class is a function of the content
     // too, and only a self-referencing manifest without it (a coincidence
     // of an older binary) is upgraded. Only the specification pointer below
-    // records this specification's claim.
-    if !(read_stable(&manifest_path)
+    // records this specification's claim. The existing tree keeps the
+    // derived entries its manifest records (crate::python_bytecode): they
+    // are verified with it, and this execution compiles nothing.
+    let republish = !read_stable(&manifest_path)
         .ok()
         .and_then(|bytes| parse_manifest(&bytes))
         .is_some_and(|existing| {
@@ -2280,10 +2358,49 @@ where
                     existing.recorded.as_deref(),
                     manifest.recorded.as_deref().unwrap_or_default(),
                 )
-        })
-        && verify_snapshot(&destination, &manifest.files, verify_mode())
-            .is_ok_and(|matched| matched))
-    {
+                && {
+                    let mut expected = manifest.files.clone();
+                    expected.extend(
+                        existing
+                            .files
+                            .into_iter()
+                            .filter(|(_, entry)| entry.derived),
+                    );
+                    verify_snapshot(&destination, &expected, verify_mode())
+                        .is_ok_and(|matched| matched)
+                }
+        });
+    if republish && let Some(plan) = &bytecode {
+        let _span = crate::timeline::span("bytecode", || stage_key.to_owned());
+        if let Some(derived) = crate::python_bytecode::compile(&slot, plan)? {
+            let derived = derived.into_iter().map(|derived| {
+                (
+                    derived.name,
+                    Entry {
+                        directory: derived.directory,
+                        mode: derived.mode,
+                        size: derived.size,
+                        sha256: derived.sha256,
+                        symlink: None,
+                        stat: None,
+                        unsealed: None,
+                        derived: true,
+                    },
+                )
+            });
+            let derived: Vec<(String, Entry)> = sealed_view(derived.collect())
+                .into_iter()
+                // (Never over an entry of the repository's.)
+                .filter(|(name, _)| !manifest.files.contains_key(name))
+                .collect();
+            manifest.files.extend(derived);
+        }
+    }
+    if matches!(class, crate::repository_slots::SlotClass::Ordinary) {
+        let _span = crate::timeline::span("seal", || stage_key.to_owned());
+        seal_below(&slot)?;
+    }
+    if republish {
         // Quarantine names are private to this publisher, and renaming a
         // corrupt symlink never follows it.
         let quarantining = quarantine_lock(&locks, &trees)?;
@@ -2583,9 +2700,13 @@ fn upload_publication(
             &holds,
         ));
     }
+    // Derived entries (the bytecode this store compiled in, Entry::derived)
+    // are no part of what the rule produced: a hit publishes the tree
+    // without them and the downloading store compiles its own.
     let entries = manifest
         .files
         .into_iter()
+        .filter(|(_, entry)| !entry.derived)
         .map(|(path, entry)| crate::remote_repo_cache::TreeEntry {
             path,
             directory: entry.directory,
@@ -3304,7 +3425,7 @@ fn verify_snapshot_at(
     if mode == VerifyMode::Full {
         let files = snapshot(root)?;
         return Ok(Verified {
-            matched: content_view(&files) == content_view(expected),
+            matched: tree_view(&files) == tree_view(expected),
             refreshed: BTreeMap::new(),
             hashed: files
                 .values()
@@ -4332,6 +4453,7 @@ fn snapshot_scanned(
                     symlink: Some(target),
                     stat: settled_fingerprint(&before, recorded_at),
                     unsealed: None,
+                    derived: false,
                 },
             );
             return Ok(());
@@ -4344,6 +4466,7 @@ fn snapshot_scanned(
             symlink: None,
             stat: settled_fingerprint(&before, recorded_at),
             unsealed: None,
+            derived: false,
         };
         if !entry.directory {
             regular_metadata(&before)?;

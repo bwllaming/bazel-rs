@@ -156,6 +156,7 @@ pub mod project_files;
 mod proto_text;
 pub mod providers;
 mod py_regex;
+mod python_bytecode;
 pub mod query_language;
 pub mod rc_options;
 pub mod reapi;
