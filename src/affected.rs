@@ -962,13 +962,23 @@ fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = crate::spawn_lock::output(
+    let child = crate::spawn_lock::spawn(
         std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(args),
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
     )
     .map_err(|error| format!("cannot run git: {error}"))?;
+    // A SIGINT or SIGTERM of this process reaches the git first
+    // (crate::signals::stop_children_on_interrupt): it removes its lock
+    // files on the way out.
+    let stop = crate::signals::ChildStop::register(child.id());
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    drop(stop);
     if !output.status.success() {
         return Err(format!(
             "git {} failed: {}",
@@ -978,6 +988,163 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
+
+/// The name of the affected worktree's lock file beside it
+/// (`<worktree>.lock`, [`lock_worktree`]).
+fn worktree_lock_path(worktree: &Path) -> PathBuf {
+    let mut name = worktree.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    worktree.with_file_name(name)
+}
+
+/// Takes the affected worktree's lock (`<worktree>.lock`, an exclusive
+/// `flock` held for the whole run, released when the process ends however
+/// it ends): concurrent `affected` runs of one repository and cache wait
+/// for each other (the holder is named, like Bazel's output base lock), so
+/// a run never checks out or cleans a worktree (nor its `-head` sibling)
+/// another one plans in, and anything left in it is a dead run's.
+fn lock_worktree(worktree: &Path) -> Result<crate::output_base::Lock, String> {
+    let path = worktree_lock_path(worktree);
+    crate::output_base::acquire_file(
+        &path,
+        worktree,
+        "affected worktree",
+        crate::output_base::LockMode::Exclusive,
+        "affected",
+        true,
+        &mut |text| {
+            for line in text.lines() {
+                crate::eprint_line!("bazel-rs affected: {}", line.trim_end());
+            }
+        },
+    )
+    .map_err(|error| match error {
+        crate::output_base::LockError::Io(error) => error,
+        crate::output_base::LockError::Held => format!("{} is held", path.display()),
+    })
+}
+
+/// The paths every process here has open (`/proc/<pid>/fd/*` links; the
+/// processes this user may inspect). Empty where there is no /proc.
+fn open_files() -> HashMap<PathBuf, u32> {
+    let mut open = HashMap::new();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return open;
+    };
+    for process in processes.flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(target) = std::fs::read_link(fd.path()) {
+                open.insert(target, pid);
+            }
+        }
+    }
+    open
+}
+
+/// The `*.lock` files in the worktree `dir`'s git administrative directory
+/// (`<common>/worktrees/<name>`, its submodules' below `modules/`), never
+/// in the repository's own: `index.lock`, `HEAD.lock`, … that a git killed
+/// in it (a cancelled CI job's SIGKILL) left behind. Every later git
+/// command there then fails ("Unable to create '…/index.lock': File
+/// exists"). Under the worktree lock no other `affected` uses it, so such a
+/// file is stale unless a live process still has it open (a git of a run
+/// killed without it, finishing): that is waited for, up to `wait`, and
+/// fails the checkout if it does not end. The others are removed, each with
+/// a note.
+fn remove_stale_git_locks(dir: &Path, wait: std::time::Duration) -> Result<(), String> {
+    let (Ok(admin), Ok(common)) = (
+        git(dir, &["rev-parse", "--absolute-git-dir"]),
+        git(dir, &["rev-parse", "--git-common-dir"]),
+    ) else {
+        return Ok(());
+    };
+    let admin = PathBuf::from(admin);
+    let common = dir.join(common);
+    let (Ok(admin), Ok(common)) = (admin.canonicalize(), common.canonicalize()) else {
+        return Ok(());
+    };
+    if admin == common {
+        // Not a linked worktree: never the repository's own locks.
+        return Ok(());
+    }
+    let mut locks = Vec::new();
+    let mut pending = vec![admin];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && entry.file_name() != "objects" => pending.push(path),
+                Ok(kind)
+                    if kind.is_file()
+                        && entry.file_name().as_encoded_bytes().ends_with(b".lock") =>
+                {
+                    locks.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    if locks.is_empty() {
+        return Ok(());
+    }
+    locks.sort();
+    let deadline = std::time::Instant::now() + wait;
+    let mut announced = false;
+    loop {
+        let open = open_files();
+        let held: Vec<(&PathBuf, u32)> = locks
+            .iter()
+            .filter_map(|lock| open.get(lock).map(|&pid| (lock, pid)))
+            .collect();
+        let Some(&(lock, pid)) = held.first() else {
+            break;
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "{} is still open in process {pid}: not removing it (end that process, or remove the file once it is gone)",
+                lock.display()
+            ));
+        }
+        if !announced {
+            crate::eprint_line!(
+                "bazel-rs affected: {} is open in process {pid}: waiting for it to end",
+                lock.display()
+            );
+            announced = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    for lock in &locks {
+        match std::fs::remove_file(lock) {
+            Ok(()) => crate::eprint_line!(
+                "bazel-rs affected: removed the stale git lock {} (left by an interrupted git)",
+                lock.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot remove {}: {error}", lock.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How long [`checkout`] waits for a live process that has a git lock of
+/// the worktree open ([`remove_stale_git_locks`]).
+const STALE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Before the head is planned in place: the working copy's hidden lockfile
 /// (module extension results, crate::registry_session), when it has none,
@@ -1015,7 +1182,8 @@ fn seed_hidden_lockfile(cache: &Path, base: &Path, workspace: &Path) {
 }
 
 /// Checks out `commit` in the worktree `dir` of the repository at `top`
-/// (created or repaired as needed), clean.
+/// (created or repaired as needed), clean. The caller holds the worktree
+/// lock ([`lock_worktree`]).
 fn checkout(top: &Path, dir: &Path, commit: &str) -> Result<(), String> {
     let usable = dir.join(".git").exists()
         && git(dir, &["rev-parse", "--git-common-dir"]).is_ok_and(|common| {
@@ -1026,25 +1194,20 @@ fn checkout(top: &Path, dir: &Path, commit: &str) -> Result<(), String> {
             common.canonicalize().ok() == ours.canonicalize().ok()
         });
     if usable {
-        git(dir, &["checkout", "--quiet", "--force", "--detach", commit])?;
-        git(dir, &["clean", "--quiet", "-ffdx"])?;
+        remove_stale_git_locks(dir, STALE_LOCK_WAIT)?;
+        let updated = git(dir, &["checkout", "--quiet", "--force", "--detach", commit])
+            .and_then(|_| git(dir, &["clean", "--quiet", "-ffdx"]));
+        if let Err(error) = updated {
+            // A worktree git cannot update (a damaged index, a lock that is
+            // no file): created again, once.
+            crate::eprint_line!(
+                "bazel-rs affected: {error}: creating the worktree {} again",
+                dir.display()
+            );
+            create_worktree(top, dir, commit)?;
+        }
     } else {
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)
-                .map_err(|error| format!("cannot remove {}: {error}", dir.display()))?;
-        }
-        let _ = git(top, &["worktree", "prune"]);
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-        }
-        let dir_text = dir.to_string_lossy().into_owned();
-        git(
-            top,
-            &[
-                "worktree", "add", "--quiet", "--force", "--detach", &dir_text, commit,
-            ],
-        )?;
+        create_worktree(top, dir, commit)?;
     }
     if let Err(error) = git(
         dir,
@@ -1059,6 +1222,28 @@ fn checkout(top: &Path, dir: &Path, commit: &str) -> Result<(), String> {
             );
         }
     }
+    Ok(())
+}
+
+/// Creates the worktree `dir` of the repository at `top` at `commit`,
+/// anything there before removed (its registration pruned with it).
+fn create_worktree(top: &Path, dir: &Path, commit: &str) -> Result<(), String> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)
+            .map_err(|error| format!("cannot remove {}: {error}", dir.display()))?;
+    }
+    let _ = git(top, &["worktree", "prune"]);
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let dir_text = dir.to_string_lossy().into_owned();
+    git(
+        top,
+        &[
+            "worktree", "add", "--quiet", "--force", "--detach", &dir_text, commit,
+        ],
+    )?;
     Ok(())
 }
 
@@ -1580,6 +1765,8 @@ use std::os::fd::AsFd;
 /// Returns the exit code.
 pub fn run(binary: &Path, startup: &[String], args: &[String]) -> Result<i32, String> {
     let mut options = parse(args)?;
+    // A SIGINT or SIGTERM stops a running git first (its lock files).
+    crate::signals::stop_children_on_interrupt();
     let base = options
         .base
         .clone()
@@ -1665,6 +1852,8 @@ pub fn run(binary: &Path, startup: &[String], args: &[String]) -> Result<i32, St
             common.join("bazel-rs-affected")
         }
     };
+    // Held until this process ends: concurrent runs wait for each other.
+    let _worktree_lock = lock_worktree(&worktree)?;
     let scratch = std::env::temp_dir().join(format!("bazel-rs-affected-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
     let keep = options.keep.clone().unwrap_or_else(|| scratch.clone());
@@ -2509,6 +2698,58 @@ pub fn run(binary: &Path, startup: &[String], args: &[String]) -> Result<i32, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A git lock of the worktree that a live process has open is waited
+    /// for, never removed; once closed it is stale and removed. The
+    /// repository's own lock files stay.
+    #[test]
+    fn stale_git_locks_wait_for_a_live_holder() {
+        let root = tempfile::Builder::new()
+            .prefix("affected-locks-")
+            .tempdir_in(crate::test_temp::root())
+            .unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            git(
+                dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat(),
+            )
+            .unwrap()
+        };
+        run(&main, &["init", "-q", "-b", "main"]);
+        run(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let tree = root.join("tree");
+        let tree_text = tree.to_string_lossy().into_owned();
+        run(
+            &main,
+            &["worktree", "add", "--quiet", "--detach", &tree_text, "HEAD"],
+        );
+        let admin = main.join(".git/worktrees/tree");
+        let index_lock = admin.join("index.lock");
+        let own_lock = main.join(".git/index.lock");
+        std::fs::write(&own_lock, "").unwrap();
+        let holder = std::fs::File::create(&index_lock).unwrap();
+        let error =
+            remove_stale_git_locks(&tree, std::time::Duration::from_millis(300)).unwrap_err();
+        // (This process, or a child of it not yet past its exec.)
+        assert!(
+            error.contains(&format!(
+                "{} is still open in process ",
+                index_lock.display(),
+            )),
+            "{error}"
+        );
+        assert!(index_lock.exists());
+        drop(holder);
+        remove_stale_git_locks(&tree, std::time::Duration::ZERO).unwrap();
+        assert!(!index_lock.exists());
+        assert!(own_lock.exists());
+        // The repository itself is no linked worktree: nothing removed.
+        remove_stale_git_locks(&main, std::time::Duration::ZERO).unwrap();
+        assert!(own_lock.exists());
+    }
 
     #[test]
     fn normalizes_store_tree_identities() {

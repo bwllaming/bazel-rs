@@ -77,12 +77,36 @@ pub fn acquire(
     block: bool,
     report: &mut dyn FnMut(&str),
 ) -> Result<Lock, LockError> {
-    let path = state.join(LOCK_NAME);
+    acquire_file(
+        &state.join(LOCK_NAME),
+        state,
+        "output base",
+        mode,
+        owner,
+        block,
+        report,
+    )
+}
+
+/// The lock protocol of [`acquire`] on the lock file `path` (its parent
+/// created if missing), guarding `subject`, a `what` ("output base"; the
+/// affected worktree's lock, crate::affected) named in the waiting
+/// messages.
+pub fn acquire_file(
+    path: &Path,
+    subject: &Path,
+    what: &str,
+    mode: LockMode,
+    owner: &str,
+    block: bool,
+    report: &mut dyn FnMut(&str),
+) -> Result<Lock, LockError> {
+    let directory = path.parent().unwrap_or(Path::new("/"));
     let mut announced: Option<String> = None;
     loop {
-        fs::create_dir_all(state)
-            .map_err(|e| LockError::Io(format!("cannot create {}: {e}", state.display())))?;
-        let (mut file, writable) = open_lock(&path)
+        fs::create_dir_all(directory)
+            .map_err(|e| LockError::Io(format!("cannot create {}: {e}", directory.display())))?;
+        let (mut file, writable) = open_lock(path)
             .map_err(|e| LockError::Io(format!("cannot open {}: {e}", path.display())))?;
         let locked = match mode {
             LockMode::Shared => FileExt::try_lock_shared(&file),
@@ -90,7 +114,7 @@ pub fn acquire(
         };
         match locked {
             Ok(()) => {
-                if !still_exists(&file, &path) {
+                if !still_exists(&file, path) {
                     continue; // deleted or replaced meanwhile: open it again
                 }
                 if mode == LockMode::Exclusive && writable {
@@ -119,13 +143,13 @@ pub fn acquire(
         let _ = file.read_to_string(&mut owner_info);
         if owner_info.is_empty() {
             owner_info = format!(
-                "a bazel-rs command using the output base {}\n",
-                state.display()
+                "a bazel-rs command using the {what} {}\n",
+                subject.display()
             );
         }
         if announced.as_deref() != Some(owner_info.as_str()) {
             report(&format!(
-                "Another command holds the output base lock: \n{}",
+                "Another command holds the {what} lock: \n{}",
                 owner_info.trim_end_matches('\n')
             ));
             if block {

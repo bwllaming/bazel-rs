@@ -77,9 +77,24 @@ impl Repo {
     }
 
     fn affected_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let output = Command::new(TIMEOUT)
+        let output = self.affected_command(args, env).output().unwrap();
+        assert_ne!(output.status.code(), Some(124), "CLI timed out");
+        output
+    }
+
+    fn affected_command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(TIMEOUT);
+        command
             .args(["--kill-after=5s", "240s"])
-            .arg(env!("CARGO_BIN_EXE_bazel-rs"))
+            .arg(env!("CARGO_BIN_EXE_bazel-rs"));
+        self.affected_arguments(&mut command, args, env);
+        command
+    }
+
+    /// The command line and environment of `bazel-rs affected` after the
+    /// program.
+    fn affected_arguments(&self, command: &mut Command, args: &[&str], env: &[(&str, &str)]) {
+        command
             .arg("--ignore_all_rc_files")
             .arg(format!(
                 "--cache-dir={}",
@@ -95,11 +110,7 @@ impl Repo {
             .env("HOME", self.home())
             .env("TMPDIR", self.home())
             .env("LC_ALL", "C")
-            .envs(env.iter().copied())
-            .output()
-            .unwrap();
-        assert_ne!(output.status.code(), Some(124), "CLI timed out");
-        output
+            .envs(env.iter().copied());
     }
 
     /// The affected labels between `base` and `head`.
@@ -1473,4 +1484,252 @@ fn remote_keys_do_not_depend_on_the_checkout_location() {
     assert_eq!(key(&stderr), first_key, "{stderr}");
     assert_eq!(remote_hits(&stderr), Some((2, 2)), "{stderr}");
     assert_eq!(plannings(&stderr), 1, "{stderr}");
+}
+
+impl Repo {
+    /// The affected worktree of the repository's cache
+    /// (`<cache>/affected-worktrees/<id>/checkout`).
+    fn worktree(&self) -> PathBuf {
+        let dir = self.base().join("cache/affected-worktrees");
+        let mut ids: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        ids.pop().unwrap().join("checkout")
+    }
+
+    /// The worktree's git administrative directory.
+    fn worktree_admin(&self) -> PathBuf {
+        let admin = self.main().join(".git/worktrees/checkout");
+        assert!(admin.is_dir(), "{}", admin.display());
+        admin
+    }
+}
+
+/// A git killed in the worktree (a cancelled CI job's SIGKILL during
+/// `git checkout`) leaves its `index.lock` (and `HEAD.lock`) in the
+/// worktree's administrative directory: the next run removes them, with a
+/// note, instead of failing every later run ("Unable to create
+/// '…/index.lock': File exists").
+#[test]
+fn stale_git_locks_of_the_worktree_are_removed() {
+    let repo = Repo::new();
+    let build = "--affected_command=build";
+    let first = repo.commit(PACKAGES);
+    let second = repo.commit(&[("a/a.txt", "a2\n")]);
+    let (want, _) = repo.run(&first, &second, &[build, "--scope=full"]);
+    assert_eq!(want, ["//a", "//b"]);
+    let admin = repo.worktree_admin();
+    for name in ["index.lock", "HEAD.lock"] {
+        fs::write(admin.join(name), "").unwrap();
+    }
+    let (labels, stderr) = repo.run(&first, &second, &[build, "--scope=full"]);
+    assert_eq!(labels, want, "{stderr}");
+    for name in ["index.lock", "HEAD.lock"] {
+        let note = format!(
+            "removed the stale git lock {} (left by an interrupted git)",
+            admin.join(name).display()
+        );
+        assert!(stderr.contains(&note), "{stderr}");
+        assert!(!admin.join(name).exists());
+    }
+    assert!(!stderr.contains("creating the worktree"), "{stderr}");
+    // The repository's own lock files are never touched.
+    fs::write(repo.main().join(".git/x.lock"), "").unwrap();
+    let (labels, stderr) = repo.run(&first, &second, &[build, "--scope=full"]);
+    assert_eq!(labels, want, "{stderr}");
+    assert!(!stderr.contains("stale git lock"), "{stderr}");
+    assert!(repo.main().join(".git/x.lock").exists());
+}
+
+/// A worktree git cannot update (here: a damaged index) is created again,
+/// once, and the run answers as before.
+#[test]
+fn a_worktree_git_cannot_update_is_created_again() {
+    let repo = Repo::new();
+    let build = "--affected_command=build";
+    let first = repo.commit(PACKAGES);
+    let second = repo.commit(&[("a/a.txt", "a2\n")]);
+    let (want, _) = repo.run(&first, &second, &[build, "--scope=full"]);
+    let index = repo.worktree_admin().join("index");
+    fs::write(&index, "not an index").unwrap();
+    let (labels, stderr) = repo.run(&first, &second, &[build, "--scope=full"]);
+    assert_eq!(labels, want, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "creating the worktree {} again",
+            repo.worktree().display()
+        )),
+        "{stderr}"
+    );
+    // Once is enough: the next run uses the new worktree as it is.
+    let (labels, stderr) = repo.run(&first, &second, &[build, "--scope=full"]);
+    assert_eq!(labels, want, "{stderr}");
+    assert!(!stderr.contains("creating the worktree"), "{stderr}");
+}
+
+/// Concurrent runs of one repository and cache take turns on the worktree
+/// (its lock `<worktree>.lock`): a run waits, naming the holder, and both
+/// answer correctly.
+#[test]
+fn concurrent_runs_take_turns_on_the_worktree() {
+    use fs2::FileExt;
+    let repo = Repo::new();
+    let build = "--affected_command=build";
+    let first = repo.commit(PACKAGES);
+    let second = repo.commit(&[("a/a.txt", "a2\n")]);
+    let base = format!("--base={first}");
+    let head = format!("--head={second}");
+    let args = [base.as_str(), head.as_str(), build, "--scope=full"];
+    let (want, _) = repo.run(&first, &second, &args[2..]);
+    assert_eq!(want, ["//a", "//b"]);
+    let mut lock_name = repo.worktree().into_os_string();
+    lock_name.push(".lock");
+    let lock_path = PathBuf::from(lock_name);
+    // Held here: the run waits for it, then answers.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    held.try_lock_exclusive().unwrap();
+    fs::write(&lock_path, "pid=4242\nowner=test\n").unwrap();
+    let stderr_path = repo.base().join("waiting.stderr");
+    let mut waiting = repo
+        .affected_command(&args, &[])
+        .stdout(std::process::Stdio::piped())
+        .stderr(fs::File::create(&stderr_path).unwrap())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        let stderr = fs::read_to_string(&stderr_path).unwrap();
+        if stderr.contains("Another command holds the affected worktree lock") {
+            assert!(stderr.contains("bazel-rs affected: pid=4242"), "{stderr}");
+            assert!(stderr.contains("Waiting for it to complete..."), "{stderr}");
+            assert!(!stderr.contains("planning"), "{stderr}");
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "{stderr}"
+        );
+        assert!(waiting.try_wait().unwrap().is_none(), "{stderr}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(waiting.try_wait().unwrap().is_none());
+    FileExt::unlock(&held).unwrap();
+    drop(held);
+    let output = waiting.wait_with_output().unwrap();
+    let stderr = fs::read_to_string(&stderr_path).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "//a\n//b\n");
+    // Two at once: both correct.
+    let children: Vec<_> = (0..2)
+        .map(|_| {
+            repo.affected_command(&args, &[])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "//a\n//b\n",
+            "{stderr}"
+        );
+    }
+}
+
+/// A SIGINT or SIGTERM of `affected` itself (not of its process group)
+/// reaches the git it runs first: the git removes its lock files on the
+/// way out instead of running on in the worktree (or being killed later
+/// with them left behind). SIGINT then exits 8, SIGTERM ends the process
+/// by the signal, as before.
+#[test]
+fn a_signal_stops_the_running_git_first() {
+    use std::os::unix::process::ExitStatusExt;
+    let repo = Repo::new();
+    let build = "--affected_command=build";
+    let first = repo.commit(PACKAGES);
+    let second = repo.commit(&[("a/a.txt", "a2\n")]);
+    repo.run(&first, &second, &[build, "--scope=full"]);
+    // A git whose checkout waits until it is signalled.
+    let bin = repo.base().join("fake-bin");
+    let marks = repo.base().join("marks");
+    fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\n\
+         if [ \"$3\" = checkout ]; then\n\
+         \x20 trap 'echo stopped > \"$MARKS/stopped\"; kill $! 2>/dev/null; exit 143' INT TERM\n\
+         \x20 echo started > \"$MARKS/started\"\n\
+         \x20 sleep 60 & wait\n\
+         \x20 exit 1\n\
+         fi\n\
+         exec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let marks_text = marks.display().to_string();
+    let base = format!("--base={first}");
+    let head = format!("--head={second}");
+    for (signal, name) in [(libc::SIGINT, "SIGINT"), (libc::SIGTERM, "SIGTERM")] {
+        let _ = fs::remove_dir_all(&marks);
+        fs::create_dir_all(&marks).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bazel-rs"));
+        repo.affected_arguments(
+            &mut command,
+            &[&base, &head, build, "--scope=full"],
+            &[("PATH", &path), ("MARKS", &marks_text)],
+        );
+        let mut child = command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while !marks.join("started").exists() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(120),
+                "{name}: the checkout never started"
+            );
+            assert!(child.try_wait().unwrap().is_none(), "{name}: ended early");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The child started above, only it (not its process group).
+        let killed = Command::new("kill")
+            .arg(format!("-{name}"))
+            .arg(child.id().to_string())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            marks.join("stopped").exists(),
+            "{name}: git not stopped: {stderr}"
+        );
+        if signal == libc::SIGINT {
+            assert_eq!(output.status.code(), Some(8), "{name}: {stderr}");
+        } else {
+            assert_eq!(
+                output.status.signal(),
+                Some(libc::SIGTERM),
+                "{name}: {stderr}"
+            );
+        }
+    }
 }

@@ -311,6 +311,133 @@ pub fn exit_on_interrupt() {
     }
 }
 
+/// The children [`stop_children_on_interrupt`] stops (process ids; 0: a
+/// free slot). A few slots: the processes run one at a time today.
+static STOPPED_CHILDREN: [std::sync::atomic::AtomicI32; 4] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 4];
+
+/// How long the handler of [`stop_children_on_interrupt`] waits for the
+/// stopped children, in 100 ms steps (5 s).
+const STOP_WAIT_STEPS: u32 = 50;
+
+extern "C" fn stop_children_and_exit(signal: libc::c_int) {
+    let mut pids = [0 as libc::pid_t; 4];
+    for (slot, pid) in STOPPED_CHILDREN.iter().zip(pids.iter_mut()) {
+        *pid = slot.load(std::sync::atomic::Ordering::SeqCst);
+        if *pid > 0 {
+            // SAFETY: kill(2) is async-signal-safe; the pid is a child of
+            // this process registered while it runs (ChildStop).
+            unsafe {
+                libc::kill(*pid, signal);
+            }
+        }
+    }
+    for pid in pids.into_iter().filter(|&pid| pid > 0) {
+        for _ in 0..STOP_WAIT_STEPS {
+            let mut status = 0;
+            // SAFETY: waitpid(2) with WNOHANG and nanosleep(2) are
+            // async-signal-safe; `status` and `pause` are stack values.
+            // The child reaped by the thread that waits for it: ECHILD.
+            let done = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if done != 0 {
+                break;
+            }
+            let pause = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 100_000_000,
+            };
+            // SAFETY: as above.
+            unsafe {
+                libc::nanosleep(&pause, std::ptr::null_mut());
+            }
+        }
+    }
+    if signal == libc::SIGINT {
+        // SAFETY: _exit(2) is async-signal-safe (as exit_interrupted).
+        unsafe { libc::_exit(INTERRUPTED_EXIT_CODE) }
+    }
+    // SIGTERM: the default action ends the process, by the signal as
+    // before. SAFETY: sigaction(2) and raise(3) are async-signal-safe;
+    // `action` is fully initialized. The raised signal is delivered once
+    // this handler returns (it is blocked while the handler runs).
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(signal, &action, std::ptr::null_mut());
+        libc::raise(signal);
+    }
+}
+
+/// SIGINT and SIGTERM first pass the signal on to the registered children
+/// ([`ChildStop`]) and wait for them a few seconds, then end this process
+/// as before (SIGINT: exit code 8, [`exit_on_interrupt`]; SIGTERM: by the
+/// signal). `bazel-rs affected` (crate::affected) registers its git
+/// processes: a git ended by its own SIGINT or SIGTERM removes its lock
+/// files (`index.lock`) on the way out, where one left alone would go on in
+/// a worktree the next run takes over, or be killed later with its lock
+/// left behind. Only for a signal at its default action (or SIGINT at
+/// [`exit_on_interrupt`]'s handler): an ignored or held one stays so.
+pub fn stop_children_on_interrupt() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: a zeroed sigaction is valid; the handler only uses
+        // async-signal-safe calls (above).
+        unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut current) != 0 {
+                continue;
+            }
+            let ours = exit_interrupted as *const () as libc::sighandler_t;
+            if current.sa_sigaction != libc::SIG_DFL
+                && !(signal == libc::SIGINT && current.sa_sigaction == ours)
+            {
+                continue;
+            }
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = stop_children_and_exit as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaddset(&mut action.sa_mask, libc::SIGINT);
+            libc::sigaddset(&mut action.sa_mask, libc::SIGTERM);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// A child registered for [`stop_children_on_interrupt`] while it runs;
+/// unregistered when dropped (right after the child was waited for).
+pub struct ChildStop {
+    slot: Option<usize>,
+}
+
+impl ChildStop {
+    /// Registers `pid` (not at all when every slot is taken).
+    pub fn register(pid: u32) -> Self {
+        let pid = libc::pid_t::try_from(pid).unwrap_or(0);
+        let slot = (pid > 0)
+            .then(|| {
+                STOPPED_CHILDREN.iter().position(|slot| {
+                    slot.compare_exchange(
+                        0,
+                        pid,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok()
+                })
+            })
+            .flatten();
+        Self { slot }
+    }
+}
+
+impl Drop for ChildStop {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot {
+            STOPPED_CHILDREN[slot].store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
 // Linux only: the tests read signal masks from /proc.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
