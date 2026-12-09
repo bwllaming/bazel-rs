@@ -147,7 +147,9 @@ stays a mutable directory (absolute links into it are replanted, below).
   the output, merging with existing directories. `.ar`/`.deb` archives follow
   ArFunction (docs/AR_ARCHIVES.md): members become files, `strip_prefix` and
   `strip_components` are ignored, `rename_files` applies, modes are `mode |
-  0400` and atime/mtime the member's. download_and_extract names its download
+  0400` and atime/mtime the member's. Tar and zip regular files get their
+  entry's atime/mtime too (B99: the tar header's or PAX `mtime`, the zip DOS
+  time in the local time zone; tests/archive_mtimes.rs). download_and_extract names its download
   like DownloadManager (the first URL's decoded basename, `.TYPE` appended,
   unsafe characters as `_`) and chooses the decompressor by that name.
   `strip_prefix` is PathFragment-normalized
@@ -175,8 +177,8 @@ stays a mutable directory (absolute links into it are replanted, below).
   decompressors and 7z, and for zip and tar `strip_components > 0`, fail
   explicitly; `rename_files` replaces an entry's archive name before the
   prefix is stripped, as CompressedTarFunction/ZipDecompressor do (B35). Downloads reuse the module-extension transport
-  (verified TLS, redirect/retry policy — HttpConnector's 8 attempts with backoff and DownloadManager's 5 retries of a transfer cut at the socket, docs/COLD_FETCH.md —, Bazel's 10 s connect / 20 s read
-  timeouts, `--repository_disable_download` policy) and **stream** into a
+  (verified TLS, redirect/retry policy — HttpConnector's 8 attempts with backoff and DownloadManager's 5 retries of a transfer cut at the socket, docs/COLD_FETCH.md —, Bazel's connect timeout of 1 s doubling to 10 s after each timed-out attempt (no backoff then, B98) and 20 s read
+  timeout, `--repository_disable_download` policy) and **stream** into a
   private temporary directory of the repository while hashing; extraction then
   streams through the decompressor (constant memory, no size caps; see
   docs/REPOSITORY_IO_STREAMING.md). They defer a malformed checksum until after
