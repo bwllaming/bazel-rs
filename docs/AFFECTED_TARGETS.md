@@ -340,6 +340,43 @@ bazel-rs [STARTUP...] affected --base=REV [--head=REV] [--worktree=DIR]
   does), so it would load the worktree's packages (seen in §8.5).
   The worktree is created or repaired as needed, with `checkout -f` and
   `clean -ffdx`.
+- **Locks.** A run holds the worktree's lock, an exclusive `flock` of
+  `<worktree>.lock` beside it, for its whole duration. The kernel releases
+  it when the process ends, even by SIGKILL, so it is never stale.
+  Concurrent runs of one repository and cache wait for each other, like
+  Bazel's output base lock: the waiting run prints
+  `bazel-rs affected: Another command holds the affected worktree lock:`,
+  the holder's `pid=`/`owner=`/`cwd=` lines and `Waiting for it to
+  complete...`. The lock covers the `-head` worktree of
+  `--concurrent_revisions` too. Do not delete the lock file while a run
+  holds it.
+- **Stale git locks.** A git killed in the worktree leaves its lock files in
+  the worktree's administrative directory (`<git-common-dir>/worktrees/<name>`).
+  A cancelled CI job does this: with `cancel-in-progress`, its SIGKILL hits a
+  running `git checkout`. Every later `git checkout` there then failed with
+  `Unable to create '…/index.lock': File exists`, on every later run on that
+  runner (bwllaming/code run 48320191909 on ci02, through 0.5.15). Under the
+  worktree lock, no other run uses that directory, so before the checkout
+  every `*.lock` file in it (and in its submodules' directories below
+  `modules/`, `objects/` skipped) is removed, each with a note:
+  `removed the stale git lock <path> (left by an interrupted git)`. A lock
+  file that a live process still has open (`/proc/*/fd`: say, a git of a run
+  killed alone, still finishing) is waited for, up to 60 s, and then fails
+  the run instead. The repository's own lock files are never touched, nor
+  anything of a `--worktree` that is not a linked worktree.
+- **Recreate once.** If `checkout -f` or `clean -ffdx` still fails (a
+  damaged index, a lock that is not a file), the run notes
+  `<error>: creating the worktree <dir> again`. It then removes the
+  worktree, runs `git worktree prune` and `git worktree add --force
+  --detach`, once.
+- **Signals.** On SIGINT or SIGTERM, `affected` first passes the signal on
+  to the git it is running and waits up to 5 s for it. git removes its lock
+  files when it ends by either signal. Then `affected` ends as before:
+  SIGINT exits 8, SIGTERM ends it by the signal. This matters when only
+  `affected` gets the signal, not its process group: the git would
+  otherwise run on in a worktree the next run takes over. Ignored or held
+  signals stay that way. The planning processes are not signalled here
+  (unchanged).
 - It runs this binary with the startup options (including `--cache-dir`
   and `--native-lockfile`):
 
