@@ -394,9 +394,10 @@ publication; memory is that of up to 8 small Python processes.
   toolchain, from the first build on. They are derived, not reproducible
   byte for byte, so those action keys differ between machines (and after a
   republication) and the remote/disk action cache misses across them:
-  performance only, the outputs are the same. rules_python 1.x and later
-  exclude them (2.x links `__pycache__` out of the tree and is not
-  compiled at all).
+  performance only, the outputs are the same. rules_python 1.9 excludes
+  them (python_repository.bzl:150-157); 2.x links `__pycache__` out of
+  the tree and is not compiled at all; a version or a custom toolchain
+  without the exclude would show this.
 - Hiding derived entries from globs and listings was not implemented:
   the glob layer would need each tree's manifest, and the files are on
   disk for actions and tools anyway, so a hidden view would disagree with
