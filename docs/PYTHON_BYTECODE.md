@@ -241,7 +241,9 @@ publication exists yet):
    executable of this host: ELF64 little-endian with this architecture's
    `e_machine` (x86_64, aarch64) on Linux, a thin Mach-O 64 of this
    architecture on macOS; nothing elsewhere. The sources are the regular
-   `*.py` files below `lib/python3.N` without a cache file in the tree.
+   `*.py` files below `lib/python3.N` without a cache file in the tree
+   and whose `__pycache__`, if the tree has one, is a real directory
+   (never a link: nothing is written outside the tree).
    rules_python's `python_repository` (python-build-standalone) matches;
    a cross-platform toolchain the host cannot run does not.
 2. **Compile** (`python_bytecode::compile`): up to 8 interpreter
@@ -286,9 +288,27 @@ variable these keep the process from saving an analysis snapshot.
 
 The runtime takes the compiled files: `python -v` loads every stdlib
 module of the repro from `__pycache__` ("matches"), except the archive's
-three stale `encodings/` files (see above). See docs/OSS_CORPUS.md P9
-and the p9-pyc report for the before/after numbers; compiling the 1,027
-missing files took 0.78 s (8 processes; 1.7 s with one).
+three stale `encodings/` files (see above). Compiling the 1,027 missing
+files takes 0.78 s (8 processes; 1.7 s with one). Release builds, main
+5af1a9a6 against p9-pyc, sources under `/home/coder` (cold = fresh cache
+with the downloads seeded, then two warm runs with
+`--nocache_test_results`):
+
+| | main | p9-pyc | genuine (corpus-rerun4) |
+|---|---|---|---|
+| repro: 20 startups | 6.32 / 6.25 / 6.09 s | 1.19 / 1.34 / 1.40 s | 1.51 s |
+| repro: `-X importtime` asyncio | 1,028–1,102 ms | 145–211 ms | 158 ms |
+| repro: command wall, cold / warm | 12.4 / 7.7 / 6.9 s | 7.2 / 2.5 / 1.9 s | |
+| rules_py `unpack_test` | 15.2 / 15.4 / 15.4 s | 4.6–4.7 s | 4.5 s |
+
+rules_python 2.x (~/code's 2.4.4) is not affected: its
+`python_repository` replaces every `__pycache__` by a link to
+`/tmp/rules_python_pycache/<hash>/<repo>/...` (or `$XDG_CACHE_HOME`,
+`$TMP`; `/dev/null` when it cannot create one), which Python writes at run
+time. Detection skips every source whose `__pycache__` is a link (a first
+version compiled through them, writing outside the tree), so such a tree
+gets no compile and costs nothing: ~/code's cold `build --nobuild` of a
+Python tree is unchanged (see the p9-pyc report).
 
 ### Design and soundness notes
 
