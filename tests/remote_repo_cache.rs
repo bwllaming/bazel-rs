@@ -1144,3 +1144,101 @@ gen = module_extension(_gen)
         "{stderr}"
     );
 }
+
+/// P9 (docs/PYTHON_BYTECODE.md): the bytecode the store compiles into an
+/// interpreter tree (derived manifest entries, outside the identity) is
+/// never uploaded: the stored manifest lists the sources only, a hit
+/// without compiling publishes no bytecode, and a hit that compiles gets
+/// its own — all under the identity the fetch published. The interpreter
+/// is a stand-in script (`BAZEL_RS_DEBUG_PYC=scripts`).
+#[test]
+fn derived_bytecode_is_never_uploaded() {
+    let f = Fixture::new();
+    let remote = f.remote();
+    let ws = f.root.join("ws-py");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(
+        ws.join("MODULE.bazel"),
+        "module(name = \"rrc\")\ninterp = use_repo_rule(\"//:rules.bzl\", \"interp\")\ninterp(name = \"py\")\n",
+    )
+    .unwrap();
+    let interpreter = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+        tr '\\000' '\\n' | while IFS= read -r src; do\n  \
+        dir=${src%/*}; base=${src##*/}\n  mkdir -p \"$dir/__pycache__\"\n  \
+        printf 'stand-in pyc %s\\n' \"$src\" > \"$dir/__pycache__/${base%.py}.cpython-313.pyc\"\n\
+        done\n";
+    fs::write(
+        ws.join("rules.bzl"),
+        format!(
+            r#"def _interp(rctx):
+    rctx.file("bin/python3.13", {interpreter:?}, executable = True)
+    rctx.file("lib/python3.13/os.py", "sep = '/'\n", executable = False)
+    rctx.file("BUILD.bazel", "filegroup(name = 'files', srcs = glob(['**'], exclude = ['**/__pycache__/*.pyc*']), visibility = ['//visibility:public'])\n")
+    return rctx.repo_metadata(reproducible = True)
+
+interp = repository_rule(_interp)
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        ws.join("BUILD.bazel"),
+        "genrule(name = \"use\", srcs = [\"@py//:files\"], outs = [\"out.txt\"], cmd = \"cat $(SRCS) > $@\", tags = [\"no-remote\"])\n",
+    )
+    .unwrap();
+    let pyc = "lib/python3.13/__pycache__/os.cpython-313.pyc";
+    let tree = |cache: &str| {
+        let identity = &f.trees(cache)["+interp+py"];
+        f.root
+            .join(cache)
+            .join("repositories/direct/trees")
+            .join(identity)
+    };
+    let scripts = [("BAZEL_RS_DEBUG_PYC", "scripts")];
+    let fetched = f.run_env(&ws, "a", &[FLAG], "build", &[&remote], &scripts);
+    assert_success(&fetched);
+    assert_eq!(stats(&fetched), "hits=0 uploads=1");
+    assert_eq!(
+        fs::read_to_string(tree("a").join(pyc)).unwrap(),
+        "stand-in pyc lib/python3.13/os.py\n"
+    );
+    // The stored manifest (JSON) lists the sources, no bytecode.
+    let blobs: Vec<Vec<u8>> = f
+        .server
+        .state
+        .lock()
+        .unwrap()
+        .blobs
+        .values()
+        .cloned()
+        .collect();
+    let has = |blob: &[u8], text: &str| blob.windows(text.len()).any(|w| w == text.as_bytes());
+    let manifests: Vec<&Vec<u8>> = blobs
+        .iter()
+        .filter(|blob| has(blob, "\"entries\"") && has(blob, "lib/python3.13/os.py"))
+        .collect();
+    assert_eq!(manifests.len(), 1);
+    assert!(!has(manifests[0], "__pycache__"));
+    // A hit that compiles nothing publishes the tree without bytecode; one
+    // that compiles gets its own. One identity throughout.
+    let plain = f.run_env(
+        &ws,
+        "b",
+        &[FLAG],
+        "build",
+        &[&remote],
+        &[("BAZEL_RS_DEBUG_PYC", "off")],
+    );
+    assert_success(&plain);
+    assert_eq!(stats(&plain), "hits=1 uploads=0");
+    assert!(!tree("b").join("lib/python3.13/__pycache__").exists());
+    let compiled = f.run_env(&ws, "c", &[FLAG], "build", &[&remote], &scripts);
+    assert_success(&compiled);
+    assert_eq!(stats(&compiled), "hits=1 uploads=0");
+    assert_eq!(
+        fs::read_to_string(tree("c").join(pyc)).unwrap(),
+        "stand-in pyc lib/python3.13/os.py\n"
+    );
+    assert_eq!(f.trees("a")["+interp+py"], f.trees("b")["+interp+py"]);
+    assert_eq!(f.trees("a")["+interp+py"], f.trees("c")["+interp+py"]);
+}
