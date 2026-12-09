@@ -8251,6 +8251,21 @@ mod tests {
                 "misnamed",
                 "mkdir -p lib/python3.13/__pycache__; echo > lib/python3.13/__pycache__/os.cpython-312.pyc",
             ),
+            // A FIFO at an expected name is never read (it would block).
+            (
+                "fifo",
+                "mkdir -p lib/python3.13/__pycache__; mkfifo lib/python3.13/__pycache__/os.cpython-313.pyc",
+            ),
+            // New entries the walk cannot read are unexpected, not a change
+            // of the repository's entries (no failed fetch).
+            (
+                "non-utf8",
+                "mkdir -p lib/python3.13/__pycache__; echo > \"lib/python3.13/__pycache__/$(printf '\\377')\"",
+            ),
+            (
+                "unreadable",
+                "mkdir -p lib/python3.13/__pycache__/x; chmod 000 lib/python3.13/__pycache__",
+            ),
         ] {
             let marker = cache.path().join(name);
             fs::write(&marker, b"").unwrap();
@@ -8318,6 +8333,35 @@ mod tests {
             ]
         );
         no_stages(cache.path());
+        crate::repository_ctx::remove_tree(cache.path()).unwrap();
+    }
+
+    /// Every process of an interpreter's group is killed once the compile
+    /// ends: a descendant holding the interpreter's stderr neither keeps the
+    /// publication waiting nor writes anything afterwards.
+    #[test]
+    fn interpreter_descendants_are_killed_with_the_compile() {
+        let cache = temp();
+        let late = cache.path().join("late");
+        let never = cache.path().join("never");
+        let script = stand_in(
+            &never,
+            "exit 0; fi\n(sleep 2; echo late > LATE) &\nif false; then :",
+        )
+        .replace("LATE", &late.display().to_string());
+        let started = std::time::Instant::now();
+        let (tree, _) =
+            publish(cache.path(), b"", |stage| interpreter_tree(stage, &script)).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1900),
+            "{:?}",
+            started.elapsed()
+        );
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(metadata_path(cache.path(), &tree)).unwrap()).unwrap();
+        assert_eq!(derived_names(&manifest).len(), 4);
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert!(!late.exists());
         crate::repository_ctx::remove_tree(cache.path()).unwrap();
     }
 

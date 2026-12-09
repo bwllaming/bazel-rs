@@ -58,8 +58,8 @@ const SOURCES_PER_PROCESS: usize = 64;
 /// (`importlib.util.cache_from_source`), with its relative path as the
 /// code's file name (the import system replaces it by the real one). A
 /// source that does not compile (the stdlib's deliberately broken test
-/// files) is skipped like compileall skips it; any other failure exits
-/// non-zero.
+/// files) or cannot be written (a read-only directory) is skipped; any
+/// other failure exits non-zero.
 const SCRIPT: &str = "\
 import sys, os, importlib.util, py_compile
 for rel in sys.stdin.buffer.read().split(b'\\0'):
@@ -71,7 +71,7 @@ for rel in sys.stdin.buffer.read().split(b'\\0'):
         continue
     try:
         py_compile.compile(rel, cfile=cfile, dfile=rel, doraise=True)
-    except py_compile.PyCompileError:
+    except (py_compile.PyCompileError, OSError):
         pass
 ";
 
@@ -255,6 +255,8 @@ fn native_header(_header: &[u8; 20]) -> bool {
 /// What [`compile`] compares before and after: an entry's kind and stat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stat {
+    /// `d` directory, `l` link, `f` regular file, `o` anything else (a
+    /// FIFO, a socket, a device: never content of a tree, never bytecode).
     kind: u8,
     dev: u64,
     ino: u64,
@@ -267,12 +269,15 @@ struct Stat {
 impl Stat {
     fn of(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        let kind = if metadata.file_type().is_symlink() {
+        let kind = metadata.file_type();
+        let kind = if kind.is_symlink() {
             b'l'
-        } else if metadata.is_dir() {
+        } else if kind.is_dir() {
             b'd'
-        } else {
+        } else if kind.is_file() {
             b'f'
+        } else {
+            b'o'
         };
         Stat {
             kind,
@@ -297,58 +302,96 @@ impl Stat {
 }
 
 /// Every entry below `root` (not `root` itself) by relative name, never
-/// following links.
-fn walk(root: &Path) -> Result<BTreeMap<String, Stat>, String> {
-    fn visit(root: &Path, dir: &Path, out: &mut BTreeMap<String, Stat>) -> Result<(), String> {
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// following links, and what could not be walked: a name that is not
+/// UTF-8, a directory or entry that cannot be read (not walked further).
+fn walk(root: &Path) -> (BTreeMap<String, Stat>, Vec<String>) {
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        out: &mut BTreeMap<String, Stat>,
+        problems: &mut Vec<String>,
+    ) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => return problems.push(format!("{}: {error}", dir.display())),
+        };
         for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            let metadata =
-                std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let name = path
-                .strip_prefix(root)
-                .map_err(|e| e.to_string())?
-                .to_str()
-                .ok_or("non-UTF-8 path")?
-                .to_owned();
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    problems.push(format!("{}: {error}", dir.display()));
+                    continue;
+                }
+            };
+            let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+                problems.push(format!("non-UTF-8 name {}", path.display()));
+                continue;
+            };
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    problems.push(format!("{name}: {error}"));
+                    continue;
+                }
+            };
             let stat = Stat::of(&metadata);
-            out.insert(name, stat);
+            out.insert(name.to_owned(), stat);
             if stat.kind == b'd' {
-                visit(root, &path, out)?;
+                visit(root, &path, out, problems);
             }
         }
-        Ok(())
     }
     let mut out = BTreeMap::new();
-    visit(root, root, &mut out)?;
-    Ok(out)
+    let mut problems = Vec::new();
+    visit(root, root, &mut out, &mut problems);
+    (out, problems)
+}
+
+/// The first entry of `before` that changed or vanished, each looked at
+/// again by itself (an entry the after-walk could not reach — below a new
+/// unreadable directory, say — is not taken for a change).
+fn first_changed(root: &Path, before: &BTreeMap<String, Stat>) -> Option<String> {
+    before
+        .iter()
+        .find(|(name, stat)| {
+            std::fs::symlink_metadata(root.join(name))
+                .map_or(true, |now| !stat.unchanged(&Stat::of(&now)))
+        })
+        .map(|(name, _)| name.clone())
 }
 
 /// Remove every entry below `root` that `before` does not list (never
-/// following links); entries of `before` are left alone.
+/// following links; names that are not UTF-8 included); entries of
+/// `before` are left alone.
 fn remove_new(root: &Path, before: &BTreeMap<String, Stat>) {
-    let Ok(now) = walk(root) else {
-        return;
-    };
-    let mut removed: Vec<&str> = Vec::new();
-    for (name, stat) in &now {
-        if before.contains_key(name)
-            || removed.iter().any(|dir| {
-                name.strip_prefix(dir)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-        {
-            continue;
-        }
-        let path = root.join(name);
-        let _ = if stat.kind == b'd' {
-            make_writable(&path);
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
+    fn visit(root: &Path, dir: &Path, before: &BTreeMap<String, Stat>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
         };
-        removed.push(name);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let known = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .and_then(|name| before.get(name));
+            match known {
+                Some(stat) if stat.kind == b'd' && metadata.is_dir() => visit(root, &path, before),
+                Some(_) => {}
+                None if metadata.is_dir() => {
+                    make_writable(&path);
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
+    visit(root, root, before);
 }
 
 /// Owner write and search permission on every directory below `path`
@@ -380,24 +423,30 @@ fn make_writable(path: &Path) {
 /// or disappeared, so the tree is no longer the one the store snapshotted.
 pub fn compile(root: &Path, plan: &Plan) -> Result<Option<Vec<Derived>>, String> {
     let started = Instant::now();
-    let before = walk(root)?;
+    let (before, problems) = walk(root);
+    if let Some(problem) = problems.first() {
+        // (The store's own snapshot reads every entry: not expected.)
+        log(root, || format!("no bytecode: {problem}"));
+        return Ok(None);
+    }
     let outcome = run(root, plan);
-    let after = walk(root);
     // Whatever happened, no entry the repository produced may have changed.
-    let changed = match &after {
-        Ok(after) => before
-            .iter()
-            .find(|(name, stat)| after.get(*name).is_none_or(|now| !stat.unchanged(now)))
-            .map(|(name, _)| name.clone()),
-        Err(error) => Some(error.clone()),
-    };
-    let derived = match (outcome, &after, &changed) {
-        (Ok(()), Ok(after), None) => collect(root, plan, &before, after),
-        (Err(error), _, _) => Err(error),
-        _ => Err("the tree changed".to_owned()),
-    };
-    match (derived, changed) {
-        (Ok(derived), None) => {
+    if let Some(name) = first_changed(root, &before) {
+        remove_new(root, &before);
+        return Err(format!(
+            "{}: {name} changed while its Python bytecode was compiled",
+            root.display()
+        ));
+    }
+    let derived = outcome.and_then(|()| {
+        let (after, problems) = walk(root);
+        match problems.first() {
+            Some(problem) => Err(format!("unexpected entry: {problem}")),
+            None => collect(root, plan, &before, &after),
+        }
+    });
+    match derived {
+        Ok(derived) => {
             log(root, || {
                 format!(
                     "compiled {} files of {} in {:.2} s",
@@ -408,17 +457,10 @@ pub fn compile(root: &Path, plan: &Plan) -> Result<Option<Vec<Derived>>, String>
             });
             Ok(Some(derived))
         }
-        (Err(error), None) => {
+        Err(error) => {
             log(root, || format!("no bytecode: {error}"));
             remove_new(root, &before);
             Ok(None)
-        }
-        (_, Some(name)) => {
-            remove_new(root, &before);
-            Err(format!(
-                "{}: {name} changed while its Python bytecode was compiled",
-                root.display()
-            ))
         }
     }
 }
@@ -463,7 +505,7 @@ fn collect(
             b'f' if expected.contains(name) => {
                 use sha2::Digest;
                 let path = root.join(name);
-                let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+                let bytes = read_regular(&path).map_err(|e| format!("{name}: {e}"))?;
                 let now = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
                 if Stat::of(&now) != *stat {
                     return Err(format!("{name} changed while it was read"));
@@ -480,6 +522,23 @@ fn collect(
         }
     }
     Ok(derived)
+}
+
+/// The bytes of the regular file at `path`: opened without following a
+/// link and without blocking (a FIFO put there meanwhile fails instead of
+/// waiting for a writer).
+fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Start the interpreter processes over shares of the sources and wait for
@@ -539,40 +598,70 @@ fn run(root: &Path, plan: &Plan) -> Result<(), String> {
         }
     }
     let deadline = Instant::now() + TIME_LIMIT;
-    let mut statuses = vec![None; children.len()];
-    while failure.is_none() && statuses.iter().any(Option::is_none) {
-        for (index, (child, _, _)) in children.iter_mut().enumerate() {
-            if statuses[index].is_none() {
-                match child.try_wait() {
-                    Ok(Some(status)) => statuses[index] = Some(status),
+    // Whether each process exited (successfully), looked at without reaping
+    // it: until its group is killed below, the leader keeps the group's ID
+    // from being reused.
+    let mut exited: Vec<Option<bool>> = vec![None; children.len()];
+    while failure.is_none() && exited.iter().any(Option::is_none) {
+        for (index, (child, _, _)) in children.iter().enumerate() {
+            if exited[index].is_none() {
+                use rustix::process::{WaitId, WaitIdOptions, waitid};
+                match waitid(
+                    WaitId::Pid(rustix::process::Pid::from_child(child)),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                ) {
+                    Ok(Some(status)) => exited[index] = Some(status.exit_status() == Some(0)),
                     Ok(None) => {}
                     Err(error) => failure = Some(error.to_string()),
                 }
             }
         }
-        if statuses
-            .iter()
-            .any(|status| status.is_some_and(|status| !status.success()))
-        {
+        if exited.contains(&Some(false)) {
             break;
         }
         if Instant::now() >= deadline {
             failure = Some(format!("timed out after {} s", TIME_LIMIT.as_secs()));
             break;
         }
-        if statuses.iter().any(Option::is_none) {
+        if exited.iter().any(Option::is_none) {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    // Every process of every group, finished or not: nothing an interpreter
+    // started may write into the tree after the check, or hold its pipes.
+    // Each group is led by its interpreter (`process_group(0)`), which is
+    // not reaped yet, so the ID is still that group's.
+    for (child, _, _) in &children {
+        let _ = rustix::process::kill_process_group(
+            rustix::process::Pid::from_child(child),
+            rustix::process::Signal::KILL,
+        );
+    }
+    let mut threads = Vec::new();
+    for (mut child, writer, reader) in children {
+        let _ = child.wait();
+        // Reaped: the ID may be reused (crate::spawn_lock registered the
+        // group with the memory watchdog).
+        crate::memory_limit::unregister_live_group(child.id());
+        threads.push((writer, reader));
+    }
+    // A process that left its group may still hold a pipe: its threads are
+    // left behind (detached) after a short grace instead of being waited for.
+    let grace = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < grace
+        && threads
+            .iter()
+            .any(|(writer, reader)| !writer.is_finished() || !reader.is_finished())
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let mut stderr_tail = Vec::new();
-    for (index, (mut child, writer, reader)) in children.into_iter().enumerate() {
-        if statuses[index].is_none() {
-            // This child only (its PID): it starts nothing of its own.
-            let _ = child.kill();
-            statuses[index] = child.wait().ok();
+    for (writer, reader) in threads {
+        if writer.is_finished() {
+            let _ = writer.join();
         }
-        let _ = writer.join();
-        if let Ok(tail) = reader.join()
+        if reader.is_finished()
+            && let Ok(tail) = reader.join()
             && stderr_tail.is_empty()
         {
             stderr_tail = tail;
@@ -581,9 +670,9 @@ fn run(root: &Path, plan: &Plan) -> Result<(), String> {
     if let Some(failure) = failure {
         return Err(failure);
     }
-    if let Some(status) = statuses.iter().flatten().find(|status| !status.success()) {
+    if exited.contains(&Some(false)) {
         return Err(format!(
-            "{} exited with {status}: {}",
+            "{} exited with a failure: {}",
             plan.interpreter,
             String::from_utf8_lossy(&stderr_tail).trim()
         ));
@@ -591,19 +680,21 @@ fn run(root: &Path, plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-/// One interpreter process in `root`: a clean environment (no `PYTHON*`
-/// variable, no `SOURCE_DATE_EPOCH`, no proxy, a fixed hash seed), no user
-/// site and no `site` import, its own process group, and — where the kernel
+/// One interpreter process in `root`: a clean environment (no variable at
+/// all: no `PYTHON*`, no `SOURCE_DATE_EPOCH`, no proxy), isolated mode
+/// (`-I`: no environment variables, no user site, neither the working
+/// directory nor the script's in `sys.path`, so nothing of the tree shadows
+/// the standard library), no `site` import, its own process group, and —
+/// where the kernel
 /// lets an unprivileged process have them — its own user and network
 /// namespaces (no network at all; the user is unmapped, which the files
 /// written never see: they get the caller's owner).
 fn start(root: &Path, interpreter: &PathBuf) -> std::io::Result<std::process::Child> {
     let mut command = Command::new(interpreter);
     command
-        .args(["-s", "-S", "-B", "-X", "utf8", "-c", SCRIPT])
+        .args(["-I", "-S", "-B", "-X", "utf8", "-c", SCRIPT])
         .current_dir(root)
         .env_clear()
-        .env("PYTHONHASHSEED", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
