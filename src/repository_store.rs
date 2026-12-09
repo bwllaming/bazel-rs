@@ -2614,13 +2614,18 @@ fn publish_pointer(specs: &Path, pointer: &Path, identity: &str) -> Result<(), S
     }
     let mut stage = tempfile::NamedTempFile::new_in(specs)
         .map_err(|e| format!("cannot stage direct specification: {e}"))?;
+    // Synced (file, then directory): a pointer is read as JSON and a
+    // crash-truncated one would fail every later build (review).
     stage
         .write_all(pointer_bytes(identity).as_bytes())
+        .and_then(|()| stage.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     stage
         .persist(pointer)
         .map_err(|e| format!("cannot publish direct specification: {e}"))?;
-    Ok(())
+    File::open(specs)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| e.to_string())
 }
 
 /// Read a specification pointer, checking its shape like every other entry.

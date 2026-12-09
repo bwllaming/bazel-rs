@@ -507,8 +507,13 @@ fn expand_deferred(
         }
     };
     let mut values = Vec::new();
-    if let Some(mapper) = &vector.map_each {
-        let function_owned = mapper.function()?;
+    // A callable not yet frozen with its analysis module stays a path, as
+    // before the hoisted evaluator (review).
+    if let Some(function_owned) = vector
+        .map_each
+        .as_ref()
+        .and_then(|mapper| mapper.function().ok())
+    {
         crate::path_mapping::with_mode(mode, || {
             Module::with_temp_heap(|module| -> Result<(), String> {
                 let heap = module.heap();

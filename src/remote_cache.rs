@@ -704,6 +704,9 @@ impl DiskCache {
                 .prefix("")
                 .tempfile_in(self.root.join("tmp"))?;
             std::io::Write::write_all(temp.as_file_mut(), bytes)?;
+            // Synced before the rename, like DiskCacheClient.saveFile: action
+            // cache entries are not verified on read (review).
+            temp.as_file().sync_all()?;
             // An entry stays readable by every user of a shared cache.
             std::fs::set_permissions(
                 temp.path(),
