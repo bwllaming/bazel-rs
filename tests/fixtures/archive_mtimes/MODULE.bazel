@@ -1,0 +1,22 @@
+probe = use_repo_rule("//:probe.bzl", "probe")
+
+probe(
+    name = "probe",
+    archives = ["//:a.tar.gz", "//:b.zip"],
+)
+
+post = use_repo_rule("//:probe.bzl", "post")
+
+post(
+    name = "post",
+    files = [
+        "@probe//:t/f.txt",
+        "@probe//:t/x.sh",
+        "@probe//:t/frac.txt",
+        "@probe//:t/future.txt",
+        "@probe//:t/sub/old.txt",
+        "@probe//:z/g.txt",
+        "@probe//:z/e.sh",
+        "@probe//:z/zero.txt",
+    ],
+)

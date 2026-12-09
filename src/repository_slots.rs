@@ -947,6 +947,19 @@ fn copy_entries(from: &Path, to: &Path, add: u32) -> Result<(), String> {
         .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
     std::io::copy(&mut source, &mut copy)
         .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+    // The time stamps too: an extracted archive's entry times (B99) are
+    // the repository's, in a copy as in its slot.
+    let times = metadata
+        .accessed()
+        .and_then(|accessed| Ok((accessed, metadata.modified()?)))
+        .map(|(accessed, modified)| {
+            fs::FileTimes::new()
+                .set_accessed(accessed)
+                .set_modified(modified)
+        });
+    times
+        .and_then(|times| copy.set_times(times))
+        .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
     copy.set_permissions(fs::Permissions::from_mode(
         (metadata.permissions().mode() & 0o7777) | add,
     ))
@@ -1429,10 +1442,24 @@ mod tests {
         fs::write(from.join("ro/f"), b"f").unwrap();
         fs::write(from.join("x"), b"x").unwrap();
         fs::set_permissions(from.join("x"), fs::Permissions::from_mode(0o755)).unwrap();
+        // An archive entry's time (B99).
+        let archived = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        File::open(from.join("ro/f"))
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_accessed(archived)
+                    .set_modified(archived),
+            )
+            .unwrap();
         std::os::unix::fs::symlink("../x", from.join("ro/link")).unwrap();
         fs::set_permissions(from.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
         let to = temp.path().join("to");
         copy_tree(&from, &to).unwrap();
+        assert_eq!(
+            fs::metadata(to.join("ro/f")).unwrap().modified().unwrap(),
+            archived
+        );
         assert_eq!(fs::read(to.join("ro/f")).unwrap(), b"f");
         assert_eq!(
             fs::read_link(to.join("ro/link")).unwrap(),

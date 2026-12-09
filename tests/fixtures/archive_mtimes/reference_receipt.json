@@ -1,0 +1,79 @@
+{
+ "schema": "archive-mtimes-reference-receipt/v1",
+ "fixture": "archive_mtimes",
+ "purpose": "B99: Bazel 9.3.1 sets each extracted regular file's atime and mtime from its archive entry (CompressedTarFunction.java:145-152: TarArchiveEntry.getLastModifiedDate, a local PAX `mtime` with milliseconds; ZipDecompressor.java:174-178: ZipFileEntry.getTime, the central directory's DOS time in the JVM's time zone, DOS_EPOCH for an invalid date, extended timestamp fields ignored; unix_jni.cc:425-446 utimensat sets both times). Directories and symbolic links keep the extraction time; a repeated tar entry takes the later time; times before 1980 (tar), in the future, and executables (sealed natively) are kept too; the published tree (another repository rule's rctx.path) shows the same mtimes.",
+ "reference": {
+  "binary": "bazel-9.3.1-linux-x86_64",
+  "sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+  "argv": "--batch --ignore_all_rc_files --output_user_root=<private scratch> --host_jvm_args=-Xmx2g query --noshow_progress --color=no --curses=no @post//:all",
+  "environment": "env -i PATH=/usr/bin:/bin HOME/TMPDIR private LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=<case>; default registry (bcr.bazel.build) for @bazel_tools's module graph only"
+ },
+ "native_argv": "--ignore_all_rc_files --cache-dir=<private> query --experimental-builtin-modules=false @post//:all",
+ "script": {
+  "path": "tests/fixtures/archive_mtimes/capture.sh, make_archives.py",
+  "sha256": {
+   "capture.sh": "e9848cf2c429defc5d1ec4e0de6d9272671ac4ae5755ce08ed2d94045a0faa8f",
+   "make_archives.py": "da758798ecaabdce1eb5cc7e9950d3fa15784b2fe7f20ad8a945665953449a44"
+  }
+ },
+ "files": {
+  "MODULE.bazel": "7c22fdaf271c83f84bda9f90967b2b1f3474e570b386c750c23a8dafa2de45a1",
+  "BUILD.bazel": "fa09a7a321639532c75b4f02987aa26b439211fa4a6821a18cba3deba2ed0aab",
+  "probe.bzl": "ea4747ced5228320cc9413f76851bf5e059318f89a29a2afe60e6c0be47584d7",
+  "a.tar.gz": "d4931937111e98d2fabd55df9cde56c921dffed67ba6570918d3587ea97038cf",
+  "b.zip": "f862c38e3a659e00f13084d817eabc35acaf2c4456bd953b102f6a7d72680de6"
+ },
+ "normalization": "the `LISTING ` and `PUBLISHED ` parts of the probe rules' DEBUG lines on stderr, in order",
+ "cases": {
+  "UTC": [
+   "LISTING t/dup.txt|f|1600000600.0000000000|1600000600.0000000000",
+   "LISTING t/f.txt|f|1600000000.0000000000|1600000000.0000000000",
+   "LISTING t/frac.txt|f|1600000200.2500000000|1600000200.2500000000",
+   "LISTING t/future.txt|f|4000000000.0000000000|4000000000.0000000000",
+   "LISTING t/sub/old.txt|f|0.0000000000|0.0000000000",
+   "LISTING t/x.sh|f|1600000100.0000000000|1600000100.0000000000",
+   "LISTING z/e.sh|f|1609459200.0000000000|1609459200.0000000000",
+   "LISTING z/g.txt|f|1600000000.0000000000|1600000000.0000000000",
+   "LISTING z/odd.txt|f|1643861106.0000000000|1643861106.0000000000",
+   "LISTING z/zero.txt|f|315532800.0000000000|315532800.0000000000",
+   "LISTING t/sl|l|recent",
+   "LISTING t/sub|d|recent",
+   "LISTING t|d|recent",
+   "LISTING z/link|l|recent",
+   "LISTING z|d|recent",
+   "PUBLISHED t/f.txt 1600000000",
+   "PUBLISHED t/x.sh 1600000100",
+   "PUBLISHED t/frac.txt 1600000200",
+   "PUBLISHED t/future.txt 4000000000",
+   "PUBLISHED t/sub/old.txt 0",
+   "PUBLISHED z/g.txt 1600000000",
+   "PUBLISHED z/e.sh 1609459200",
+   "PUBLISHED z/zero.txt 315532800"
+  ],
+  "Asia/Kolkata": [
+   "LISTING t/dup.txt|f|1600000600.0000000000|1600000600.0000000000",
+   "LISTING t/f.txt|f|1600000000.0000000000|1600000000.0000000000",
+   "LISTING t/frac.txt|f|1600000200.2500000000|1600000200.2500000000",
+   "LISTING t/future.txt|f|4000000000.0000000000|4000000000.0000000000",
+   "LISTING t/sub/old.txt|f|0.0000000000|0.0000000000",
+   "LISTING t/x.sh|f|1600000100.0000000000|1600000100.0000000000",
+   "LISTING z/e.sh|f|1609439400.0000000000|1609439400.0000000000",
+   "LISTING z/g.txt|f|1599980200.0000000000|1599980200.0000000000",
+   "LISTING z/odd.txt|f|1643841306.0000000000|1643841306.0000000000",
+   "LISTING z/zero.txt|f|315513000.0000000000|315513000.0000000000",
+   "LISTING t/sl|l|recent",
+   "LISTING t/sub|d|recent",
+   "LISTING t|d|recent",
+   "LISTING z/link|l|recent",
+   "LISTING z|d|recent",
+   "PUBLISHED t/f.txt 1600000000",
+   "PUBLISHED t/x.sh 1600000100",
+   "PUBLISHED t/frac.txt 1600000200",
+   "PUBLISHED t/future.txt 4000000000",
+   "PUBLISHED t/sub/old.txt 0",
+   "PUBLISHED z/g.txt 1599980200",
+   "PUBLISHED z/e.sh 1609439400",
+   "PUBLISHED z/zero.txt 315513000"
+  ]
+ }
+}

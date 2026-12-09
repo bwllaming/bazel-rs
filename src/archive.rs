@@ -15,7 +15,11 @@
 //! `SCHILY.`/`LIBARCHIVE.` attributes) or a `size` equal to the header size,
 //! and anything else (sparse files, ...) is rejected. File permissions are normalized to 0755 when any executable bit is
 //! set, or 0644 otherwise; directories use 0755. Ownership and privileged bits
-//! are not preserved. Extraction never writes, links or creates a directory
+//! are not preserved. Regular files get their entry's time stamp as atime and
+//! mtime like Bazel's `setLastModifiedTime` (B99, tests/archive_mtimes.rs):
+//! the tar header's or a local PAX `mtime` (milliseconds), the zip central
+//! directory's DOS time in the local time zone; directories and links keep
+//! the extraction time. Extraction never writes, links or creates a directory
 //! through a symlink and never creates a hard link to a path outside the
 //! extraction root. The caller must remove staging on failure and exclude
 //! concurrent writers: metadata checks are not a defense against a hostile
@@ -1022,7 +1026,17 @@ impl Extraction<'_> {
         Ok(())
     }
 
-    fn file(&self, path: &Path, mode: u32, size: u64, reader: impl Read) -> Result<(), String> {
+    /// A regular entry, then its time stamp: `setLastModifiedTime(millis)`
+    /// after the chmod (CompressedTarFunction.java:145-152,
+    /// ZipDecompressor.java:174-178); `None` keeps the extraction time.
+    fn file(
+        &self,
+        path: &Path,
+        mode: u32,
+        size: u64,
+        reader: impl Read,
+        modified: Option<i64>,
+    ) -> Result<(), String> {
         self.directory(path.parent().ok_or("archive file has no parent")?)?;
         // Bazel writes every regular entry with `filePath.getOutputStream()`
         // (CompressedTarFunction.java:142-144, ZipDecompressor.java:168-170), a
@@ -1074,8 +1088,110 @@ impl Extraction<'_> {
             crate::spawn_lock::seal(path)
                 .map_err(|e| format!("seal archive file {path:?}: {e}"))?;
         }
+        if let Some(millis) = modified {
+            set_entry_time(path, millis)
+                .map_err(|e| format!("set the time of archive file {path:?}: {e}"))?;
+        }
         Ok(())
     }
+}
+
+/// `Path.setLastModifiedTime(millis)`: unix_jni.cc's utimensat sets the
+/// atime and the mtime (unix_jni.cc:425-446). Before 1970, a time with a
+/// fraction of a second is set to the millisecond below (Bazel's
+/// truncating division makes utimensat fail on it).
+fn set_entry_time(path: &Path, millis: i64) -> io::Result<()> {
+    let offset = std::time::Duration::from_millis(millis.unsigned_abs());
+    let time = if millis >= 0 {
+        std::time::UNIX_EPOCH.checked_add(offset)
+    } else {
+        std::time::UNIX_EPOCH.checked_sub(offset)
+    }
+    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    File::open(path)?.set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+}
+
+/// commons-compress 1.26.1 TarArchiveEntry's PAX `mtime`
+/// (parseInstantFromDecimalSeconds: `-?\d{1,19}(\.\d{1,19})?`, seconds
+/// and nanoseconds) as `getLastModifiedDate().getTime()`: milliseconds,
+/// rounded down. `None` for a value commons-compress rejects ("Corrupted
+/// PAX header", which fails Bazel's extraction; native keeps the header
+/// time instead).
+fn pax_time_millis(value: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(value).ok()?;
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty()
+        || whole.len() > 19
+        || !digits(whole)
+        || unsigned.contains('.') && (fraction.is_empty() || fraction.len() > 19)
+        || !digits(fraction)
+    {
+        return None;
+    }
+    let seconds: i128 = whole.parse().ok()?;
+    let nanos: i128 = format!("{fraction:0<9}")[..9].parse().ok()?;
+    let total = seconds * 1_000_000_000 + nanos;
+    let total = if negative { -total } else { total };
+    // Instant.ofEpochSecond's range, then FileTime.toMillis (floor).
+    if seconds > 31_556_889_864_403_199 {
+        return None;
+    }
+    i64::try_from(total.div_euclid(1_000_000)).ok()
+}
+
+/// ZipFileEntry.getTime of a central directory entry (singlejar
+/// CentralDirectoryFileHeader.java:111-112, ZipUtil.dosToUnixTime and
+/// isValidInDos): the DOS date and time in the default time zone (`TZ`,
+/// else /etc/localtime, like the JVM's), or DOS_EPOCH (1980-01-01 00:00
+/// local) for an invalid date. Extended timestamp fields are ignored, as
+/// Bazel's reader does. (An invalid DOS date is DOS_EPOCH here; Java's
+/// lenient calendar would roll an in-range overflow such as month 13 over.)
+fn zip_time_millis(time: Option<zip::DateTime>) -> Option<i64> {
+    let (year, month, day, hour, minute, second) = time.map_or((1980, 1, 1, 0, 0, 0), |time| {
+        (
+            i32::from(time.year()),
+            i32::from(time.month()),
+            i32::from(time.day()),
+            i32::from(time.hour()),
+            i32::from(time.minute()),
+            i32::from(time.second()),
+        )
+    });
+    local_time_seconds(year, month, day, hour, minute, second).map(|seconds| seconds * 1000)
+}
+
+/// Seconds since the epoch of a local civil time (mktime(3), which reads
+/// `TZ` or /etc/localtime; a time in a daylight saving gap or overlap is
+/// resolved by the C library).
+#[allow(unsafe_code)]
+fn local_time_seconds(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+) -> Option<i64> {
+    // SAFETY: an all-zero `tm` is valid (a null `tm_zone`); mktime reads
+    // and normalizes only this function's `tm`.
+    let seconds = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = year - 1900;
+        tm.tm_mon = month - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = minute;
+        tm.tm_sec = second;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm)
+    };
+    #[allow(clippy::useless_conversion)] // time_t is i32 on some platforms
+    (seconds != -1).then_some(i64::from(seconds))
 }
 
 /// `if (path.exists()) path.delete()` for a link entry: a regular file or an
@@ -1217,6 +1333,8 @@ fn extract_tar(reader: impl Read, state: &mut Extraction<'_>) -> Result<(), Stri
     let mut pending_global = false;
     let mut long_name: Option<Vec<u8>> = None;
     let mut long_link: Option<Vec<u8>> = None;
+    // A local PAX `mtime`: the next entry's time stamp, in milliseconds.
+    let mut pax_mtime: Option<Option<i64>> = None;
     for entry in entries {
         let mut entry = entry.map_err(|e| format!("read tar entry: {e}"))?;
         let header = entry.header();
@@ -1263,12 +1381,15 @@ fn extract_tar(reader: impl Read, state: &mut Extraction<'_>) -> Result<(), Stri
                     long_link = Some(data);
                 }
             } else {
-                let (path, link) = local_pax(&data, &mut pax_records)?;
+                let (path, link, mtime) = local_pax(&data, &mut pax_records)?;
                 if let Some(path) = path {
                     long_name = Some(path);
                 }
                 if let Some(link) = link {
                     long_link = Some(link);
+                }
+                if let Some(mtime) = mtime {
+                    pax_mtime = Some(mtime);
                 }
             }
             continue;
@@ -1307,6 +1428,16 @@ fn extract_tar(reader: impl Read, state: &mut Extraction<'_>) -> Result<(), Stri
         let mode = header
             .mode()
             .map_err(|e| format!("invalid tar mode: {e}"))?;
+        // TarArchiveEntry.getLastModifiedDate: a local PAX time, else the
+        // header's seconds (an unreadable one keeps the extraction time).
+        let modified = match pax_mtime.take() {
+            Some(mtime) => mtime,
+            None => header
+                .mtime()
+                .ok()
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .and_then(|seconds| seconds.checked_mul(1000)),
+        };
         if global {
             // A metadata name is never an output or a strip-prefix match. Keep
             // the native safe-relative-path restriction even for these names.
@@ -1330,7 +1461,7 @@ fn extract_tar(reader: impl Read, state: &mut Extraction<'_>) -> Result<(), Stri
                     state.hard_link(&output, &parts, target)?;
                 }
             } else {
-                state.file(&output, mode, size, &mut entry)?;
+                state.file(&output, mode, size, &mut entry, modified)?;
             }
         }
         pending_global = false;
@@ -1361,7 +1492,8 @@ fn extract_tar(reader: impl Read, state: &mut Extraction<'_>) -> Result<(), Stri
 }
 
 /// Path and link-name overrides from a local PAX header.
-type PaxNames = (Option<Vec<u8>>, Option<Vec<u8>>);
+/// The path, the link name and the `mtime` (`Some(None)`: unreadable).
+type PaxNames = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Option<i64>>);
 
 /// Parse a local PAX extended header (`length key=value\n` records) into the
 /// overriding path and link name. Keys without extraction semantics are
@@ -1370,6 +1502,7 @@ type PaxNames = (Option<Vec<u8>>, Option<Vec<u8>>);
 fn local_pax(data: &[u8], records: &mut usize) -> Result<PaxNames, String> {
     let mut path = None;
     let mut link = None;
+    let mut mtime = None;
     let mut rest = data;
     while !rest.is_empty() {
         *records += 1;
@@ -1403,8 +1536,9 @@ fn local_pax(data: &[u8], records: &mut usize) -> Result<PaxNames, String> {
                 // of 8 GiB and more) are unsupported, never silently ignored.
                 return Err("PAX size records are unsupported by native extraction".into());
             }
-            "mtime" | "atime" | "ctime" | "uid" | "gid" | "uname" | "gname" | "comment"
-            | "charset" | "hdrcharset" => {}
+            "mtime" => mtime = Some(pax_time_millis(value)),
+            "atime" | "ctime" | "uid" | "gid" | "uname" | "gname" | "comment" | "charset"
+            | "hdrcharset" => {}
             key if key.starts_with("SCHILY.") || key.starts_with("LIBARCHIVE.") => {
                 if key.starts_with("SCHILY.devm") || key == "SCHILY.filetype" {
                     return Err(format!("unsupported PAX key {key:?}"));
@@ -1414,7 +1548,7 @@ fn local_pax(data: &[u8], records: &mut usize) -> Result<PaxNames, String> {
         }
         rest = &rest[length..];
     }
-    Ok((path, link))
+    Ok((path, link, mtime))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1503,7 +1637,10 @@ fn extract_zip<R: Read + Seek>(source: R, state: &mut Extraction<'_>) -> Result<
         if let Some((output, parts)) = &output {
             match kind {
                 ZipKind::Directory => state.directory(output)?,
-                ZipKind::File => state.file(output, mode, entry.size(), &mut entry)?,
+                ZipKind::File => {
+                    let modified = zip_time_millis(entry.last_modified());
+                    state.file(output, mode, entry.size(), &mut entry, modified)?
+                }
                 ZipKind::Symlink => {
                     let size = entry.size();
                     let mut raw = Vec::new();
@@ -3531,6 +3668,15 @@ mod tests {
             fs::read(destination.path().join("p".repeat(150))).unwrap(),
             b"pax"
         );
+        // The PAX mtime, in milliseconds (B99).
+        let modified = fs::metadata(destination.path().join("p".repeat(150)))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            modified,
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_500)
+        );
         for (record, message) in [
             (pax_record("GNU.sparse.map", b"0,1"), "unsupported PAX key"),
             (pax_record("size", b"3"), "PAX size records"),
@@ -3561,6 +3707,94 @@ mod tests {
             run(&unsafe_name, "tar", "")
                 .unwrap_err()
                 .contains("unsafe archive path")
+        );
+    }
+
+    /// commons-compress's PAX time grammar and Date milliseconds (B99).
+    #[test]
+    fn pax_times_are_decimal_seconds_rounded_down_to_milliseconds() {
+        for (text, millis) in [
+            ("1600000200", Some(1_600_000_200_000)),
+            ("1600000200.25", Some(1_600_000_200_250)),
+            ("1.0009", Some(1000)),
+            ("1.0000000000000000001", Some(1000)),
+            ("-1.5", Some(-1500)),
+            ("-0.0001", Some(-1)),
+            ("0", Some(0)),
+            ("", None),
+            ("1.", None),
+            (".5", None),
+            ("+1", None),
+            ("1e3", None),
+            ("12345678901234567890", None),
+        ] {
+            assert_eq!(pax_time_millis(text.as_bytes()), millis, "{text}");
+        }
+    }
+
+    /// Regular entries get their archive time (atime and mtime);
+    /// directories and symbolic links keep the extraction time; a repeated
+    /// entry takes the later one; executables (sealed) too (B99).
+    #[test]
+    fn regular_entries_keep_their_archive_times() {
+        use std::os::unix::fs::MetadataExt;
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, mtime, mode, data) in [
+            ("top/a.txt", 1_600_000_000u64, 0o644, &b"a"[..]),
+            ("top/x.sh", 1_600_000_100, 0o755, b"#!/bin/sh\n"),
+            ("top/d.txt", 1_600_000_200, 0o644, b"one"),
+            ("top/d.txt", 1_600_000_300, 0o644, b"two"),
+        ] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_mtime(mtime);
+            header.set_entry_type(tar::EntryType::Regular);
+            builder.append_data(&mut header, name, data).unwrap();
+        }
+        let mut link = tar::Header::new_ustar();
+        link.set_size(0);
+        link.set_mode(0o777);
+        link.set_mtime(1_600_000_400);
+        link.set_entry_type(tar::EntryType::Symlink);
+        builder.append_link(&mut link, "top/l", "a.txt").unwrap();
+        let destination = run(&builder.into_inner().unwrap(), "tar", "top").unwrap();
+        for (name, mtime) in [
+            ("a.txt", 1_600_000_000),
+            ("x.sh", 1_600_000_100),
+            ("d.txt", 1_600_000_300),
+        ] {
+            let metadata = fs::metadata(destination.path().join(name)).unwrap();
+            assert_eq!(
+                (metadata.mtime(), metadata.atime()),
+                (mtime, mtime),
+                "{name}"
+            );
+        }
+        let link = fs::symlink_metadata(destination.path().join("l")).unwrap();
+        assert!(link.mtime() > 1_700_000_000);
+        // Zip: the DOS time, read in the local time zone.
+        let zip = zip_fixture(&[("z/g.txt", 0o644, b"g")]);
+        let destination = run(&zip, "zip", "z").unwrap();
+        let metadata = fs::metadata(destination.path().join("g.txt")).unwrap();
+        let expected = zip::ZipArchive::new(Cursor::new(&zip))
+            .unwrap()
+            .by_index(0)
+            .unwrap()
+            .last_modified();
+        assert_eq!(
+            Some(metadata.mtime() * 1000),
+            zip_time_millis(expected),
+            "zip"
+        );
+    }
+
+    /// The DOS epoch (1980-01-01 00:00 local) for an invalid DOS date.
+    #[test]
+    fn invalid_zip_dates_are_the_dos_epoch() {
+        assert_eq!(
+            zip_time_millis(None),
+            local_time_seconds(1980, 1, 1, 0, 0, 0).map(|seconds| seconds * 1000)
         );
     }
 
