@@ -5,9 +5,10 @@
 //! while hashing incrementally, so memory use is independent of the body size.
 //! There are no artificial size, count or cumulative caps (genuine Bazel has
 //! none). Timeouts follow Bazel's HttpConnector (HttpConnector.java:57-61,
-//! 155-157): a 10 s connect timeout and a 20 s read timeout that stays in
-//! effect for every subsequent body read, so a slow but progressing transfer
-//! never times out. Redirects are bounded like Bazel's (`MAX_REDIRECTS = 40`,
+//! 124, 155-157, 259-269): a connect timeout that starts at 1 s and doubles
+//! after each timed-out attempt up to 10 s ([`ConnectSchedule`]), and a 20 s
+//! read timeout that stays in effect for every subsequent body read, so a
+//! slow but progressing transfer never times out. Redirects are bounded like Bazel's (`MAX_REDIRECTS = 40`,
 //! "Redirect loop detected", HttpConnector.java:205-208).
 
 use base64::Engine;
@@ -24,10 +25,102 @@ use std::time::Duration;
 pub(crate) const BUFFER: usize = 64 * 1024;
 /// HttpConnector.MAX_REDIRECTS (HttpConnector.java:57).
 const MAX_REDIRECTS: usize = 40;
+/// HttpConnector.MIN_CONNECT_TIMEOUT_MS (HttpConnector.java:59): the first
+/// attempt's connect timeout, scaled by `--http_timeout_scaling`
+/// (crate::download_options).
+pub(crate) fn min_connect_timeout() -> Duration {
+    crate::download_options::scaled(Duration::from_secs(1))
+}
 /// HttpConnector.MAX_CONNECT_TIMEOUT_MS (HttpConnector.java:60), scaled by
 /// `--http_timeout_scaling` (crate::download_options).
-pub(crate) fn connect_timeout() -> Duration {
+pub(crate) fn max_connect_timeout() -> Duration {
     crate::download_options::scaled(Duration::from_secs(10))
+}
+
+/// HttpConnector.connect's connect timeout per attempt of one URL
+/// (java:124, 155, 264-269): `MIN_CONNECT_TIMEOUT_MS` first; after an
+/// attempt that timed out (SocketTimeoutException: the connect, or the
+/// response head within the read timeout) doubled, at most
+/// `MAX_CONNECT_TIMEOUT_MS`, and the next attempt follows without the retry
+/// backoff ("we're already doing exponential backoff", a 1 ms sleep). Other
+/// failures keep the timeout and sleep [`retry_delay`]. So a host that never
+/// answers costs 1 + 2 + 4 + 8 + 10 + 10 + 10 + 10 = 55 s over the 8
+/// attempts. Redirect hops of one attempt share its timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectSchedule {
+    timeout: Duration,
+    max: Duration,
+}
+
+impl ConnectSchedule {
+    pub(crate) fn new() -> Self {
+        Self::between(min_connect_timeout(), max_connect_timeout())
+    }
+    fn between(min: Duration, max: Duration) -> Self {
+        Self { timeout: min, max }
+    }
+    /// The connect timeout of the next attempt.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+    /// An attempt timed out: the next one waits twice as long to connect.
+    pub(crate) fn timed_out(&mut self) {
+        self.timeout = self.timeout.saturating_mul(2).min(self.max);
+    }
+    /// Wait before the attempt after failure number `retries` (0-based):
+    /// [`wait_before_retry`], or HttpConnector's 1 ms after a timeout.
+    /// `false` once this thread's speculation was cancelled.
+    pub(crate) fn wait(&self, retries: u32, timed_out: bool) -> bool {
+        if timed_out {
+            wait_until(std::time::Instant::now() + Duration::from_millis(1))
+        } else {
+            wait_before_retry(retries)
+        }
+    }
+}
+
+/// One download configuration's clients, one per connect timeout of
+/// [`ConnectSchedule`] (reqwest sets the connect timeout per client, not per
+/// request). Built on first use; nearly every request uses the first
+/// attempt's client and its keep-alive pool.
+#[derive(Clone)]
+pub(crate) struct Clients(std::sync::Arc<ClientsInner>);
+
+type BuildClient = dyn Fn(Duration) -> Option<Client> + Send + Sync;
+
+struct ClientsInner {
+    build: Box<BuildClient>,
+    by_timeout: std::sync::Mutex<Vec<(Duration, Client)>>,
+}
+
+impl fmt::Debug for Clients {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Clients")
+    }
+}
+
+impl Clients {
+    /// Clients made by `build(connect_timeout)` (`None`: cannot build).
+    pub(crate) fn new(build: impl Fn(Duration) -> Option<Client> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(ClientsInner {
+            build: Box::new(build),
+            by_timeout: std::sync::Mutex::new(Vec::new()),
+        }))
+    }
+    /// The client whose connect timeout is `timeout`.
+    pub(crate) fn connecting_within(&self, timeout: Duration) -> Option<Client> {
+        let mut clients = self
+            .0
+            .by_timeout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, client)) = clients.iter().find(|(known, _)| *known == timeout) {
+            return Some(client.clone());
+        }
+        let client = (self.0.build)(timeout)?;
+        clients.push((timeout, client.clone()));
+        Some(client)
+    }
 }
 /// HttpConnector.READ_TIMEOUT_MS (HttpConnector.java:61): per read, not
 /// total; scaled by `--http_timeout_scaling`.
@@ -118,7 +211,10 @@ pub(crate) fn retry_delay(retries: u32) -> Duration {
 /// Sleep before a retry; `false` once the speculation this thread works
 /// for was cancelled (no retry then).
 pub(crate) fn wait_before_retry(retries: u32) -> bool {
-    let deadline = std::time::Instant::now() + retry_delay(retries);
+    wait_until(std::time::Instant::now() + retry_delay(retries))
+}
+
+fn wait_until(deadline: std::time::Instant) -> bool {
     loop {
         if crate::repository_speculation::cancelled() {
             return false;
@@ -446,19 +542,15 @@ pub(crate) fn validate_url(text: &str) -> IoResult<Url> {
 /// Built after the command's proxy environment is installed
 /// (crate::download_proxy::install, once per process); a client built
 /// before it is never handed out after it.
-pub(crate) fn client() -> IoResult<Client> {
-    static CLIENTS: [std::sync::OnceLock<Client>; 2] =
+pub(crate) fn client() -> IoResult<Clients> {
+    static CLIENTS: [std::sync::OnceLock<Clients>; 2] =
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     let slot = &CLIENTS[usize::from(crate::download_proxy::is_installed())];
-    if let Some(client) = slot.get() {
-        return Ok(client.clone());
-    }
-    let client = client_builder()
-        .build()
-        .map_err(|_| TypedIoError::Internal("HTTP client initialization"))?;
-    Ok(slot.get_or_init(|| client).clone())
+    Ok(slot
+        .get_or_init(|| Clients::new(|timeout| client_builder(timeout).build().ok()))
+        .clone())
 }
-fn client_builder() -> reqwest::blocking::ClientBuilder {
+fn client_builder(connect_timeout: Duration) -> reqwest::blocking::ClientBuilder {
     // The blocking client applies `timeout` to sending the request and to
     // every individual body read: Bazel's per-read socket timeout, not a
     // whole-transfer deadline. ProxyHelper over the command's repository
@@ -473,7 +565,7 @@ fn client_builder() -> reqwest::blocking::ClientBuilder {
         .no_brotli()
         .no_deflate()
         .no_zstd()
-        .connect_timeout(connect_timeout())
+        .connect_timeout(connect_timeout)
         .timeout(read_timeout())
         // Idle keep-alive connections are reused for a while, then closed.
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
@@ -593,7 +685,7 @@ pub(crate) fn connection_failure(error: &reqwest::Error, url: &Url) -> OpenFailu
 }
 
 #[cfg(test)]
-pub(crate) fn open(client: &Client, original: &Url) -> IoResult<Box<dyn Read>> {
+pub(crate) fn open(client: &Clients, original: &Url) -> IoResult<Box<dyn Read>> {
     open_detailed(client, original).map_err(|failure| failure.error)
 }
 
@@ -660,23 +752,45 @@ impl RequestHeaders {
 
 /// [`open`] with Bazel's description of a failure.
 #[cfg(test)]
-pub(crate) fn open_detailed(client: &Client, original: &Url) -> Result<Box<dyn Read>, OpenFailure> {
+pub(crate) fn open_detailed(
+    client: &Clients,
+    original: &Url,
+) -> Result<Box<dyn Read>, OpenFailure> {
     open_with_headers(client, original, &RequestHeaders::default())
 }
 
 /// [`open_detailed`] sending `headers`.
 pub(crate) fn open_with_headers(
-    client: &Client,
+    clients: &Clients,
     original: &Url,
     headers: &RequestHeaders,
+) -> Result<Box<dyn Read>, OpenFailure> {
+    open_scheduled(
+        clients,
+        original,
+        headers,
+        ConnectSchedule::new(),
+        connect_attempts(),
+    )
+}
+
+/// [`open_with_headers`] with `attempts` attempts on `schedule`.
+fn open_scheduled(
+    clients: &Clients,
+    original: &Url,
+    headers: &RequestHeaders,
+    mut schedule: ConnectSchedule,
+    attempts: u32,
 ) -> Result<Box<dyn Read>, OpenFailure> {
     crate::observed_fs::network_taint(|| original.to_string());
     // Only a validated 301 updates the next attempt's origin. The immutable
     // original URL still controls original-path gzip suffix suppression.
     let mut retry_origin: Option<Url> = None;
-    let attempts = connect_attempts();
     for attempt in 0..attempts {
         let last = attempt + 1 == attempts;
+        let client = clients
+            .connecting_within(schedule.timeout())
+            .ok_or(TypedIoError::Internal("HTTP client initialization"))?;
         let start = retry_origin.as_ref().unwrap_or(original);
         let mut current = start.clone();
         let mut redirects = 0;
@@ -697,8 +811,14 @@ pub(crate) fn open_with_headers(
                     // A connection that failed or closed before any
                     // response byte (also a pooled keep-alive connection
                     // the server closed meanwhile) is tried again, on a
-                    // new connection, after HttpConnector's backoff.
-                    if !last && retryable_request_error(&error) && wait_before_retry(attempt) {
+                    // new connection, after HttpConnector's backoff; a
+                    // timeout doubles the next connect timeout instead.
+                    let timed_out = error.is_timeout();
+                    if timed_out {
+                        schedule.timed_out();
+                    }
+                    if !last && retryable_request_error(&error) && schedule.wait(attempt, timed_out)
+                    {
                         break;
                     }
                     return Err(connection_failure(&error, &current));
@@ -1005,7 +1125,7 @@ pub(crate) struct Fetched {
 /// Bazel's exception class and message.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_to_file(
-    client: &Client,
+    client: &Clients,
     urls: &[Url],
     expected: Option<&Checksum>,
     sri: bool,
@@ -1114,12 +1234,15 @@ pub(crate) fn fetch_to_file(
 }
 
 #[cfg(test)]
-pub(crate) fn trusted_client(pem: &[u8]) -> Client {
-    client_builder()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(reqwest::Certificate::from_pem(pem).unwrap())
-        .build()
-        .unwrap()
+pub(crate) fn trusted_client(pem: &[u8]) -> Clients {
+    let certificate = reqwest::Certificate::from_pem(pem).unwrap();
+    Clients::new(move |timeout| {
+        client_builder(timeout)
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(certificate.clone())
+            .build()
+            .ok()
+    })
 }
 
 #[cfg(test)]
@@ -1248,7 +1371,7 @@ pub(crate) mod tests {
     /// connection.
     #[test]
     fn a_closed_pooled_connection_or_a_reset_is_retried_on_a_new_connection() {
-        let client = client_builder().build().unwrap();
+        let client = client().unwrap();
         let (url, accepted) = flaky_keepalive_server(true, b"body");
         for _ in 0..2 {
             let mut reader = open(&client, &Url::parse(&format!("{url}/f")).unwrap()).unwrap();
@@ -1263,6 +1386,78 @@ pub(crate) mod tests {
         reader.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"body");
         assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    /// HttpConnector's connect timeouts over its 8 attempts on a host that
+    /// never answers (java:59-60, 124, 264-269): 1 s doubling to 10 s, 55 s.
+    #[test]
+    fn the_connect_timeout_starts_at_one_second_and_doubles_to_ten() {
+        let mut schedule = ConnectSchedule::new();
+        let mut timeouts = Vec::new();
+        for _ in 0..connect_attempts() {
+            timeouts.push(schedule.timeout().as_secs());
+            schedule.timed_out();
+        }
+        assert_eq!(timeouts, [1, 2, 4, 8, 10, 10, 10, 10]);
+        assert_eq!(timeouts.iter().sum::<u64>(), 55);
+    }
+
+    /// A loopback listener whose accept queue is full: the kernel drops
+    /// every further SYN, so a connect neither succeeds nor is refused
+    /// until the client's timeout (a host that never answers, without the
+    /// network). Keep the returned sockets alive while connecting.
+    pub(crate) fn blackhole() -> (Url, std::net::TcpListener, Vec<std::net::TcpStream>) {
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // std listens with a large backlog; listening again with backlog 0
+        // (Linux adjusts it) queues one connection, which is never accepted.
+        #[allow(unsafe_code)]
+        // SAFETY: `listen` on a socket this function owns.
+        let relisten = unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        assert_eq!(relisten, 0);
+        let address = listener.local_addr().unwrap();
+        let mut fillers = Vec::new();
+        while fillers.len() < 16 {
+            match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200)) {
+                Ok(stream) => fillers.push(stream),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert!(fillers.len() < 16, "the accept queue never filled");
+        (
+            Url::parse(&format!("http://{address}/f")).unwrap(),
+            listener,
+            fillers,
+        )
+    }
+
+    /// Against a host that never answers, each attempt waits its scheduled
+    /// connect timeout (doubling, capped) and the next follows at once:
+    /// 100 + 200 + 400 + 800 + 800 ms here, where a fixed maximum would
+    /// take 4 s; the failure is Bazel's "Connect timed out".
+    #[test]
+    fn a_host_that_never_answers_is_given_up_on_after_the_doubling_timeouts() {
+        let (url, _listener, _fillers) = blackhole();
+        let started = std::time::Instant::now();
+        let failure = open_scheduled(
+            &client().unwrap(),
+            &url,
+            &RequestHeaders::default(),
+            ConnectSchedule::between(Duration::from_millis(100), Duration::from_millis(800)),
+            5,
+        )
+        .err()
+        .expect("a connect timeout");
+        let elapsed = started.elapsed();
+        assert_eq!(
+            failure.bazel,
+            BazelFailure::new(IO_EXCEPTION, "Connect timed out")
+        );
+        assert!(
+            elapsed >= Duration::from_millis(2300) && elapsed < Duration::from_millis(3800),
+            "{elapsed:?}"
+        );
     }
 
     use crate::extension_io::tests::{Server, header_values, response};

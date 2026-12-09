@@ -67,7 +67,7 @@ pub(super) fn enabled() -> bool {
 
 /// The transfer a worker runs.
 struct Job {
-    client: reqwest::blocking::Client,
+    client: transport::Clients,
     urls: Vec<reqwest::Url>,
     expected: Option<Checksum>,
     sri: bool,
@@ -232,7 +232,7 @@ static SUBMITTED: AtomicU64 = AtomicU64::new(0);
 
 /// The request `submit` starts.
 pub(super) struct Request<'a> {
-    pub client: reqwest::blocking::Client,
+    pub client: transport::Clients,
     pub urls: &'a [reqwest::Url],
     pub expected: Option<&'a Checksum>,
     pub sri: bool,

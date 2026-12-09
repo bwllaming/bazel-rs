@@ -132,7 +132,7 @@ pub(crate) struct State {
     /// so lazily on the first write/makeDirectories/execute, not before the
     /// callback (captured read('.') and template('.') failures).
     created: bool,
-    client: Option<reqwest::blocking::Client>,
+    client: Option<crate::extension_download::Clients>,
     /// A module extension's lock on its working directory, held from its
     /// creation until it is deleted (Bazel: the output base lock).
     lock: Option<fs::File>,
@@ -1675,7 +1675,7 @@ impl Context {
 
     /// Use `client` for downloads (tests: a private trust root).
     #[cfg(test)]
-    pub(crate) fn with_client(self, client: reqwest::blocking::Client) -> Self {
+    pub(crate) fn with_client(self, client: crate::extension_download::Clients) -> Self {
         self.state.borrow_mut().client = Some(client);
         self
     }
@@ -2467,7 +2467,7 @@ impl Context {
         Ok(None)
     }
 
-    fn client(&self) -> Result<reqwest::blocking::Client, TypedIoError> {
+    fn client(&self) -> Result<crate::extension_download::Clients, TypedIoError> {
         let mut state = self.state.borrow_mut();
         if state.client.is_none() {
             state.client = Some(transport::client()?);

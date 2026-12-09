@@ -7,6 +7,7 @@
 //! Local registry trees are trusted not to change concurrently with reads;
 //! symlink checks have the same boundary as the resolver's original reader.
 
+use crate::extension_download::Clients;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -356,22 +357,28 @@ fn redirect_allowed(target: &Url, previous: &[Url]) -> bool {
 
 // Pooled keep-alive connections (reqwest's default pool), closed after 30 s
 // idle: below common server keep-alive timeouts (nginx 75 s, CDNs 60 s).
-static CLIENT: LazyLock<Result<Client, String>> =
-    LazyLock::new(|| client_with(crate::extension_download::read_timeout()));
+static CLIENT: LazyLock<Clients> =
+    LazyLock::new(|| clients_with(crate::extension_download::read_timeout()));
 
-/// The registry client. Timeouts are Bazel's HttpConnector values shared with
-/// the repository transport (10 s connect, `read_timeout` per operation,
-/// HttpConnector.java:60-61, 155-157). The blocking client's builder-level
+/// The registry clients ([`client_with`] per connect timeout).
+fn clients_with(read_timeout: Duration) -> Clients {
+    Clients::new(move |connect_timeout| client_with(connect_timeout, read_timeout).ok())
+}
+
+/// A registry client. Timeouts are Bazel's HttpConnector values shared with
+/// the repository transport (the attempt's connect timeout of
+/// [`crate::extension_download::ConnectSchedule`], `read_timeout` per
+/// operation, HttpConnector.java:59-61, 155-157). The blocking client's builder-level
 /// `timeout` applies to sending the request and to each body read, never to
 /// the whole transfer; no request-level `.timeout()` is set anywhere (in
 /// reqwest 0.12 that would be a whole-transfer deadline, TotalTimeoutBody).
-fn client_with(read_timeout: Duration) -> Result<Client, String> {
+fn client_with(connect_timeout: Duration, read_timeout: Duration) -> Result<Client, String> {
     // ProxyHelper over the command's repository environment
     // (crate::download_proxy; IndexRegistry.java:235 passes nonstrictRepoEnv).
     crate::download_proxy::configure(Client::builder().no_proxy())
         .user_agent("bazel-rs/0.1")
         .referer(false)
-        .connect_timeout(crate::extension_download::connect_timeout())
+        .connect_timeout(connect_timeout)
         .timeout(read_timeout)
         // Explicit even if another dependency enables these reqwest features.
         .no_gzip()
@@ -497,7 +504,7 @@ fn warm_http_to(url: Url, writer: &mut dyn Write) -> Result<Option<u64>, String>
                 crate::download_proxy::configure_async(reqwest::Client::builder().no_proxy())
                     .user_agent("bazel-rs/0.1")
                     .referer(false)
-                    .connect_timeout(crate::extension_download::connect_timeout())
+                    .connect_timeout(crate::extension_download::max_connect_timeout())
                     .read_timeout(crate::extension_download::read_timeout())
                     .no_gzip()
                     .no_brotli()
@@ -551,11 +558,11 @@ fn warm_http_to(url: Url, writer: &mut dyn Write) -> Result<Option<u64>, String>
 }
 
 fn open_http(url: Url) -> Result<Option<reqwest::blocking::Response>, String> {
-    open_http_with(CLIENT.as_ref().map_err(Clone::clone)?, url)
+    open_http_with(&CLIENT, url)
 }
 
 fn open_http_with(
-    client: &Client,
+    clients: &Clients,
     url: Url,
 ) -> Result<Option<reqwest::blocking::Response>, String> {
     crate::observed_fs::registry_network_taint(|| url.to_string());
@@ -570,8 +577,12 @@ fn open_http_with(
     // 403/408/429/5xx (but 501/505) are tried again after a backoff, up to
     // MAX_ATTEMPTS times; 404/410 and other 4xx are final.
     let mut attempt = 0;
+    let mut schedule = crate::extension_download::ConnectSchedule::new();
     let response = loop {
         let last = attempt + 1 == crate::extension_download::connect_attempts();
+        let client = clients
+            .connecting_within(schedule.timeout())
+            .ok_or("cannot initialize HTTP transport")?;
         let mut request = client
             .get(url.as_str())
             .header(reqwest::header::ACCEPT_ENCODING, "identity");
@@ -592,9 +603,14 @@ fn open_http_with(
                 break response;
             }
             Err(error)
-                if !last
-                    && crate::extension_download::retryable_request_error(&error)
-                    && crate::extension_download::wait_before_retry(attempt) =>
+                if !last && crate::extension_download::retryable_request_error(&error) && {
+                    // A timeout doubles the next connect timeout instead
+                    // of the backoff (HttpConnector.java:264-269).
+                    if error.is_timeout() {
+                        schedule.timed_out();
+                    }
+                    schedule.wait(attempt, error.is_timeout())
+                } =>
             {
                 attempt += 1;
             }
@@ -1134,7 +1150,7 @@ mod tests {
     #[test]
     fn registry_reads_retry_a_closed_pooled_connection_or_a_reset() {
         use crate::extension_download::tests::flaky_keepalive_server;
-        let client = client_with(crate::extension_download::read_timeout()).unwrap();
+        let client = clients_with(crate::extension_download::read_timeout());
         let (url, accepted) = flaky_keepalive_server(true, b"module()");
         for _ in 0..2 {
             let response = open_http_with(&client, Url::parse(&format!("{url}/m")).unwrap())
@@ -1195,7 +1211,7 @@ mod tests {
         // stall of a loaded host (the timer runs on while this process
         // waits for a CPU or is stopped).
         let timeout = Duration::from_secs(3);
-        let client = client_with(timeout).unwrap();
+        let client = clients_with(timeout);
         let (url, worker) = dribble(b"0123456789AB", Duration::from_millis(300));
         let started = std::time::Instant::now();
         let mut response = open_http_with(&client, Url::parse(&url).unwrap())
