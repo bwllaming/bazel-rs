@@ -410,7 +410,10 @@ pub(crate) fn allowlist_allows(
     } else if label.repository == "bazel_tools" {
         apparent == "bazel_tools"
     } else {
-        label.repository.starts_with(&format!("{apparent}+"))
+        label
+            .repository
+            .strip_prefix(apparent)
+            .is_some_and(|rest| rest.starts_with('+'))
     };
     let package_matches = package_prefix.is_empty()
         || label.package == package_prefix
@@ -426,7 +429,7 @@ pub(crate) fn allowlist_allows(
 pub(crate) fn check_private_api(
     eval: &Evaluator<'_, '_, '_>,
     depth: usize,
-    allowlist: &[(String, String)],
+    allowlist: &[(&str, &str)],
 ) -> starlark::Result<()> {
     let Some(label) = module_at(eval, depth) else {
         // CcStarlarkInternal.checkPrivateApi: no module means no restriction.
@@ -451,19 +454,12 @@ pub(crate) fn check_private_api(
     Err(failure(format!("file '{label}' cannot use private API")))
 }
 
-fn owned_allowlist(entries: &[(&str, &str)]) -> Vec<(String, String)> {
-    entries
-        .iter()
-        .map(|(repo, prefix)| ((*repo).to_owned(), (*prefix).to_owned()))
-        .collect()
-}
-
 /// `cc_common.internal_DO_NOT_USE()`: the Starlark wrapper frame Bazel skips
 /// with depth=1 does not exist natively, so the caller is frame 0.
 pub(crate) fn internal_exports<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
 ) -> starlark::Result<Value<'v>> {
-    check_private_api(eval, 0, &owned_allowlist(&CC_ALLOWLIST))?;
+    check_private_api(eval, 0, &CC_ALLOWLIST)?;
     Ok(eval.heap().alloc(CcInternal))
 }
 
@@ -471,7 +467,7 @@ pub(crate) fn internal_exports<'v>(
 pub(crate) fn java_internal_exports<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
 ) -> starlark::Result<Value<'v>> {
-    check_private_api(eval, 0, &owned_allowlist(&JAVA_ALLOWLIST))?;
+    check_private_api(eval, 0, &JAVA_ALLOWLIST)?;
     let heap = eval.heap();
     Ok(heap.alloc(AllocStruct(JAVA_INTERNAL_METHODS.iter().map(
         |(field, method, behavior)| {
@@ -508,7 +504,7 @@ pub(crate) fn java_semantics_flag<'v>(
         check_private_api(
             eval,
             0,
-            &owned_allowlist(&crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST),
+            &crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST,
         )?;
     }
     let semantics = crate::loading::repositories(eval)
@@ -549,7 +545,7 @@ pub(crate) fn java_check_provider_instances<'v>(
     check_private_api(
         eval,
         0,
-        &owned_allowlist(&crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST),
+        &crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST,
     )?;
     for (index, value) in providers.into_iter().enumerate() {
         let id = crate::providers::instance_identity(value);
@@ -598,7 +594,7 @@ pub(crate) fn check_private_api_call<'v>(
                     .to_owned(),
             ));
         }
-        allowlist.push((parts[0].to_owned(), parts[1].to_owned()));
+        allowlist.push((parts[0], parts[1]));
     }
     let depth = match bound[1] {
         None => 1,

@@ -1024,6 +1024,10 @@ impl Bodies for Phase1Bodies<'_, '_> {
             }
             return value;
         }
+        let mut running = running;
+        // Shrink outside the coordinator lock (and immediately on the worker
+        // so over-allocated event buffers don't linger in the inbox).
+        running.events.shrink_to_fit();
         let parts = FinishParts::of(&running.key, &value);
         if self.on_pool() {
             // Read by other bodies at once (no lock).
@@ -1234,8 +1238,7 @@ impl Coord<'_> {
             self.store.package_order.push(package.clone());
             self.store.packages.insert(package, result);
         }
-        let mut events = running.events;
-        events.shrink_to_fit();
+        let events = running.events;
         self.store
             .transcripts
             .insert(running.id, Transcript { events });

@@ -704,7 +704,6 @@ impl DiskCache {
                 .prefix("")
                 .tempfile_in(self.root.join("tmp"))?;
             std::io::Write::write_all(temp.as_file_mut(), bytes)?;
-            temp.as_file().sync_all()?;
             // An entry stays readable by every user of a shared cache.
             std::fs::set_permissions(
                 temp.path(),
@@ -2192,14 +2191,16 @@ impl RemoteCache {
                 }
             }
             Backend::Grpc(grpc) => {
-                let mut unique: Vec<Digest> = Vec::new();
-                for (digest, _) in blobs {
-                    if !unique.contains(digest) {
+                let mut by_digest: crate::fast_hash::FxHashMap<&Digest, &[u8]> =
+                    HashMap::with_capacity_and_hasher(blobs.len(), Default::default());
+                let mut unique: Vec<Digest> = Vec::with_capacity(blobs.len());
+                for (digest, bytes) in blobs {
+                    if by_digest.insert(digest, bytes).is_none() {
                         unique.push(digest.clone());
                     }
                 }
                 for digest in grpc.find_missing(&unique, &key.hash)? {
-                    let Some((_, bytes)) = blobs.iter().find(|(known, _)| *known == digest) else {
+                    let Some(&bytes) = by_digest.get(&digest) else {
                         return Err(CacheError::Other(format!(
                             "FindMissingBlobs call returned an unknown digest: {digest}"
                         )));
@@ -2612,9 +2613,10 @@ impl RemoteCache {
         }
         let missing = grpc.find_missing(&query, &key.hash)?;
         {
+            let missing_set: crate::fast_hash::FxHashSet<&Digest> = missing.iter().collect();
             let mut present = self.present.lock().expect("present blobs");
             for digest in &query {
-                if !missing.contains(digest) {
+                if !missing_set.contains(digest) {
                     present.insert(digest.clone());
                 }
             }

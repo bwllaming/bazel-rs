@@ -1096,7 +1096,7 @@ pub(crate) struct BzlCache {
     /// Process-unique instance id: the flight registry keys claims by
     /// (cache instance, label), so independent caches never couple.
     id: u64,
-    modules: std::sync::Mutex<HashMap<Label, CachedResult>>,
+    modules: std::sync::RwLock<crate::fast_hash::FxHashMap<Label, CachedResult>>,
     /// Packages' `.bzl` load graphs by the BUILD file's direct loads
     /// ([`BzlCache::shared_load_graph`], MEM2).
     load_graphs: std::sync::Mutex<HashMap<Vec<Label>, Arc<LoadGraph>>>,
@@ -1116,7 +1116,7 @@ impl Default for BzlCache {
     fn default() -> Self {
         Self {
             id: NEXT_BZL_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            modules: std::sync::Mutex::new(HashMap::new()),
+            modules: std::sync::RwLock::new(Default::default()),
             load_graphs: std::sync::Mutex::new(HashMap::new()),
             helped: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -1125,7 +1125,7 @@ impl Default for BzlCache {
 
 impl std::fmt::Debug for BzlCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.modules.lock().map_or(0, |modules| modules.len());
+        let count = self.modules.read().map_or(0, |modules| modules.len());
         f.debug_struct("BzlCache").field("modules", &count).finish()
     }
 }
@@ -1139,7 +1139,7 @@ impl BzlCache {
     fn get(&self, label: &Label) -> Result<Option<CachedResult>, String> {
         Ok(self
             .modules
-            .lock()
+            .read()
             .map_err(|_| "bzl module cache poisoned".to_owned())?
             .get(label)
             .cloned())
@@ -1165,7 +1165,7 @@ impl BzlCache {
     /// published), like a Skyframe value.
     fn insert(&self, label: Label, result: Result<CachedBzl, CachedFailure>) -> Result<(), String> {
         self.modules
-            .lock()
+            .write()
             .map_err(|_| "bzl module cache poisoned".to_owned())?
             .entry(label)
             .or_insert_with(|| result.map(Arc::new).map_err(Arc::new));
@@ -1177,7 +1177,7 @@ impl BzlCache {
     /// extension group's speculative preparation that its commit dropped:
     /// crate::repository's `evict_dropped_group`), and the load-graph memo.
     pub(crate) fn evict_repositories(&self, repositories: &std::collections::BTreeSet<String>) {
-        let Ok(mut modules) = self.modules.lock() else {
+        let Ok(mut modules) = self.modules.write() else {
             return;
         };
         let mut evicted: std::collections::HashSet<Label> = modules
@@ -1228,7 +1228,7 @@ impl BzlCache {
     /// replay (review §1.4).
     pub(crate) fn prints(&self, label: &Label) -> Vec<String> {
         self.modules
-            .lock()
+            .read()
             .map_or(None, |modules| {
                 modules.get(label).map(|result| {
                     result
@@ -1276,7 +1276,7 @@ impl BzlCache {
     /// The frozen heaps of the successfully evaluated modules, for the
     /// W0-A retained-memory breakdown (engine::alloc_report).
     pub(crate) fn frozen_heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
-        self.modules.lock().map_or_else(
+        self.modules.read().map_or_else(
             |_| Vec::new(),
             |modules| {
                 modules
@@ -1290,7 +1290,7 @@ impl BzlCache {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.modules.lock().unwrap().len()
+        self.modules.read().unwrap().len()
     }
 }
 
@@ -1329,12 +1329,12 @@ struct CachedDefinitionBzl {
 /// never iterated.
 #[derive(Default)]
 pub(crate) struct DefinitionBzlCache {
-    modules: std::sync::Mutex<HashMap<Label, Arc<CachedDefinitionBzl>>>,
+    modules: std::sync::RwLock<crate::fast_hash::FxHashMap<Label, Arc<CachedDefinitionBzl>>>,
 }
 
 impl std::fmt::Debug for DefinitionBzlCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.modules.lock().map_or(0, |modules| modules.len());
+        let count = self.modules.read().map_or(0, |modules| modules.len());
         f.debug_struct("DefinitionBzlCache")
             .field("modules", &count)
             .finish()
@@ -1345,7 +1345,7 @@ impl DefinitionBzlCache {
     fn get(&self, label: &Label) -> Option<Arc<CachedDefinitionBzl>> {
         let shared = self
             .modules
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(label)
             .cloned();
@@ -1381,7 +1381,7 @@ impl DefinitionBzlCache {
 
     fn share(&self, label: Label, module: Arc<CachedDefinitionBzl>) {
         self.modules
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(label)
             .or_insert(module);
@@ -3796,7 +3796,7 @@ scalar = 42
             shared("load(':unparsable.bzl', 'x')").0.unwrap_err(),
             unparsable
         );
-        let cache = repositories.build_bzl_cache().modules.lock().unwrap();
+        let cache = repositories.build_bzl_cache().modules.read().unwrap();
         let failure = |name: &str| cache[&Label::parse_canonical(name).unwrap()].clone().err();
         let failure_error = |name: &str| failure(name).map(|failure| failure.error.clone());
         assert_eq!(failure_error("//:bad.bzl"), Some(failed));

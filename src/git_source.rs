@@ -1146,14 +1146,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     check_optional_regular(path)?;
     let parent = path.parent().ok_or("Git manifest has no parent")?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(bytes)
-        .and_then(|()| temp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
     temp.persist(path)
         .map_err(|e| format!("cannot publish Git manifest: {e}"))?;
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[cfg(test)]

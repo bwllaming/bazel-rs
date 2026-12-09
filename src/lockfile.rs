@@ -78,9 +78,31 @@ impl PartialEq for Json {
 }
 
 fn members_eq(a: &[(String, Json)], b: &[(String, Json)]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .all(|(key, value)| b.iter().any(|(k, v)| k == key && v == value))
+    if a.len() != b.len() {
+        return false;
+    }
+    // Fast path: identical member order (the common case for lockfiles).
+    if a.iter()
+        .zip(b)
+        .all(|((ak, av), (bk, bv))| ak == bk && av == bv)
+    {
+        return true;
+    }
+    if a.len() <= 16 {
+        return a
+            .iter()
+            .all(|(key, value)| b.iter().any(|(k, v)| k == key && v == value));
+    }
+    let mut b_by_key: crate::fast_hash::FxHashMap<&str, Vec<&Json>> =
+        crate::fast_hash::FxHashMap::with_capacity_and_hasher(b.len(), Default::default());
+    for (k, v) in b {
+        b_by_key.entry(k.as_str()).or_default().push(v);
+    }
+    a.iter().all(|(key, value)| {
+        b_by_key
+            .get(key.as_str())
+            .is_some_and(|vals| vals.contains(&value))
+    })
 }
 
 /// The value of a lockfile, BazelLockFileValue.java:119-154.
@@ -615,7 +637,32 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Result<String, String> {
         self.pos += 1;
-        let mut out = String::new();
+        let start = self.pos;
+        // Fast path: scan plain unescaped bytes in bulk via SIMD memchr2.
+        let Some(offset) = memchr::memchr2(b'"', b'\\', &self.bytes[start..]) else {
+            // Validate no control character precedes EOF to preserve error reporting.
+            if let Some(ctrl) = self.bytes[start..].iter().position(|&b| b <= 0x1f) {
+                self.pos = start + ctrl;
+                return Err(self.error("control character in string"));
+            }
+            self.pos = self.bytes.len();
+            return Err(self.error("unterminated string"));
+        };
+        let first_special = start + offset;
+        if let Some(ctrl) = self.bytes[start..first_special]
+            .iter()
+            .position(|&b| b <= 0x1f)
+        {
+            self.pos = start + ctrl;
+            return Err(self.error("control character in string"));
+        }
+        if self.bytes[first_special] == b'"' {
+            self.pos = first_special + 1;
+            return Ok(self.text[start..first_special].to_owned());
+        }
+        let mut out = String::with_capacity(first_special - start + 16);
+        out.push_str(&self.text[start..first_special]);
+        self.pos = first_special;
         loop {
             let Some(&byte) = self.bytes.get(self.pos) else {
                 return Err(self.error("unterminated string"));
@@ -663,9 +710,20 @@ impl Parser<'_> {
                 }
                 0..=0x1f => return Err(self.error("control character in string")),
                 _ => {
-                    let ch = self.text[self.pos..].chars().next().expect("char boundary");
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
+                    let chunk_start = self.pos;
+                    let chunk_end = match memchr::memchr2(b'"', b'\\', &self.bytes[chunk_start..]) {
+                        Some(off) => chunk_start + off,
+                        None => self.bytes.len(),
+                    };
+                    if let Some(ctrl) = self.bytes[chunk_start..chunk_end]
+                        .iter()
+                        .position(|&b| b <= 0x1f)
+                    {
+                        self.pos = chunk_start + ctrl;
+                        return Err(self.error("control character in string"));
+                    }
+                    out.push_str(&self.text[chunk_start..chunk_end]);
+                    self.pos = chunk_end;
                 }
             }
         }

@@ -49,8 +49,30 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static LOCK: RwLock<()> = RwLock::new(());
+/// Incremented whenever a process start begins, so writers that finished
+/// between two identical quiescent snapshots know no child could have
+/// inherited their write descriptor and can skip [`seal`]'s copy.
+static SPAWN_EPOCH: AtomicU64 = AtomicU64::new(0);
+static SPAWNS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+struct SpawnGuard;
+
+impl SpawnGuard {
+    fn enter() -> Self {
+        SPAWNS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        SPAWN_EPOCH.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        SPAWNS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 // This module is the only place that starts processes (clippy.toml's
 // disallowed-methods; tests/spawn_discipline.rs checks src/ for the rest).
@@ -84,6 +106,7 @@ pub fn spawn_with(command: &mut Command, defaults: crate::signals::Defaults) -> 
 #[allow(clippy::disallowed_methods)]
 fn start(command: &mut Command) -> io::Result<Child> {
     let _shared = LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _guard = SpawnGuard::enter();
     let child = command.spawn()?;
     if crate::memory_limit::watchdog_armed() {
         let pid = child.id();
@@ -110,6 +133,7 @@ fn start(command: &mut Command) -> io::Result<Child> {
 pub fn spawn_supervisor(command: &mut Command) -> io::Result<Child> {
     crate::signals::hold_ignored();
     let _shared = LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _guard = SpawnGuard::enter();
     command.spawn()
 }
 
@@ -147,6 +171,7 @@ pub fn exec(command: &mut Command) -> io::Error {
     // `bazel run`: the client's exec (crate::signals::Defaults::Client).
     crate::signals::reset_in_child(command, crate::signals::Defaults::Client);
     let _shared = LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _guard = SpawnGuard::enter();
     command.exec()
 }
 
@@ -159,6 +184,35 @@ pub fn exclusive<T>(executable: bool, write: impl FnOnce() -> T) -> T {
     }
     let _exclusive = LOCK.write().unwrap_or_else(|e| e.into_inner());
     write()
+}
+
+/// Capture the spawn epoch before opening an executable for writing.
+/// Returns `None` if a spawn is already in flight (meaning the caller must
+/// [`seal`] unconditionally after closing).
+pub fn spawn_snapshot() -> Option<u64> {
+    let epoch = SPAWN_EPOCH.load(Ordering::SeqCst);
+    if SPAWNS_IN_FLIGHT.load(Ordering::SeqCst) != 0 {
+        return None;
+    }
+    if SPAWN_EPOCH.load(Ordering::SeqCst) != epoch {
+        return None;
+    }
+    Some(epoch)
+}
+
+/// [`seal`] `path` only if a process start may have overlapped with the
+/// write that followed `before` ([`spawn_snapshot`]). When no spawn began
+/// or was in flight while the write descriptor was open, no child could
+/// have inherited it, so the fresh-inode copy is skipped.
+pub fn seal_if_spawned(path: &Path, before: Option<u64>) -> io::Result<()> {
+    let Some(before) = before else {
+        return seal(path);
+    };
+    if SPAWNS_IN_FLIGHT.load(Ordering::SeqCst) == 0 && SPAWN_EPOCH.load(Ordering::SeqCst) == before
+    {
+        return Ok(());
+    }
+    seal(path)
 }
 
 /// Replace the regular file at `path` (written without the lock, e.g. by a
@@ -248,5 +302,30 @@ mod tests {
         assert_eq!(output.stdout, b"sealed\n");
         drop(stale);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn seal_if_spawned_skips_copy_without_overlapping_spawn_and_seals_with_one() {
+        let temp = tempfile::tempdir_in(crate::test_temp::root()).unwrap();
+        let path = temp.path().join("tool");
+        fs::write(&path, b"#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // Serialize against any sibling test spawning concurrently.
+        let (before_ino, after_no_spawn_ino) = exclusive(true, || {
+            let snap = spawn_snapshot();
+            let before = fs::metadata(&path).unwrap().ino();
+            seal_if_spawned(&path, snap).unwrap();
+            let after = fs::metadata(&path).unwrap().ino();
+            (before, after)
+        });
+        assert_eq!(before_ino, after_no_spawn_ino);
+
+        let snap = spawn_snapshot();
+        let before_spawn_ino = fs::metadata(&path).unwrap().ino();
+        let mut child = spawn(&mut Command::new("/usr/bin/true")).unwrap();
+        assert!(child.wait().unwrap().success());
+        seal_if_spawned(&path, snap).unwrap();
+        let after_spawn_ino = fs::metadata(&path).unwrap().ino();
+        assert_ne!(before_spawn_ino, after_spawn_ino);
     }
 }

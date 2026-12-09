@@ -83,15 +83,15 @@
 //! repository verification re-hash every file without consulting it
 //! (crate::repository_store::verify_mode).
 
+use crate::fast_hash::FxHashMap;
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -245,6 +245,60 @@ impl Key {
             owned,
         })
     }
+
+    /// [`Key::of`] directly from stat fields (used by Linux `statx` paths).
+    pub fn of_fields(
+        device: u64,
+        inode: u64,
+        size: u64,
+        mtime: (i64, i64),
+        ctime: (i64, i64),
+        btime: Option<(i64, i64)>,
+        owned: bool,
+    ) -> Option<Self> {
+        let mtime_ns = nanos(mtime.0, mtime.1)?;
+        let change_ns = if owned {
+            let (secs, ns) = btime?;
+            nanos(secs, ns)?
+        } else {
+            nanos(ctime.0, ctime.1)?
+        };
+        Some(Self {
+            device,
+            inode,
+            size,
+            mtime_ns,
+            change_ns,
+            owned,
+        })
+    }
+}
+
+/// [`settled`] directly from stat fields (used by Linux `statx` paths).
+pub fn settled_fields(
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    btime: Option<(i64, i64)>,
+    start: SystemTime,
+    owned: bool,
+) -> bool {
+    let change = if owned && cfg!(target_os = "linux") {
+        btime.unwrap_or(ctime)
+    } else {
+        ctime
+    };
+    [mtime, change].into_iter().all(|(seconds, nanoseconds)| {
+        u64::try_from(seconds)
+            .ok()
+            .and_then(|seconds| {
+                UNIX_EPOCH.checked_add(Duration::new(
+                    seconds,
+                    nanoseconds.clamp(0, 999_999_999) as u32,
+                ))
+            })
+            .and_then(|time| time.checked_add(RACY_MARGIN))
+            .is_some_and(|time| time <= start)
+    })
 }
 
 /// Whether a file with `metadata` was settled at `start`: its mtime and
@@ -387,14 +441,20 @@ fn checksum(body: &[u8]) -> u64 {
     )
 }
 
+fn encode_header(body: &[u8]) -> [u8; HEADER_BYTES] {
+    let mut header = [0u8; HEADER_BYTES];
+    header[..8].copy_from_slice(&MAGIC);
+    header[8..12].copy_from_slice(&VERSION.to_le_bytes());
+    header[12..16].copy_from_slice(&(RECORD_BYTES as u32).to_le_bytes());
+    header[16..24].copy_from_slice(&((body.len() / RECORD_BYTES) as u64).to_le_bytes());
+    header[24..32].copy_from_slice(&checksum(body).to_le_bytes());
+    header
+}
+
 /// The table file's bytes for `body` (sorted records).
 pub fn encode_table(body: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(HEADER_BYTES + body.len());
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(&VERSION.to_le_bytes());
-    bytes.extend_from_slice(&(RECORD_BYTES as u32).to_le_bytes());
-    bytes.extend_from_slice(&((body.len() / RECORD_BYTES) as u64).to_le_bytes());
-    bytes.extend_from_slice(&checksum(body).to_le_bytes());
+    bytes.extend_from_slice(&encode_header(body));
     bytes.extend_from_slice(body);
     bytes
 }
@@ -524,6 +584,8 @@ pub enum Saved {
     },
 }
 
+const FRESH_SHARDS: usize = 64;
+
 /// One cache's table: the file as this process read it plus the records it
 /// found since.
 pub struct Table {
@@ -534,7 +596,8 @@ pub struct Table {
     root: OnceLock<PathBuf>,
     limit: usize,
     body: OnceLock<Body>,
-    fresh: Mutex<HashMap<Slot, Fresh>>,
+    fresh: Box<[Mutex<FxHashMap<Slot, Fresh>>]>,
+    fresh_count: AtomicUsize,
 }
 
 impl Table {
@@ -552,7 +615,11 @@ impl Table {
             root: OnceLock::new(),
             limit: limit.max(1),
             body: OnceLock::new(),
-            fresh: Mutex::new(HashMap::new()),
+            fresh: (0..FRESH_SHARDS)
+                .map(|_| Mutex::new(FxHashMap::default()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            fresh_count: AtomicUsize::new(0),
         }
     }
 
@@ -567,8 +634,10 @@ impl Table {
         (body.outcome, body.count, body.bytes.len())
     }
 
-    fn fresh(&self) -> std::sync::MutexGuard<'_, HashMap<Slot, Fresh>> {
-        self.fresh.lock().unwrap_or_else(|e| e.into_inner())
+    fn fresh_shard(&self, hash: u64) -> std::sync::MutexGuard<'_, FxHashMap<Slot, Fresh>> {
+        self.fresh[crate::fast_hash::shard_of(hash, FRESH_SHARDS)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// The SHA-256 recorded for `path` in exactly the state `key`. A
@@ -588,7 +657,7 @@ impl Table {
             return Some(sha256);
         }
         let found = self
-            .fresh()
+            .fresh_shard(hash)
             .get(&(hash, key.owned))
             .filter(|fresh| fresh.key == *key)
             .map(|fresh| fresh.sha256);
@@ -665,9 +734,8 @@ impl Table {
         if self.body().find(hash, &key) == Some(sha256) {
             return;
         }
-        let mut fresh = self.fresh();
+        let mut fresh = self.fresh_shard(hash);
         let slot = (hash, key.owned);
-        let full = fresh.len() >= self.limit;
         match fresh.get_mut(&slot) {
             Some(existing) if existing.key == key && existing.sha256 == sha256 => {
                 // A hashed (untrusted) observation of a trusted record makes
@@ -675,18 +743,23 @@ impl Table {
                 existing.trusted &= trusted;
                 return;
             }
-            None if full => return,
+            None if self.fresh_count.load(Ordering::Relaxed) >= self.limit => return,
             _ => {}
         }
-        fresh.insert(
-            slot,
-            Fresh {
-                key,
-                sha256,
-                trusted,
-                saved: false,
-            },
-        );
+        let is_new = fresh
+            .insert(
+                slot,
+                Fresh {
+                    key,
+                    sha256,
+                    trusted,
+                    saved: false,
+                },
+            )
+            .is_none();
+        if is_new {
+            self.fresh_count.fetch_add(1, Ordering::Relaxed);
+        }
         STATS.remembered.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -696,13 +769,14 @@ impl Table {
     /// new file created in the same timestamp tick could show again.
     pub fn forget(&self, path: &Path) {
         let hash = path_hash(path);
-        let mut fresh = self.fresh();
+        let mut fresh = self.fresh_shard(hash);
         for owned in [false, true] {
             if fresh
                 .get(&(hash, owned))
                 .is_some_and(|record| !record.saved)
             {
                 fresh.remove(&(hash, owned));
+                self.fresh_count.fetch_sub(1, Ordering::Relaxed);
             }
         }
     }
@@ -711,12 +785,15 @@ impl Table {
     /// documentation). Nothing is written when there are none, or only
     /// trusted ones.
     pub fn save(&self) -> Result<Saved, String> {
-        let pending: Vec<(Slot, Fresh)> = self
-            .fresh()
-            .iter()
-            .filter(|(_, fresh)| !fresh.saved)
-            .map(|(slot, fresh)| (*slot, *fresh))
-            .collect();
+        let mut pending: Vec<(Slot, Fresh)> = Vec::new();
+        for shard in &self.fresh {
+            let guard = shard.lock().unwrap_or_else(|e| e.into_inner());
+            for (slot, fresh) in guard.iter() {
+                if !fresh.saved {
+                    pending.push((*slot, *fresh));
+                }
+            }
+        }
         if pending.iter().all(|(_, fresh)| fresh.trusted) {
             return Ok(Saved::Nothing);
         }
@@ -759,21 +836,23 @@ impl Table {
             new.iter().map(|record| record.as_slice()),
         );
         let body = evict(merged, self.limit);
-        let bytes = encode_table(&body);
+        let header = encode_header(&body);
+        let total_bytes = HEADER_BYTES + body.len();
         let mut temporary = tempfile::Builder::new()
             .prefix(TEMPORARY_PREFIX)
             .tempfile_in(&self.directory)
             .map_err(|e| error("cannot stage the table in", e))?;
         temporary
-            .write_all(&bytes)
+            .write_all(&header)
+            .and_then(|()| temporary.write_all(&body))
             .map_err(|e| error("cannot write the table in", e))?;
         temporary
             .persist(self.directory.join(TABLE_NAME))
             .map_err(|e| error("cannot publish the table in", e.error))?;
         remove_stale_temporaries(&self.directory);
         drop(lock);
-        let mut fresh = self.fresh();
         for (slot, saved) in &pending {
+            let mut fresh = self.fresh_shard(slot.0);
             if let Some(entry) = fresh.get_mut(slot)
                 && entry.key == saved.key
                 && entry.sha256 == saved.sha256
@@ -784,7 +863,7 @@ impl Table {
         Ok(Saved::Written {
             records: body.len() / RECORD_BYTES,
             written: pending.len(),
-            bytes: bytes.len(),
+            bytes: total_bytes,
         })
     }
 }

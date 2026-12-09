@@ -1623,6 +1623,17 @@ mod values {
         #[trace(unsafe_ignore)]
         #[freeze(identity)]
         pub exported: OnceLock<String>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
+        pub validated_aspects: OnceLock<Result<(), String>>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
+        #[allocative(skip)]
+        pub schema_budget: OnceLock<Result<crate::repository_budget::HostBudget, String>>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
+        #[allocative(skip)]
+        pub definition_label_parsed: OnceLock<Result<crate::label::Label, String>>,
     }
     impl<V> fmt::Display for DefinitionGen<V> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1677,20 +1688,29 @@ mod values {
         ) -> starlark::Result<Value<'v>> {
             args.no_positional_args(eval.heap())?;
             if let Some(rule_class) = self.exported.get() {
-                validate_rule_propagated_aspects(&self.schema, rule_class)
-                    .map_err(starlark::Error::new_other)?;
+                self.validated_aspects
+                    .get_or_init(|| {
+                        validate_rule_propagated_aspects(&self.schema, rule_class)
+                            .map_err(|e| e.to_string())
+                    })
+                    .as_ref()
+                    .map_err(|e| starlark::Error::new_other(anyhow!("{e}")))?;
             }
             let named = args.names_map()?;
             let (repositories, package) =
                 crate::package::custom_label_context(eval).map_err(starlark::Error::new_other)?;
             // One budget covers the retained schema and every supplied/default value.
-            // Charge the schema before register_custom clones it, including defaults
-            // that will be overridden by explicit BUILD arguments.
-            let budget = std::cell::RefCell::new(crate::repository_budget::HostBudget::default());
-            budget
-                .borrow_mut()
-                .schema(&self.schema)
+            // Charge the schema once per rule definition and clone the counters.
+            let base_budget = self
+                .schema_budget
+                .get_or_init(|| {
+                    let mut budget = crate::repository_budget::HostBudget::default();
+                    budget.schema(&self.schema)?;
+                    Ok(budget)
+                })
+                .clone()
                 .map_err(|e| starlark::Error::new_other(anyhow!(e)))?;
+            let budget = std::cell::RefCell::new(base_budget);
             crate::subrule::preflight(
                 self.subrules.iter().map(|value| value.to_value()),
                 &mut budget.borrow_mut(),
@@ -1723,9 +1743,13 @@ mod values {
                     Err(error)
                 })
             };
-            let definition =
-                crate::label::Label::parse_canonical(&self.declaration.definition_label)
-                    .map_err(|e| starlark::Error::new_other(anyhow!(e)))?;
+            let definition = self
+                .definition_label_parsed
+                .get_or_init(|| {
+                    crate::label::Label::parse_canonical(&self.declaration.definition_label)
+                })
+                .as_ref()
+                .map_err(|e| starlark::Error::new_other(anyhow!("{e}")))?;
             // Initializer results are reified relative to the rule definition
             // (StarlarkRuleClassFunctions.java:1871-1880), except outputs.
             let resolve_definition =
@@ -1740,7 +1764,7 @@ mod values {
                     arguments,
                     &self.schema,
                     &self.declaration,
-                    &definition,
+                    definition,
                     &resolve,
                     None,
                     eval,
@@ -1767,9 +1791,13 @@ mod values {
                 let Some(initializer) = level.initializer.first() else {
                     continue;
                 };
-                let level_definition =
-                    crate::label::Label::parse_canonical(&level.declaration.definition_label)
-                        .map_err(|e| starlark::Error::new_other(anyhow!(e)))?;
+                let level_definition = level
+                    .definition_label_parsed
+                    .get_or_init(|| {
+                        crate::label::Label::parse_canonical(&level.declaration.definition_label)
+                    })
+                    .as_ref()
+                    .map_err(|e| starlark::Error::new_other(anyhow!("{e}")))?;
                 let resolve_level = |text: &str| {
                     resolve_in(
                         text,
@@ -1782,7 +1810,7 @@ mod values {
                     arguments,
                     &level.schema,
                     &level.declaration,
-                    &level_definition,
+                    level_definition,
                     &resolve,
                     Some(&resolve_level),
                     eval,
@@ -1906,7 +1934,7 @@ mod values {
                                 let Some(attribute) = builtins.attribute(native) else {
                                     return Err(starlark::Error::new_other(anyhow!(
                                         "{target_text}: no such attribute '{native}' in '{rule_class}' rule{}",
-                                        unknown_attribute_hint(native, &builtins, &self.schema)
+                                        unknown_attribute_hint(native, builtins, &self.schema)
                                     )));
                                 };
                                 if value.is_none() {
@@ -2129,7 +2157,7 @@ mod values {
                         configurable: &configurable,
                         schema: &self.schema,
                         builtin: &builtin,
-                        builtins: &builtins,
+                        builtins,
                         kind,
                         visibility,
                         resolve: &resolve,
@@ -2163,7 +2191,7 @@ mod values {
                     configurable: &configurable,
                     schema: &self.schema,
                     builtin: &builtin,
-                    builtins: &builtins,
+                    builtins,
                     kind,
                     visibility,
                     resolve: &resolve,
@@ -5557,6 +5585,9 @@ fn define_rule<'v>(
         build_setting,
         declaration,
         exported: OnceLock::new(),
+        validated_aspects: OnceLock::new(),
+        schema_budget: OnceLock::new(),
+        definition_label_parsed: OnceLock::new(),
     }))
 }
 

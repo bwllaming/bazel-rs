@@ -139,6 +139,9 @@ mod values {
         pub exported: OnceLock<String>,
         #[trace(unsafe_ignore)]
         #[freeze(identity)]
+        pub cached_identity: OnceLock<String>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
         pub fields: Option<BTreeSet<String>>,
         /// The schema in declaration order with each field's doc
         /// (StarlarkProvider.getSchema), for crate::starlark_doc_extract.
@@ -197,10 +200,20 @@ starlark_complex_value!(ProviderInstance);
 starlark_complex_value!(RawConstructor);
 
 impl<V> ProviderConstructorGen<V> {
+    fn identity_str(&self) -> Option<&str> {
+        if let Some(cached) = self.cached_identity.get() {
+            return Some(cached.as_str());
+        }
+        let name = self.exported.get()?;
+        Some(
+            self.cached_identity
+                .get_or_init(|| format!("{}%{name}", self.extension))
+                .as_str(),
+        )
+    }
+
     fn identity(&self) -> Option<String> {
-        self.exported
-            .get()
-            .map(|name| format!("{}%{name}", self.extension))
+        self.identity_str().map(str::to_owned)
     }
 }
 
@@ -343,6 +356,9 @@ where
                 )));
             }
             let _ = self.exported.set(name.to_owned());
+            let _ = self
+                .cached_identity
+                .set(format!("{}%{name}", self.extension));
         }
         Ok(())
     }
@@ -364,12 +380,12 @@ where
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         Ok(self
-            .identity()
-            .is_some_and(|identity| provider_identity(other).as_ref() == Some(&identity)))
+            .identity_str()
+            .is_some_and(|identity| provider_identity(other).as_deref() == Some(identity)))
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        self.identity()
+        self.identity_str()
             .ok_or_else(|| {
                 starlark::Error::new_other(anyhow!("unexported provider cannot be hashed"))
             })?
@@ -898,6 +914,7 @@ pub fn globals(builder: &mut GlobalsBuilder) {
         let provider = eval.heap().alloc(ProviderConstructorGen {
             extension: context.label.to_string(),
             exported: OnceLock::new(),
+            cached_identity: OnceLock::new(),
             fields,
             field_docs,
             doc,
@@ -1651,6 +1668,7 @@ template = platform_common.TemplateVariableInfo({})
             let huge = module.heap().alloc(ProviderConstructor {
                 extension: "x".repeat(8 * 1024 * 1024),
                 exported: OnceLock::from("Name".to_owned()),
+                cached_identity: OnceLock::new(),
                 fields: None,
                 field_docs: None,
                 doc: None,

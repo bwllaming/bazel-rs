@@ -371,7 +371,23 @@ impl StarlarkBuiltins {
 /// `binaryBaseRule` (:232-241), `getTestBaseRule` (:258-378) and
 /// `dependencyResolutionBaseRule` (:197-212). `licenses`/`distribs` belong to
 /// NativeBuildRule only, so Starlark rules do not have them.
-pub fn starlark_builtins(kind: StarlarkRuleKind) -> StarlarkBuiltins {
+pub fn starlark_builtins(kind: StarlarkRuleKind) -> &'static StarlarkBuiltins {
+    static CACHE: std::sync::LazyLock<[StarlarkBuiltins; 8]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|bits| {
+            build_starlark_builtins(StarlarkRuleKind {
+                dependency_resolution: (bits & 4) != 0,
+                test: (bits & 2) != 0,
+                executable: (bits & 1) != 0,
+            })
+        })
+    });
+    let index = ((kind.dependency_resolution as usize) << 2)
+        | ((kind.test as usize) << 1)
+        | (kind.executable as usize);
+    &CACHE[index]
+}
+
+fn build_starlark_builtins(kind: StarlarkRuleKind) -> StarlarkBuiltins {
     use Entry::{Attr, Private};
     let mut entries = vec![Attr(attr("expect_failure", T::String))];
     entries.extend(common_core_and_starlark_attributes());
@@ -473,7 +489,18 @@ pub const RULE_CLASSES: &[&str] = &[
 ];
 
 /// Build the rule class definition (cited per class).
-pub fn rule_class(name: &str) -> Option<RuleClass> {
+pub fn rule_class(name: &str) -> Option<&'static RuleClass> {
+    static CACHE: std::sync::LazyLock<crate::fast_hash::FxHashMap<&'static str, RuleClass>> =
+        std::sync::LazyLock::new(|| {
+            RULE_CLASSES
+                .iter()
+                .filter_map(|&name| build_rule_class(name).map(|class| (name, class)))
+                .collect()
+        });
+    CACHE.get(name)
+}
+
+fn build_rule_class(name: &str) -> Option<RuleClass> {
     Some(match name {
         // rules/filegroup/FilegroupRule.java:36-80.
         "filegroup" => native_build_rule("filegroup")

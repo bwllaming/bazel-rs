@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fancy_regex::{Regex, RegexBuilder};
 use starlark::eval::Arguments;
@@ -84,7 +84,7 @@ fn java_chars(text: &str) -> Cow<'_, str> {
     }
 }
 
-type Compiled = Result<Regex, String>;
+type Compiled = Result<Arc<Regex>, String>;
 
 #[derive(Default)]
 struct Cache {
@@ -138,17 +138,15 @@ fn check_lengths(subject: &str, pattern: &str) -> Result<(), String> {
 fn matches(subject: &str, pattern: &str) -> Result<bool, String> {
     check_lengths(subject, pattern)?;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    // Keep the lock through the bounded match: compiled regexes and their
-    // internal scratch caches are never cloned per thread/call. No eval,
-    // heap, rule context, repository identity, or on-disk cache dependency.
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "py_internal.regex_match: compiled pattern cache lock poisoned".to_owned())?;
-    cache
-        .get(pattern)
-        .as_ref()
-        .map_err(Clone::clone)?
+    // Clone only the Arc handle under the lock so concurrent analysis workers
+    // execute regex matching in parallel without serializing on the cache.
+    let compiled = {
+        let mut cache = CACHE.get_or_init(Default::default).lock().map_err(|_| {
+            "py_internal.regex_match: compiled pattern cache lock poisoned".to_owned()
+        })?;
+        cache.get(pattern).clone()
+    }?;
+    compiled
         .is_match(subject)
         .map_err(|error| limit(&format!("match failed: {error}")))
 }
@@ -168,6 +166,7 @@ fn compile(pattern: &str) -> Compiled {
         .delegate_dfa_size_limit(256 * 1024)
         .backtrack_limit(100_000)
         .build()
+        .map(Arc::new)
         .map_err(|error| {
             format!("py_internal.regex_match: native regex compilation failed (syntax or resource limit): {error}")
         })

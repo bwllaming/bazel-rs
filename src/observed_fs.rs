@@ -405,6 +405,67 @@ impl Projection {
                 _ => true,
             }
     }
+
+    /// Compile this projection once before iterating a directory's entries,
+    /// avoiding repeated pattern parsing and double `keeps` checks per entry.
+    pub(crate) fn compile(&self) -> CompiledProjection<'_> {
+        match self {
+            Self::All => CompiledProjection::All,
+            Self::Directories => CompiledProjection::Directories,
+            Self::Glob { pattern, relative } => CompiledProjection::Glob(
+                crate::glob::CompiledListing::new(Some(pattern.as_str()), relative, &[]),
+            ),
+            Self::Excluding {
+                pattern,
+                relative,
+                excludes,
+            } => CompiledProjection::Excluding(crate::glob::CompiledListing::new(
+                pattern.as_deref(),
+                relative,
+                excludes,
+            )),
+        }
+    }
+}
+
+pub(crate) enum CompiledProjection<'a> {
+    All,
+    Directories,
+    Glob(crate::glob::CompiledListing<'a>),
+    Excluding(crate::glob::CompiledListing<'a>),
+}
+
+impl CompiledProjection<'_> {
+    /// Returns `(keep, digest)` in a single pass without repeating `keeps`.
+    #[inline]
+    pub(crate) fn classify(
+        &self,
+        directory: &Path,
+        name: &OsStr,
+        kind: Option<FileKind>,
+    ) -> (bool, bool) {
+        match self {
+            Self::All => (true, true),
+            Self::Directories => {
+                let keep = kind.is_none_or(|kind| kind == FileKind::Dir);
+                (keep, keep)
+            }
+            Self::Glob(listing) => {
+                let keep = listing.keeps(name) && !convenience_link(directory, name, kind);
+                (keep, keep)
+            }
+            Self::Excluding(listing) => {
+                let keep = listing.keeps(name) && !convenience_link(directory, name, kind);
+                let digest = keep && !(kind == Some(FileKind::File) && listing.excluded_file(name));
+                (keep, digest)
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn digests(&self, directory: &Path, name: &OsStr, kind: Option<FileKind>) -> bool {
+        self.classify(directory, name, kind).1
+    }
 }
 
 /// A symlink entry that is a convenience symlink
@@ -745,6 +806,10 @@ pub struct Recorder {
     /// Observations made inside an open frame of the observing thread go
     /// to the frame (the window's recorder; see the module docs).
     framed: bool,
+    /// The process-global window recorder ([`open_window`]); private proof
+    /// recordings and thread-local test recorders leave this false so
+    /// [`keep_per_tree_entries`] does not alter them.
+    global: bool,
     shards: Vec<Shard>,
     env: Mutex<BTreeMap<OsString, EnvObservation>>,
     repositories: Mutex<Repositories>,
@@ -863,6 +928,7 @@ impl Recorder {
             window_start_ns,
             started: Instant::now(),
             framed: false,
+            global: false,
             shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
             env: Mutex::default(),
             repositories: Mutex::default(),
@@ -1259,6 +1325,7 @@ impl Recorder {
                 return Err(error);
             }
         };
+        let compiled = projection.compile();
         let mut kept = Vec::new();
         let mut digested = Vec::new();
         let mut failure = None;
@@ -1268,8 +1335,9 @@ impl Recorder {
                     let entry = DirEntry::of(&entry);
                     let name = entry.file_name();
                     let kind = entry.file_type().ok().map(FileKind::of);
-                    if projection.keeps(directory, &name, kind) {
-                        if projection.digests(directory, &name, kind) {
+                    let (keep, digest) = compiled.classify(directory, &name, kind);
+                    if keep {
+                        if digest {
                             digested.push((name, kind.map_or(b'e', FileKind::letter)));
                         }
                         kept.push(Ok(entry));
@@ -1479,6 +1547,8 @@ impl Recorder {
                 &fs::symlink_metadata(manifest),
             ));
         }
+        let per_tree = self.global && PER_TREE_ENTRIES.load(Ordering::Relaxed);
+        let manifest_inside = manifest.is_some_and(|manifest| manifest.starts_with(root));
         let mut pending = vec![root.to_path_buf()];
         while let Some(path) = pending.pop() {
             let state = fs::symlink_metadata(&path);
@@ -1491,7 +1561,18 @@ impl Recorder {
                 Ok(children) => {
                     for child in children {
                         match child {
-                            Ok(child) => pending.push(child.path()),
+                            Ok(child) => {
+                                // Under per-tree policy, regular files are discarded below
+                                // anyway; skip them from readdir's d_type to avoid lstat and
+                                // PathBuf allocation for every file in a verified tree.
+                                if per_tree
+                                    && !manifest_inside
+                                    && child.file_type().is_ok_and(|ft| ft.is_file())
+                                {
+                                    continue;
+                                }
+                                pending.push(child.path());
+                            }
                             Err(error) => self.taint(
                                 Taint::Unstable,
                                 format!("INTEGRITY {}: {error}", escape(path.as_os_str())),
@@ -1505,7 +1586,7 @@ impl Recorder {
                 ),
             }
         }
-        if PER_TREE_ENTRIES.load(Ordering::Relaxed) {
+        if per_tree {
             entries.retain(|entry| {
                 entry.path == root
                     || manifest.is_some_and(|manifest| entry.path == manifest)
@@ -2665,7 +2746,13 @@ pub fn open_window() -> bool {
         // Not an observation: what the window's observations find in place.
         let _ = fs::create_dir_all(directory);
     }
-    if RECORDER.set(Recorder::framed(now_ns())).is_err() {
+    if RECORDER
+        .set(Recorder {
+            global: true,
+            ..Recorder::framed(now_ns())
+        })
+        .is_err()
+    {
         return false;
     }
     let _ = fs::symlink_metadata(MARKER_OPEN);

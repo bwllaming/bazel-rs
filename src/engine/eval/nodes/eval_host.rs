@@ -169,9 +169,11 @@ impl<'c, 'e> EvalHost<'c, 'e> {
             // On the pool, the attempt waits for every edge it hinted
             // (one restart, not one per edge another worker runs).
             Missing::Nodes(mut ids) if !self.hinted.is_empty() => {
+                let mut seen: crate::fast_hash::FxHashSet<super::super::key::NodeId> =
+                    ids.iter().copied().collect();
                 for hinted in std::mem::take(&mut self.hinted) {
                     let id = self.cx.id_of(&hinted);
-                    if !ids.contains(&id) {
+                    if seen.insert(id) {
                         ids.push(id);
                     }
                 }

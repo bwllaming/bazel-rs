@@ -146,15 +146,17 @@ fn template_dict_methods(builder: &mut MethodsBuilder) {
                 "to avoid unintended retention of analysis data structures, the map_each function must be declared by a top-level def statement"
             );
         }
-        let to_list = values
-            .get_attr_error("to_list", eval.heap())
-            .map_err(|e| anyhow!(e.to_string()))?;
-        let list = eval
-            .eval_function(to_list, &[], &[])
-            .map_err(|e| anyhow!(e.to_string()))?;
-        let items: Vec<Value<'v>> = ListRef::from_value(list)
-            .ok_or_else(|| anyhow!("depset.to_list() must return a list"))?
-            .iter()
+        let Some(depset) = crate::starlark_types::Depset::from_value(values) else {
+            bail!(
+                "in call to add_joined(), parameter 'values' got value of type '{}', want 'depset'",
+                values.get_type()
+            );
+        };
+        let heap = eval.heap();
+        let items: Vec<Value<'v>> = depset
+            .flatten()
+            .into_iter()
+            .map(|item| item.alloc(heap))
             .collect();
         let mut parts: Vec<String> = Vec::new();
         for item in items {

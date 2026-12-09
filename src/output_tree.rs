@@ -188,7 +188,8 @@ pub fn publish(
     // The entries this build checked one by one (found or made), by
     // directory.
     let mut entries: HashMap<&Path, BTreeMap<OsString, Entry>> = HashMap::new();
-    for (exec, source) in &wanted {
+    let mut pending: Vec<(usize, &Path, &std::ffi::OsStr, &Path, &Path)> = Vec::new();
+    for (idx, (exec, source)) in wanted.iter().enumerate() {
         let parent = exec.parent().unwrap_or(Path::new(""));
         let Some(name) = exec.file_name() else {
             continue;
@@ -213,19 +214,140 @@ pub fn publish(
             tree.published.unchanged += 1;
             continue;
         }
-        match tree.link(source, &root.join(exec)) {
-            Ok(Some(kind)) => {
-                entries.entry(parent).or_default().insert(
-                    name.to_owned(),
-                    Entry {
-                        source: source_hash(source),
-                        kind,
-                    },
-                );
+        pending.push((idx, parent, name, exec.as_path(), source.as_path()));
+    }
+    let dir_set: crate::fast_hash::FxHashSet<&Path> = directories.iter().copied().collect();
+    let parallel_safe = pending.len() >= 128
+        && !pending
+            .iter()
+            .any(|(_, _, _, exec, _)| dir_set.contains(exec));
+    if parallel_safe {
+        // Group by parent directory, verify/create all unique parent
+        // directories sequentially top-down, then link distinct parent
+        // directories concurrently.
+        type PendingEntry<'a> = (usize, &'a std::ffi::OsStr, &'a Path, &'a Path);
+        type ParentGroup<'a> = (&'a Path, Vec<PendingEntry<'a>>);
+        let mut by_parent: BTreeMap<&Path, Vec<PendingEntry<'_>>> = BTreeMap::new();
+        for (idx, parent, name, exec, source) in pending {
+            by_parent
+                .entry(parent)
+                .or_default()
+                .push((idx, name, exec, source));
+        }
+        let mut ready_groups: Vec<ParentGroup<'_>> = Vec::with_capacity(by_parent.len());
+        let mut first_error: Option<(usize, String)> = None;
+        for (parent, group) in by_parent {
+            let parent_path = if parent.as_os_str().is_empty() {
+                root.clone()
+            } else {
+                root.join(parent)
+            };
+            match tree.real_directory(&parent_path) {
+                Ok(()) => ready_groups.push((parent, group)),
+                Err(error) => {
+                    if let Some((idx, _, _, _)) = group.first()
+                        && first_error.as_ref().is_none_or(|(best, _)| idx < best)
+                    {
+                        first_error = Some((*idx, error));
+                    }
+                }
             }
-            Ok(None) => {}
-            Err(error) => {
-                tree.published.error.get_or_insert(error);
+        }
+        let threads = ready_groups
+            .len()
+            .min(
+                std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(8),
+            )
+            .max(1);
+        let chunk = ready_groups.len().div_ceil(threads);
+        let root_ref = &root;
+        let parts = std::thread::scope(|scope| {
+            let handles: Vec<_> = ready_groups
+                .chunks(chunk)
+                .map(|groups| {
+                    scope.spawn(move || {
+                        let mut linked = 0usize;
+                        let mut unchanged = 0usize;
+                        let mut checks = 0u64;
+                        let mut err: Option<(usize, String)> = None;
+                        let mut local_entries: Vec<(&Path, BTreeMap<OsString, Entry>)> =
+                            Vec::with_capacity(groups.len());
+                        for (parent, items) in groups {
+                            let mut map: BTreeMap<OsString, Entry> = BTreeMap::new();
+                            for &(idx, name, exec, source) in items {
+                                checks += 1;
+                                match link_in_verified_parent(
+                                    source,
+                                    &root_ref.join(exec),
+                                    &mut linked,
+                                    &mut unchanged,
+                                ) {
+                                    Ok(Some(kind)) => {
+                                        map.insert(
+                                            name.to_owned(),
+                                            Entry {
+                                                source: source_hash(source),
+                                                kind,
+                                            },
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        if err.as_ref().is_none_or(|(best, _)| idx < *best) {
+                                            err = Some((idx, error));
+                                        }
+                                    }
+                                }
+                            }
+                            if !map.is_empty() {
+                                local_entries.push((parent, map));
+                            }
+                        }
+                        (linked, unchanged, checks, err, local_entries)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("output_tree worker panicked"))
+                .collect::<Vec<_>>()
+        });
+        for (linked, unchanged, checks, err, local_entries) in parts {
+            tree.published.linked += linked;
+            tree.published.unchanged += unchanged;
+            #[cfg(test)]
+            ENTRY_CHECKS.with(|c| c.set(c.get() + checks));
+            let _ = checks;
+            if let Some((idx, error)) = err
+                && first_error.as_ref().is_none_or(|(best, _)| idx < *best)
+            {
+                first_error = Some((idx, error));
+            }
+            for (parent, map) in local_entries {
+                entries.entry(parent).or_default().extend(map);
+            }
+        }
+        if let Some((_, error)) = first_error {
+            tree.published.error.get_or_insert(error);
+        }
+    } else {
+        for (_, parent, name, exec, source) in pending {
+            match tree.link(source, &root.join(exec)) {
+                Ok(Some(kind)) => {
+                    entries.entry(parent).or_default().insert(
+                        name.to_owned(),
+                        Entry {
+                            source: source_hash(source),
+                            kind,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tree.published.error.get_or_insert(error);
+                }
             }
         }
     }
@@ -585,87 +707,23 @@ impl Tree {
     fn link(&mut self, source: &Path, destination: &Path) -> Result<Option<EntryKind>, String> {
         #[cfg(test)]
         ENTRY_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        let parent = destination
+            .parent()
+            .ok_or_else(|| format!("output tree path {} has no parent", destination.display()))?;
         let metadata = match fs::symlink_metadata(source) {
             Ok(metadata) => metadata,
             // Nothing published at this path (never expected): nothing to link.
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io("cannot inspect", source, &error)),
         };
-        let file = EntryKind::File {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        };
-        let parent = destination
-            .parent()
-            .ok_or_else(|| format!("output tree path {} has no parent", destination.display()))?;
         self.real_directory(parent)?;
-        let current = fs::symlink_metadata(destination).ok();
-        if metadata.file_type().is_file() {
-            if current.as_ref().is_some_and(|current| {
-                current.file_type().is_file()
-                    && current.dev() == metadata.dev()
-                    && current.ino() == metadata.ino()
-            }) {
-                self.published.unchanged += 1;
-                return Ok(Some(file));
-            }
-            let temporary = temporary(destination);
-            let _ = fs::remove_file(&temporary);
-            if fs::hard_link(source, &temporary).is_ok() {
-                return self.replace(&temporary, destination).map(|()| Some(file));
-            }
-        }
-        // A published symlink output with a relative text (an unresolved
-        // symlink artifact: rules_js's `node_modules/<pkg>` package links)
-        // keeps its text, as in Bazel's one output tree: it resolves at the
-        // same exec path here, where its target's own entry is (B41). A
-        // link into its cache entry would resolve there, beside nothing.
-        let text = if metadata.file_type().is_symlink() {
-            fs::read_link(source).ok().filter(|text| text.is_relative())
-        } else {
-            None
-        };
-        let wanted = text.as_deref().unwrap_or(source);
-        if current
-            .as_ref()
-            .is_some_and(|current| current.file_type().is_symlink())
-            && fs::read_link(destination).is_ok_and(|target| target == wanted)
-        {
-            self.published.unchanged += 1;
-            return Ok(Some(EntryKind::Link));
-        }
-        // A directory, a symlink, or a file that cannot be hardlinked.
-        let temporary = temporary(destination);
-        let _ = fs::remove_file(&temporary);
-        std::os::unix::fs::symlink(wanted, &temporary)
-            .map_err(|error| io("cannot link", &temporary, &error))?;
-        self.replace(&temporary, destination)
-            .map(|()| Some(EntryKind::Link))
-    }
-
-    /// Rename `temporary` over `destination`; a real directory there (an
-    /// earlier build's tree below a path that is now one output) is removed
-    /// first.
-    fn replace(&mut self, temporary: &Path, destination: &Path) -> Result<(), String> {
-        let renamed = fs::rename(temporary, destination).or_else(|error| {
-            let directory =
-                fs::symlink_metadata(destination).is_ok_and(|current| current.file_type().is_dir());
-            if !directory {
-                return Err(error);
-            }
-            fs::remove_dir_all(destination)?;
-            fs::rename(temporary, destination)
-        });
-        match renamed {
-            Ok(()) => {
-                self.published.linked += 1;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = fs::remove_file(temporary);
-                Err(io("cannot publish", destination, &error))
-            }
-        }
+        link_entry(
+            source,
+            &metadata,
+            destination,
+            &mut self.published.linked,
+            &mut self.published.unchanged,
+        )
     }
 
     /// Make `directory` (below the tree root) a real directory: never write
@@ -696,6 +754,109 @@ impl Tree {
         }
         self.verified.insert(directory.to_path_buf());
         Ok(())
+    }
+}
+
+fn link_in_verified_parent(
+    source: &Path,
+    destination: &Path,
+    linked: &mut usize,
+    unchanged: &mut usize,
+) -> Result<Option<EntryKind>, String> {
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io("cannot inspect", source, &error)),
+    };
+    link_entry(source, &metadata, destination, linked, unchanged)
+}
+
+fn link_entry(
+    source: &Path,
+    metadata: &fs::Metadata,
+    destination: &Path,
+    linked: &mut usize,
+    unchanged: &mut usize,
+) -> Result<Option<EntryKind>, String> {
+    let file = EntryKind::File {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    };
+    let current = fs::symlink_metadata(destination).ok();
+    if metadata.file_type().is_file() {
+        if current.as_ref().is_some_and(|current| {
+            current.file_type().is_file()
+                && current.dev() == metadata.dev()
+                && current.ino() == metadata.ino()
+        }) {
+            *unchanged += 1;
+            return Ok(Some(file));
+        }
+        // Fast path on fresh output trees: direct hard_link is atomic and avoids
+        // temporary-file unlink + rename syscalls when destination is absent.
+        if current.is_none() && fs::hard_link(source, destination).is_ok() {
+            *linked += 1;
+            return Ok(Some(file));
+        }
+        let temporary = temporary(destination);
+        let _ = fs::remove_file(&temporary);
+        if fs::hard_link(source, &temporary).is_ok() {
+            return replace_entry(&temporary, destination, linked).map(|()| Some(file));
+        }
+    }
+    // A published symlink output with a relative text (an unresolved
+    // symlink artifact: rules_js's `node_modules/<pkg>` package links)
+    // keeps its text, as in Bazel's one output tree: it resolves at the
+    // same exec path here, where its target's own entry is (B41). A
+    // link into its cache entry would resolve there, beside nothing.
+    let text = if metadata.file_type().is_symlink() {
+        fs::read_link(source).ok().filter(|text| text.is_relative())
+    } else {
+        None
+    };
+    let wanted = text.as_deref().unwrap_or(source);
+    if current
+        .as_ref()
+        .is_some_and(|current| current.file_type().is_symlink())
+        && fs::read_link(destination).is_ok_and(|target| target == wanted)
+    {
+        *unchanged += 1;
+        return Ok(Some(EntryKind::Link));
+    }
+    if current.is_none() && std::os::unix::fs::symlink(wanted, destination).is_ok() {
+        *linked += 1;
+        return Ok(Some(EntryKind::Link));
+    }
+    // A directory, a symlink, or a file that cannot be hardlinked.
+    let temporary = temporary(destination);
+    let _ = fs::remove_file(&temporary);
+    std::os::unix::fs::symlink(wanted, &temporary)
+        .map_err(|error| io("cannot link", &temporary, &error))?;
+    replace_entry(&temporary, destination, linked).map(|()| Some(EntryKind::Link))
+}
+
+/// Rename `temporary` over `destination`; a real directory there (an
+/// earlier build's tree below a path that is now one output) is removed
+/// first.
+fn replace_entry(temporary: &Path, destination: &Path, linked: &mut usize) -> Result<(), String> {
+    let renamed = fs::rename(temporary, destination).or_else(|error| {
+        let directory =
+            fs::symlink_metadata(destination).is_ok_and(|current| current.file_type().is_dir());
+        if !directory {
+            return Err(error);
+        }
+        fs::remove_dir_all(destination)?;
+        fs::rename(temporary, destination)
+    });
+    match renamed {
+        Ok(()) => {
+            *linked += 1;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = fs::remove_file(temporary);
+            Err(io("cannot publish", destination, &error))
+        }
     }
 }
 

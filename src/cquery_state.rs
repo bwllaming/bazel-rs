@@ -504,6 +504,9 @@ fn open_session(
     if !crate::observed_fs::open_window() {
         return None;
     }
+    if snapshot::validate::Policy::current() == snapshot::validate::Policy::PerTree {
+        crate::observed_fs::keep_per_tree_entries();
+    }
     snapshot::replay::install();
     let capture = snapshot::capture::start(snapshot::capture::Mode::Tee).ok();
     Some(Session {

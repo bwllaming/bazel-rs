@@ -518,7 +518,7 @@ fn run<R: Read + Seek + Send>(
             tee,
             |reader| extract_tar(reader, &mut state),
         )?,
-        "zip" => extract_zip(source, &mut state)?,
+        "zip" => extract_zip(BufReader::with_capacity(BUFFER_SIZE, source), &mut state)?,
         other => return Err(format!("unsupported archive type: {other}").into()),
     }
     if !state.matched {
@@ -545,7 +545,9 @@ fn pipelined<D: Read + Send, T>(
     consume: impl FnOnce(&mut dyn Read) -> Result<T, String>,
 ) -> Result<T, String> {
     std::thread::scope(|scope| {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(PIPE_DEPTH);
+        let (sender, receiver) =
+            std::sync::mpsc::sync_channel::<io::Result<(Vec<u8>, usize)>>(PIPE_DEPTH);
+        let (free_tx, free_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(PIPE_DEPTH + 2);
         let producer = std::thread::Builder::new()
             .name("bazel-rs-decode".to_owned())
             .spawn_scoped(scope, move || {
@@ -553,7 +555,10 @@ fn pipelined<D: Read + Send, T>(
                 // Whether the tee still holds every decoded byte.
                 let mut teeing = tee.is_some();
                 loop {
-                    let mut chunk = vec![0u8; PIPE_CHUNK];
+                    let mut chunk = free_rx.try_recv().unwrap_or_else(|_| vec![0u8; PIPE_CHUNK]);
+                    if chunk.len() < PIPE_CHUNK {
+                        chunk.resize(PIPE_CHUNK, 0);
+                    }
                     let mut filled = 0;
                     // Fill the chunk (decoders return short reads).
                     let result = loop {
@@ -571,11 +576,10 @@ fn pipelined<D: Read + Send, T>(
                     };
                     let end = filled == 0;
                     if filled > 0 {
-                        chunk.truncate(filled);
                         if teeing && let Some((mut file, _)) = tee {
-                            teeing = io::Write::write_all(&mut file, &chunk).is_ok();
+                            teeing = io::Write::write_all(&mut file, &chunk[..filled]).is_ok();
                         }
-                        if sender.send(Ok(chunk)).is_err() {
+                        if sender.send(Ok((chunk, filled))).is_err() {
                             return;
                         }
                     }
@@ -599,7 +603,9 @@ fn pipelined<D: Read + Send, T>(
         };
         let mut pipe = Pipe {
             receiver,
+            free: free_tx,
             chunk: Vec::new(),
+            filled: 0,
             position: 0,
             done: false,
         };
@@ -618,8 +624,10 @@ fn pipelined<D: Read + Send, T>(
 
 /// The consuming end of [`pipelined`].
 struct Pipe {
-    receiver: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    receiver: std::sync::mpsc::Receiver<io::Result<(Vec<u8>, usize)>>,
+    free: std::sync::mpsc::SyncSender<Vec<u8>>,
     chunk: Vec<u8>,
+    filled: usize,
     position: usize,
     done: bool,
 }
@@ -630,13 +638,18 @@ impl Read for Pipe {
             return Ok(0);
         }
         crate::module_root_warm::check().map_err(io::Error::other)?;
-        while self.position == self.chunk.len() {
+        while self.position == self.filled {
             if self.done {
                 return Ok(0);
             }
+            if !self.chunk.is_empty() {
+                let recycled = std::mem::take(&mut self.chunk);
+                let _ = self.free.try_send(recycled);
+            }
             match self.receiver.recv() {
-                Ok(Ok(chunk)) => {
+                Ok(Ok((chunk, filled))) => {
                     self.chunk = chunk;
+                    self.filled = filled;
                     self.position = 0;
                 }
                 Ok(Err(error)) => {
@@ -650,7 +663,7 @@ impl Read for Pipe {
                 }
             }
         }
-        let n = buf.len().min(self.chunk.len() - self.position);
+        let n = buf.len().min(self.filled - self.position);
         buf[..n].copy_from_slice(&self.chunk[self.position..self.position + n]);
         self.position += n;
         Ok(n)
@@ -1061,6 +1074,7 @@ impl Extraction<'_> {
             Err(error) => return Err(format!("inspect archive file {path:?}: {error}")),
         };
         let executable = mode & 0o111 != 0;
+        let spawn_before = executable.then(crate::spawn_lock::spawn_snapshot).flatten();
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(!existing)
@@ -1083,9 +1097,9 @@ impl Extraction<'_> {
         drop(output);
         if executable {
             // Decompression is too slow to hold the exclusive spawn lock;
-            // re-create the executable as an inode no child can hold open
-            // for writing (crate::spawn_lock::seal: a kernel copy).
-            crate::spawn_lock::seal(path)
+            // re-create the executable as a fresh inode only if a spawn may
+            // have overlapped while its write descriptor was open.
+            crate::spawn_lock::seal_if_spawned(path, spawn_before)
                 .map_err(|e| format!("seal archive file {path:?}: {e}"))?;
         }
         if let Some(millis) = modified {
@@ -2122,6 +2136,11 @@ fn extract_ar(
         }
         let path = joined(destination, &parts);
         let shown = joined(options.shown, &parts);
+        // `chmod(entry.getMode() | 0400)`: chmod(2) keeps the low 12 bits.
+        let mode = (entry.mode.cast_unsigned() | 0o400) & 0o7777;
+        let spawn_before = (mode & 0o111 != 0)
+            .then(crate::spawn_lock::spawn_snapshot)
+            .flatten();
         // `filePath.getOutputStream()`: create or truncate in place.
         let mut output = OpenOptions::new()
             .write(true)
@@ -2132,13 +2151,11 @@ fn extract_ar(
         stream
             .copy_data(&mut output)
             .map_err(|error| io_failure(&error))?;
-        // `chmod(entry.getMode() | 0400)`: chmod(2) keeps the low 12 bits.
-        let mode = (entry.mode.cast_unsigned() | 0o400) & 0o7777;
         set_file_mode(&output, mode)?;
         drop(output);
         if mode & 0o111 != 0 {
-            // Like other extracted executables (crate::spawn_lock::seal).
-            crate::spawn_lock::seal(&path)
+            // Like other extracted executables (crate::spawn_lock::seal_if_spawned).
+            crate::spawn_lock::seal_if_spawned(&path, spawn_before)
                 .map_err(|e| format!("seal archive file {path:?}: {e}"))?;
         }
         // `setLastModifiedTime(mtime * 1000)`: utimensat sets atime and

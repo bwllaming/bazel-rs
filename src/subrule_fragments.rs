@@ -340,7 +340,7 @@ fn optional_label<'v>(heap: Heap<'v>, label: Option<&str>) -> anyhow::Result<Val
 }
 
 pub(crate) fn private_api(eval: &Evaluator<'_, '_, '_>) -> starlark::Result<()> {
-    crate::cc_common::check_private_api(eval, 0, &allowlist())
+    crate::cc_common::check_private_api(eval, 0, &INTERNAL_STARLARK_API_ALLOWLIST)
 }
 
 /// CppConfiguration.checkInExpandedApiAllowlist (rules/cpp/CppConfiguration.java:899-906).
@@ -351,13 +351,6 @@ fn expanded_api(eval: &Evaluator<'_, '_, '_>, feature: &str) -> starlark::Result
             error
         ))
     })
-}
-
-fn allowlist() -> Vec<(String, String)> {
-    INTERNAL_STARLARK_API_ALLOWLIST
-        .iter()
-        .map(|(repository, prefix)| ((*repository).to_owned(), (*prefix).to_owned()))
-        .collect()
 }
 
 fn receiver<'v>(this: Value<'v>) -> anyhow::Result<&'v CppFragment> {

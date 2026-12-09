@@ -836,10 +836,7 @@ fn refresh_manifest(
     let encoded = serde_json::to_vec(&current).map_err(|e| e.to_string())?;
     let mut stage = tempfile::NamedTempFile::new_in(&manifests)
         .map_err(|e| format!("cannot stage manifest refresh: {e}"))?;
-    stage
-        .write_all(&encoded)
-        .and_then(|()| stage.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    stage.write_all(&encoded).map_err(|e| e.to_string())?;
     stage
         .persist(&manifest_path)
         .map_err(|e| format!("cannot publish manifest refresh: {e}"))?;
@@ -2330,7 +2327,6 @@ where
             .map_err(|e| format!("cannot stage direct manifest: {e}"))?;
         metadata_stage
             .write_all(&encoded)
-            .and_then(|()| metadata_stage.as_file().sync_all())
             .map_err(|e| e.to_string())?;
         quarantine(&manifest_path, &trash.path().join("manifest"))?;
         install_tree(&tree_source, &destination, &trash.path().join("tree"))?;
@@ -2340,11 +2336,6 @@ where
         metadata_stage
             .persist(&manifest_path)
             .map_err(|e| format!("cannot publish direct manifest: {e}"))?;
-        for path in [&trees, &manifests] {
-            File::open(path)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())?;
-        }
         // The publication is complete: removing the replaced tree (which
         // may hold read-only directories) can no longer fail the command,
         // and never follows symlinks inside our quarantine.
@@ -2625,14 +2616,11 @@ fn publish_pointer(specs: &Path, pointer: &Path, identity: &str) -> Result<(), S
         .map_err(|e| format!("cannot stage direct specification: {e}"))?;
     stage
         .write_all(pointer_bytes(identity).as_bytes())
-        .and_then(|()| stage.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     stage
         .persist(pointer)
         .map_err(|e| format!("cannot publish direct specification: {e}"))?;
-    File::open(specs)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// Read a specification pointer, checking its shape like every other entry.
@@ -3022,6 +3010,29 @@ fn hash_scanned(
     Ok((size, format!("{:x}", digest.finalize())))
 }
 
+/// Copy `reader` into `sink` using a reusable 64 KiB thread-local buffer,
+/// reducing `read(2)` syscalls by 8x vs `std::io::copy`'s 8 KiB default.
+fn copy_buffered<R: Read, W: Write + ?Sized>(reader: &mut R, sink: &mut W) -> std::io::Result<u64> {
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0u8; 64 * 1024]);
+    }
+    BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        let mut total = 0u64;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return Ok(total),
+                Ok(n) => {
+                    sink.write_all(&buf[..n])?;
+                    total += n as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    })
+}
+
 /// Stream a regular file into `sink`, rejecting symlinks and any change of
 /// identity or size while it is read.
 fn stream_stable(path: &Path, sink: &mut dyn Write) -> Result<u64, String> {
@@ -3036,7 +3047,7 @@ fn stream_stable(path: &Path, sink: &mut dyn Write) -> Result<u64, String> {
     if !stable(&before, &opened) {
         return Err("direct repository file changed while opening".into());
     }
-    let copied = std::io::copy(&mut Read::by_ref(&mut file), sink).map_err(|e| e.to_string())?;
+    let copied = copy_buffered(&mut file, sink).map_err(|e| e.to_string())?;
     if copied != before.len()
         || !stable(&before, &file.metadata().map_err(|e| e.to_string())?)
         || !stable(
@@ -3366,7 +3377,7 @@ fn verify_snapshot_at(
         path: &Path,
         parent: Option<&Directory>,
         expected: &'e BTreeMap<String, Entry>,
-        seen: &mut std::collections::BTreeSet<String>,
+        seen: &mut usize,
         start: std::time::SystemTime,
         to_hash: &mut Vec<ToHash<'e>>,
         directories: &mut Vec<Opened>,
@@ -3376,15 +3387,14 @@ fn verify_snapshot_at(
             .strip_prefix(root)
             .map_err(|e| e.to_string())?
             .to_str()
-            .ok_or("non-UTF-8 direct repository path")?
-            .to_owned();
+            .ok_or("non-UTF-8 direct repository path")?;
         if !name.is_empty() {
-            safe_relative(&name)?;
+            safe_relative(name)?;
         }
-        let Some(want) = expected.get(&name) else {
+        let Some(want) = expected.get(name) else {
             return Ok(false); // extra entry
         };
-        seen.insert(name.clone());
+        *seen += 1;
         if before.file_type().is_symlink() {
             if want.directory || want.symlink.is_none() {
                 return Ok(false);
@@ -3441,7 +3451,7 @@ fn verify_snapshot_at(
             None => None,
         };
         to_hash.push(ToHash {
-            name,
+            name: name.to_owned(),
             file: AtFile::new(directory, path, &before)?,
             want,
             current,
@@ -3449,7 +3459,7 @@ fn verify_snapshot_at(
         Ok(true)
     }
     required_directory(root)?;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = 0usize;
     let mut to_hash = Vec::new();
     let mut directories = Vec::new();
     let walk = match visit(
@@ -3528,7 +3538,7 @@ fn verify_snapshot_at(
             hashed,
         }),
         Walk::Matched => Ok(Verified {
-            matched: seen.len() == expected.len(),
+            matched: seen == expected.len(),
             refreshed,
             hashed,
         }),
@@ -4083,11 +4093,10 @@ pub fn verify_local_publication(
     execution: &LocalExecution,
 ) -> Result<(), TreeMismatch> {
     let identity = &execution.identity;
-    let manifest_path = root
+    let direct = root
         .parent()
         .and_then(Path::parent)
         .filter(|_| root.file_name().is_some_and(|name| *name == **identity))
-        .map(|direct| direct.join("manifests").join(format!("{identity}.json")))
         .ok_or_else(|| {
             TreeMismatch::manifest(
                 root,
@@ -4098,6 +4107,7 @@ pub fn verify_local_publication(
                 ),
             )
         })?;
+    let manifest_path = direct.join("manifests").join(format!("{identity}.json"));
     let manifest_error = |message: String| TreeMismatch::manifest(&manifest_path, root, message);
     let bytes = read_manifest(&manifest_path).map_err(|error| {
         manifest_error(format!("cannot read {}: {error}", manifest_path.display()))
@@ -4114,7 +4124,13 @@ pub fn verify_local_publication(
             manifest_path.display()
         )));
     }
-    if verify_snapshot(root, &manifest.files, verify_mode()).unwrap_or(false) {
+    let mode = verify_mode();
+    if let Ok(outcome) = verify_snapshot_shared(root, &manifest.files, mode)
+        && outcome.matched
+    {
+        if mode == VerifyMode::Stat && !outcome.refreshed.is_empty() {
+            let _ = refresh_manifest(direct, identity, &bytes, &outcome.refreshed);
+        }
         return Ok(());
     }
     let recorded = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -4483,10 +4499,10 @@ impl AtFile {
         let mut file = File::from(file);
         let mut digest = Sha256::new();
         let copied = match scan {
-            None => std::io::copy(&mut file, &mut digest),
+            None => copy_buffered(&mut file, &mut digest),
             Some(paths) => {
                 let mut scanned = paths.file();
-                let copied = std::io::copy(&mut file, &mut Tee(&mut digest, &mut scanned));
+                let copied = copy_buffered(&mut file, &mut Tee(&mut digest, &mut scanned));
                 scanned.finish();
                 copied
             }

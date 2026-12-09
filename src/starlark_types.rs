@@ -1719,7 +1719,7 @@ impl Depset {
                 .collect::<Result<Vec<_>, _>>()
                 .map(|files| (files, None));
         };
-        let mut seen_nodes = HashSet::new();
+        let mut seen_nodes: crate::fast_hash::FxHashSet<*const DepsetNode> = Default::default();
         let mut seen_items = ItemSet::default();
         let mut files: Vec<File> = memo.files().to_vec();
         // The nodes above the memoized one, expanded as the walk expands
@@ -1730,9 +1730,13 @@ impl Depset {
         seen_nodes.insert(memoized);
         for node in chain {
             seen_nodes.insert(node as *const DepsetNode);
-            let mut next = expand(node);
-            next.remove(0);
-            stack.extend(next.into_iter().rev());
+            let before = stack.len();
+            push_expanded(&mut stack, node);
+            // Drop the first entry of this node's expansion (the last item
+            // pushed in reverse order, which is the next node down).
+            if stack.len() > before {
+                stack.pop();
+            }
         }
         while let Some(visit) = stack.pop() {
             match visit {
@@ -1746,7 +1750,7 @@ impl Depset {
                 }
                 Visit::Node(node) => {
                     if seen_nodes.insert(node as *const DepsetNode) {
-                        stack.extend(expand(node).into_iter().rev());
+                        push_expanded(&mut stack, node);
                     }
                 }
             }
@@ -1762,27 +1766,27 @@ enum Visit<'a> {
     Item(&'a Item),
 }
 
-/// A node's children array as its own order lays it out
-/// ([`Depset::flatten`]): preorder = direct then transitive;
-/// default/postorder = transitive then direct; topological = transitive
-/// reversed then direct reversed.
-fn expand(node: &DepsetNode) -> Vec<Visit<'_>> {
-    let mut next = Vec::with_capacity(node.direct.len() + node.children.len());
+/// Push a node's children onto `stack` in reverse visit order directly
+/// without allocating a temporary `Vec<Visit>` per node:
+/// preorder = direct then transitive;
+/// default/postorder = transitive then direct;
+/// topological = transitive reversed then direct reversed.
+fn push_expanded<'a>(stack: &mut Vec<Visit<'a>>, node: &'a DepsetNode) {
+    stack.reserve(node.direct.len() + node.children.len());
     match node.order {
         Order::Preorder => {
-            next.extend(node.direct.iter().map(Visit::Item));
-            next.extend(node.children.iter().map(|child| Visit::Node(child)));
+            stack.extend(node.children.iter().rev().map(|child| Visit::Node(child)));
+            stack.extend(node.direct.iter().rev().map(Visit::Item));
         }
         Order::Topological => {
-            next.extend(node.children.iter().rev().map(|child| Visit::Node(child)));
-            next.extend(node.direct.iter().rev().map(Visit::Item));
+            stack.extend(node.direct.iter().map(Visit::Item));
+            stack.extend(node.children.iter().map(|child| Visit::Node(child)));
         }
         Order::Default | Order::Postorder => {
-            next.extend(node.children.iter().map(|child| Visit::Node(child)));
-            next.extend(node.direct.iter().map(Visit::Item));
+            stack.extend(node.direct.iter().rev().map(Visit::Item));
+            stack.extend(node.children.iter().rev().map(|child| Visit::Node(child)));
         }
     }
-    next
 }
 
 /// The walk of one node alone, unreversed (how a walk of a node above it
@@ -1790,7 +1794,7 @@ fn expand(node: &DepsetNode) -> Vec<Visit<'_>> {
 #[allow(clippy::mutable_key_type)]
 fn walk(node: &DepsetNode) -> Vec<&Item> {
     let mut stack = vec![Visit::Node(node)];
-    let mut seen_nodes = HashSet::new();
+    let mut seen_nodes: crate::fast_hash::FxHashSet<*const DepsetNode> = Default::default();
     let mut seen_items = ItemSet::default();
     let mut result = Vec::new();
     while let Some(visit) = stack.pop() {
@@ -1802,7 +1806,7 @@ fn walk(node: &DepsetNode) -> Vec<&Item> {
             }
             Visit::Node(node) => {
                 if seen_nodes.insert(node as *const DepsetNode) {
-                    stack.extend(expand(node).into_iter().rev());
+                    push_expanded(&mut stack, node);
                 }
             }
         }
@@ -2187,6 +2191,9 @@ impl<'v> StarlarkValue<'v> for Depset {
 // See Depset::flatten: struct locations are not part of the ordering.
 fn dedup(items: impl IntoIterator<Item = Item>) -> Vec<Item> {
     let items: Vec<Item> = items.into_iter().collect();
+    if items.len() <= 1 {
+        return items;
+    }
     let mut seen = ItemSet::default();
     let keep: Vec<bool> = items.iter().map(|item| seen.insert(item)).collect();
     items

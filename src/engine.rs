@@ -6981,12 +6981,16 @@ impl Engine {
             })
         };
         // The build-info actions the plan kept (it prunes unreachable ones).
-        let planned_ids: HashSet<&str> = nodes.iter().map(|node| node.action.id.as_str()).collect();
-        let build_info = std::mem::take(&mut self.build_info_actions)
-            .into_iter()
-            .filter(|id| planned_ids.contains(id.as_str()))
-            .collect();
-        drop(planned_ids);
+        let build_info = if self.build_info_actions.is_empty() {
+            Vec::new()
+        } else {
+            let planned_ids: crate::fast_hash::FxHashSet<&str> =
+                nodes.iter().map(|node| node.action.id.as_str()).collect();
+            std::mem::take(&mut self.build_info_actions)
+                .into_iter()
+                .filter(|id| planned_ids.contains(id.as_str()))
+                .collect()
+        };
         let bep = self.bep_plan(&requested);
         let request = PlannedRequest {
             command,

@@ -2225,20 +2225,33 @@ pub(crate) trait Phase1: Host {
         from: ConfigId,
         attributes: &crate::starlark_transitions::AttributeValues,
     ) -> Result<TransitionConfigurations, crate::starlark_transitions::Failure> {
-        use sha2::Digest;
         let failure = |message: String| crate::starlark_transitions::Failure {
             events: Vec::new(),
             message,
         };
-        let digest: [u8; 32] = sha2::Sha256::digest(
-            serde_json::to_vec(&(
-                target.to_string(),
+        struct Blake3Io(blake3::Hasher);
+        impl std::io::Write for Blake3Io {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut hasher = Blake3Io(blake3::Hasher::new());
+        serde_json::to_writer(
+            &mut hasher,
+            &(
+                target.repository.as_str(),
+                target.package.as_str(),
+                target.name.as_str(),
                 kind == crate::starlark_transitions::Kind::Rule,
                 attributes,
-            ))
-            .map_err(|error| failure(error.to_string()))?,
+            ),
         )
-        .into();
+        .map_err(|error| failure(error.to_string()))?;
+        let digest: [u8; 32] = *hasher.0.finalize().as_bytes();
         let cache_key = (def.id, from, digest);
         // The evaluator's `Transition` node (its prints are replayed as the
         // cache below replays them).

@@ -962,6 +962,39 @@ fn darwin_config(
     })
 }
 
+/// Static host directories that Landlock always grants writable, cached once
+/// per process to avoid repeated `stat`/`canonicalize` syscalls per spawn.
+#[cfg(target_os = "linux")]
+struct StaticHostPaths {
+    has_dev_shm: bool,
+    base_roots: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+fn static_host_paths() -> &'static StaticHostPaths {
+    static PATHS: OnceLock<StaticHostPaths> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        let has_dev_shm = Path::new("/dev/shm").exists();
+        let mut base_roots = vec![PathBuf::from("/tmp"), PathBuf::from("/dev")];
+        if has_dev_shm {
+            base_roots.push(PathBuf::from("/dev/shm"));
+        }
+        let resolved: Vec<PathBuf> = base_roots
+            .iter()
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .collect();
+        for path in resolved {
+            if !base_roots.contains(&path) {
+                base_roots.push(path);
+            }
+        }
+        StaticHostPaths {
+            has_dev_shm,
+            base_roots,
+        }
+    })
+}
+
 /// The Landlock sandbox's configuration: the paths Bazel's linux-sandbox
 /// keeps writable for the spawn.
 #[cfg(target_os = "linux")]
@@ -972,20 +1005,22 @@ fn landlock_config(
     deny_network: bool,
 ) -> WorkerConfig {
     let options = options();
-    let mut writable = vec![
-        execroot.to_path_buf(),
-        tmp.to_path_buf(),
-        PathBuf::from("/tmp"),
-        // The linux-sandbox mounts a private, writable /dev with the standard
-        // device nodes (linux-sandbox-pid1.cc MountDev:645-672); the closest
-        // Landlock equivalent is granting the host's /dev writable (the node
-        // set is the host's, not a minimal tmpfs — docs/SANDBOX.md).
-        PathBuf::from("/dev"),
-    ];
+    let host = static_host_paths();
+    let mut writable = Vec::with_capacity(
+        5 + options.sandbox_writable_path.len() * 2 + options.sandbox_tmpfs_path.len(),
+    );
+    writable.push(execroot.to_path_buf());
+    writable.push(tmp.to_path_buf());
+    writable.push(PathBuf::from("/tmp"));
+    // The linux-sandbox mounts a private, writable /dev with the standard
+    // device nodes (linux-sandbox-pid1.cc MountDev:645-672); the closest
+    // Landlock equivalent is granting the host's /dev writable (the node
+    // set is the host's, not a minimal tmpfs — docs/SANDBOX.md).
+    writable.push(PathBuf::from("/dev"));
     // /dev/shm stays writable like the linux-sandbox's
     // (LinuxSandboxedSpawnRunner.getWritableDirs:395); hosts without it skip
     // the grant (genuine Bazel's resolveSymbolicLinks would fail the setup).
-    if Path::new("/dev/shm").exists() {
+    if host.has_dev_shm {
         writable.push(PathBuf::from("/dev/shm"));
     }
     // AbstractSandboxSpawnRunner.getWritableDirs:352-405: the spawn
@@ -1046,19 +1081,49 @@ pub fn writable_roots(
 ) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        let mut roots: Vec<PathBuf> = landlock_config(execroot, tmp, environment, false)
-            .writable
-            .into_iter()
-            .filter(|path| path != execroot)
-            .collect();
-        let resolved: Vec<PathBuf> = roots
-            .iter()
-            .filter_map(|path| fs::canonicalize(path).ok())
-            .collect();
-        for path in resolved {
-            if !roots.contains(&path) {
+        let options = options();
+        let host = static_host_paths();
+        let mut roots = Vec::with_capacity(
+            host.base_roots.len()
+                + 2
+                + options.sandbox_writable_path.len() * 2
+                + options.sandbox_tmpfs_path.len() * 2,
+        );
+        let push_unique = |roots: &mut Vec<PathBuf>, path: PathBuf| {
+            if path != execroot && !roots.contains(&path) {
                 roots.push(path);
             }
+        };
+        push_unique(&mut roots, tmp.to_path_buf());
+        if let Ok(resolved) = fs::canonicalize(tmp) {
+            push_unique(&mut roots, resolved);
+        }
+        for path in &host.base_roots {
+            push_unique(&mut roots, path.clone());
+        }
+        if let Some(value) = environment.get("TEST_TMPDIR")
+            && let Some(value) = value.to_str()
+            && !value.is_empty()
+        {
+            let mut path = PathBuf::from(value);
+            if let Ok(resolved) = fs::canonicalize(&path) {
+                path = resolved;
+            }
+            push_unique(&mut roots, path);
+        }
+        for path in &options.sandbox_writable_path {
+            let abs = absolute(path);
+            push_unique(&mut roots, abs);
+            if let Ok(resolved) = fs::canonicalize(path) {
+                push_unique(&mut roots, resolved);
+            }
+        }
+        for path in &options.sandbox_tmpfs_path {
+            let abs = absolute(path);
+            if let Ok(resolved) = fs::canonicalize(&abs) {
+                push_unique(&mut roots, resolved);
+            }
+            push_unique(&mut roots, abs);
         }
         roots
     }

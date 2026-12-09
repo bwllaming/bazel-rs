@@ -188,7 +188,6 @@ fn publish(source: &Path, destination: &Path, link: bool, prefix: &str) -> io::R
         let mut input = fs::File::open(source)?;
         let mut output = fs::File::create(&temp)?;
         io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
     }
     // renameToleratingConcurrentCreation: a concurrent writer of the same
     // content may win; either file is the blob.
@@ -315,7 +314,6 @@ pub(crate) fn put_bytes(algorithm: Algorithm, digest: &[u8], bytes: &[u8]) -> io
         .prefix(TMP_PREFIX)
         .tempfile_in(&entry)?;
     io::Write::write_all(temp.as_file_mut(), bytes)?;
-    temp.as_file().sync_all()?;
     let _ = fs::set_permissions(
         temp.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o644),

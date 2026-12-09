@@ -1499,7 +1499,9 @@ impl<'b, B: Bodies> Evaluator<'b, B> {
         let chunk = (pool.len() / (self.config.threads * 8)).clamp(1, 64);
         for ids in pool.chunks(chunk) {
             if let [id] = ids {
-                self.schedule(Some(scope), *id);
+                let id = *id;
+                self.outstanding.fetch_add(1, Ordering::AcqRel);
+                scope.spawn(move |scope| self.job(scope, id));
                 continue;
             }
             let mut ids = ids.to_vec();
@@ -1736,7 +1738,38 @@ impl<'b, B: Bodies> Evaluator<'b, B> {
             }
         }
         self.schedule_many(scope, fresh);
-        loop {
+        // Demands the lane cannot fetch without waiting yet (`lane_ready`):
+        // held until ready (or until the pool is idle) so ready repos and
+        // pool starts are not stalled behind an in-flight speculation.
+        let mut held: VecDeque<String> = VecDeque::new();
+        let mut fetch_repo = |name: String| {
+            assert_no_locks("a repository fetch");
+            lane.fetch(&name);
+            self.counters.fetches.fetch_add(1, Ordering::Relaxed);
+            let demanders = {
+                let mut repos = self.repos.lock();
+                let seq = self.repo_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                repos.fetched.insert(name.clone(), seq);
+                repos.parked.remove(&name).unwrap_or_default()
+            };
+            let ready = demanders
+                .into_iter()
+                .filter(|&(id, epoch)| {
+                    let entry = self.graph.entry(id);
+                    entry.count_down(epoch, 1) && entry.transition(State::Waiting, State::Queued)
+                })
+                .map(|(id, _)| id)
+                .collect();
+            self.schedule_many(scope, ready);
+        };
+        'outer: loop {
+            if !held.is_empty()
+                && let Some(pos) = held.iter().position(|name| self.bodies.lane_ready(name))
+            {
+                let name = held.remove(pos).expect("position in bounds");
+                fetch_repo(name);
+                continue;
+            }
             let mut coord = self.coord.lock();
             while coord.nodes.is_empty()
                 && coord.repos.is_empty()
@@ -1756,6 +1789,9 @@ impl<'b, B: Bodies> Evaluator<'b, B> {
                     drop(coord);
                     assert_no_locks("the coordinator's idle work");
                     self.bodies.idle();
+                    if !held.is_empty() {
+                        continue 'outer;
+                    }
                     coord = self.coord.lock();
                 }
             }
@@ -1777,30 +1813,17 @@ impl<'b, B: Bodies> Evaluator<'b, B> {
                 self.schedule_many(scope, queued);
                 continue;
             }
-            if let Some(name) = coord.repos.pop_front() {
+            if !coord.repos.is_empty() {
+                let repos = std::mem::take(&mut coord.repos);
                 drop(coord);
-                assert_no_locks("a repository fetch");
-                lane.fetch(&name);
-                self.counters.fetches.fetch_add(1, Ordering::Relaxed);
-                let demanders = {
-                    let mut repos = self.repos.lock();
-                    let seq = self.repo_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                    repos.fetched.insert(name.clone(), seq);
-                    repos.parked.remove(&name).unwrap_or_default()
-                };
-                let ready = demanders
-                    .into_iter()
-                    .filter(|&(id, epoch)| {
-                        let entry = self.graph.entry(id);
-                        entry.count_down(epoch, 1)
-                            && entry.transition(State::Waiting, State::Queued)
-                    })
-                    .map(|(id, _)| id)
-                    .collect();
-                self.schedule_many(scope, ready);
+                held.extend(repos);
                 continue;
             }
             drop(coord);
+            if let Some(name) = held.pop_front() {
+                fetch_repo(name);
+                continue;
+            }
             // Quiescent.
             if roots.iter().all(|&id| self.graph.value(id).is_some())
                 || self.round.load(Ordering::SeqCst)

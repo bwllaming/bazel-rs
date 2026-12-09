@@ -1342,13 +1342,182 @@ fn to_section_streamed<T: Serialize + ?Sized>(
 /// crate::snapshot::format::compress_plan stores them (the same bytes),
 /// compressed frame by frame as they are written: a large section (the
 /// DERIVE and INDEX sections, ~/code: ~150 MB raw each) is never held raw.
+///
+/// Payloads smaller than one frame compress inline with no threads; multi-frame
+/// payloads lazily pipeline 4 MiB frames across up to 4 scoped workers with
+/// recycled buffers so transient RAM stays bounded (~20-24 MiB) while emitting
+/// byte-identical frames in order.
 pub(crate) fn encode_compressed<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<Vec<u8>, postcard::Error> {
     use crate::snapshot::format;
-    let (_, frames, _, _) =
-        postcard::serialize_with_flavor(value, FrameSink::new(format::FRAME, &format::deflate))?;
-    Ok(format::assemble_compressed(vec![frames]))
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 4);
+    if workers <= 1 {
+        let (_, frames, _, _) = postcard::serialize_with_flavor(
+            value,
+            FrameSink::new(format::FRAME, &format::deflate),
+        )?;
+        return Ok(format::assemble_compressed(vec![frames]));
+    }
+    let arena = crate::alloc_arena::current();
+    std::thread::scope(|scope| {
+        let frames = postcard::serialize_with_flavor(
+            value,
+            ParallelFrameSink::new(format::FRAME, workers, arena, scope),
+        )?;
+        Ok(format::assemble_compressed(vec![frames]))
+    })
+}
+
+struct DeflatePool {
+    work_tx: Option<std::sync::mpsc::SyncSender<(usize, Vec<u8>)>>,
+    done_rx: std::sync::mpsc::Receiver<(usize, usize, Vec<u8>)>,
+    recycle_rx: std::sync::mpsc::Receiver<Vec<u8>>,
+}
+
+struct ParallelFrameSink<'scope, 'env> {
+    frame: usize,
+    workers: usize,
+    arena: Option<u32>,
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    buffer: Vec<u8>,
+    next_index: usize,
+    pool: Option<DeflatePool>,
+}
+
+impl<'scope, 'env> ParallelFrameSink<'scope, 'env> {
+    fn new(
+        frame: usize,
+        workers: usize,
+        arena: Option<u32>,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+    ) -> Self {
+        assert!(frame > 0, "a frame holds bytes");
+        Self {
+            frame,
+            workers,
+            arena,
+            scope,
+            buffer: Vec::new(),
+            next_index: 0,
+            pool: None,
+        }
+    }
+
+    fn ensure_pool(&mut self) -> &mut DeflatePool {
+        if self.pool.is_none() {
+            let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(1);
+            let work_rx = std::sync::Arc::new(std::sync::Mutex::new(work_rx));
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, usize, Vec<u8>)>();
+            let (recycle_tx, recycle_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let arena = self.arena;
+            for _ in 0..self.workers {
+                let work_rx = std::sync::Arc::clone(&work_rx);
+                let done_tx = done_tx.clone();
+                let recycle_tx = recycle_tx.clone();
+                self.scope.spawn(move || {
+                    if let Some(arena) = arena {
+                        crate::alloc_arena::bind(arena);
+                    }
+                    loop {
+                        let job = work_rx
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .recv();
+                        let Ok((index, mut raw)) = job else {
+                            break;
+                        };
+                        let raw_len = raw.len();
+                        let deflated = crate::snapshot::format::deflate(&raw);
+                        raw.clear();
+                        let _ = recycle_tx.send(raw);
+                        if done_tx.send((index, raw_len, deflated)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(done_tx);
+            drop(recycle_tx);
+            self.pool = Some(DeflatePool {
+                work_tx: Some(work_tx),
+                done_rx,
+                recycle_rx,
+            });
+        }
+        self.pool.as_mut().expect("pool initialized")
+    }
+
+    fn flush_full(&mut self) {
+        let frame = self.frame;
+        let index = self.next_index;
+        self.next_index += 1;
+        self.ensure_pool();
+        let pool = self.pool.as_ref().expect("pool initialized");
+        let next_buf = pool
+            .recycle_rx
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(frame));
+        let full = std::mem::replace(&mut self.buffer, next_buf);
+        if let Some(tx) = &pool.work_tx {
+            let _ = tx.send((index, full));
+        }
+    }
+}
+
+impl postcard::ser_flavors::Flavor for ParallelFrameSink<'_, '_> {
+    type Output = Vec<(usize, Vec<u8>)>;
+
+    fn try_extend(&mut self, mut data: &[u8]) -> postcard::Result<()> {
+        if self.buffer.capacity() == 0 {
+            self.buffer.reserve_exact(self.frame.min(1 << 22));
+        }
+        while !data.is_empty() {
+            let room = self.frame - self.buffer.len();
+            let (now, rest) = data.split_at(room.min(data.len()));
+            self.buffer.extend_from_slice(now);
+            data = rest;
+            if self.buffer.len() == self.frame {
+                self.flush_full();
+            }
+        }
+        Ok(())
+    }
+
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.try_extend(&[byte])
+    }
+
+    fn finalize(mut self) -> postcard::Result<Self::Output> {
+        let tail = if !self.buffer.is_empty() {
+            let raw_len = self.buffer.len();
+            let deflated = crate::snapshot::format::deflate(&self.buffer);
+            self.buffer = Vec::new();
+            Some((self.next_index, raw_len, deflated))
+        } else {
+            None
+        };
+        let Some(mut pool) = self.pool.take() else {
+            return Ok(tail
+                .into_iter()
+                .map(|(_, raw_len, deflated)| (raw_len, deflated))
+                .collect());
+        };
+        // Signal workers to finish after draining queued full frames.
+        pool.work_tx = None;
+        let mut results: Vec<(usize, usize, Vec<u8>)> = pool.done_rx.into_iter().collect();
+        if let Some(tail) = tail {
+            results.push(tail);
+        }
+        results.sort_unstable_by_key(|(index, _, _)| *index);
+        Ok(results
+            .into_iter()
+            .map(|(_, raw_len, deflated)| (raw_len, deflated))
+            .collect())
+    }
 }
 
 /// Compressed frames: (raw bytes, compressed bytes) each.

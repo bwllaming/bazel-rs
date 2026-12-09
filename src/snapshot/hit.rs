@@ -341,30 +341,45 @@ fn attempt_keeping(
                     }
                 })
             });
-            let validation = match prevalidation {
-                Some(validated) => Ok(validated),
-                None => validate::validate_for_hit(
+            // Incremental analysis: validate and, on an observation-only miss,
+            // collect every changed observation in a single pass while the
+            // plan decodes and the replay runs (a change it cannot attribute
+            // cancels them as before).
+            let (validation, classified) = match prevalidation {
+                Some(validated) => (Ok(validated), None),
+                None if incremental => match validate::validate_or_collect_changes(
                     &inputs.recording,
                     &validate::Environment::new(&attempt.replay.environment),
-                ),
-            };
-            // Incremental analysis: what changed, and whether it lies in
-            // packages (decided while the plan decodes and the replay
-            // runs; a change it cannot attribute cancels them as before).
-            let classified = match &validation {
-                Err(_) if incremental => {
-                    let classified = crate::snapshot::incremental::classify_attempt(
-                        &inputs,
-                        &reader,
-                        attempt.cache,
-                        &attempt.replay.environment,
+                ) {
+                    validate::HitOrChanged::Validated(validated) => (Ok(validated), None),
+                    validate::HitOrChanged::Changed {
+                        first,
+                        changed,
+                        elapsed,
+                    } => {
+                        let classified =
+                            crate::snapshot::incremental::classify_attempt_with_changed(
+                                &inputs,
+                                &reader,
+                                attempt.cache,
+                                changed,
+                                elapsed,
+                            );
+                        failed(classified.is_err());
+                        (Err(first), Some(classified))
+                    }
+                    validate::HitOrChanged::Unattributable { first, reason } => {
+                        failed(true);
+                        (Err(first), Some(Err(reason)))
+                    }
+                },
+                None => {
+                    let validation = validate::validate_for_hit(
+                        &inputs.recording,
+                        &validate::Environment::new(&attempt.replay.environment),
                     );
-                    failed(classified.is_err());
-                    Some(classified)
-                }
-                _ => {
                     failed(validation.is_err());
-                    None
+                    (validation, None)
                 }
             };
             let plan = plan

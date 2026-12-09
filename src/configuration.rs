@@ -1722,20 +1722,36 @@ pub fn modelled_option_names() -> impl Iterator<Item = &'static str> {
 /// BuildOptionDetails.getCanonicalName (BuildOptionDetails.java:174-176)
 /// over every Bazel 9.3 fragment option (crate::bazel_options).
 pub fn canonical_name(name: &str) -> &str {
-    crate::bazel_options::FRAGMENT_OPTIONS
-        .iter()
-        .find(|(_, old, _, _)| !old.is_empty() && *old == name)
-        .map_or(name, |(canonical, _, _, _)| canonical)
+    static BY_OLD_NAME: std::sync::LazyLock<
+        crate::fast_hash::FxHashMap<&'static str, &'static str>,
+    > = std::sync::LazyLock::new(|| {
+        let mut map = crate::fast_hash::FxHashMap::default();
+        for &(canonical, old, _, _) in crate::bazel_options::FRAGMENT_OPTIONS {
+            if !old.is_empty() {
+                map.entry(old).or_insert(canonical);
+            }
+        }
+        map
+    });
+    BY_OLD_NAME.get(name).copied().unwrap_or(name)
 }
 
 /// Whether `name` (exactly, not an old name) is a Bazel 9.3 fragment option
 /// (BuildOptionDetails.getOptionClass, :140-143), and whether it is
 /// NON_CONFIGURABLE (BuildOptionDetails.isNonConfigurable, :188-202).
 pub fn fragment_option(name: &str) -> Option<bool> {
-    crate::bazel_options::FRAGMENT_OPTIONS
-        .iter()
-        .find(|(option, _, _, _)| *option == name)
-        .map(|(_, _, non_configurable, _)| *non_configurable)
+    static BY_OPTION: std::sync::LazyLock<crate::fast_hash::FxHashMap<&'static str, bool>> =
+        std::sync::LazyLock::new(|| {
+            let mut map = crate::fast_hash::FxHashMap::with_capacity_and_hasher(
+                crate::bazel_options::FRAGMENT_OPTIONS.len(),
+                Default::default(),
+            );
+            for &(option, _, non_configurable, _) in crate::bazel_options::FRAGMENT_OPTIONS {
+                map.entry(option).or_insert(non_configurable);
+            }
+            map
+        });
+    BY_OPTION.get(name).copied()
 }
 
 /// SpellChecker.suggest (net/starlark/java/spelling/SpellChecker.java:83-96),

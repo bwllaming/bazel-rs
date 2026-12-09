@@ -401,17 +401,23 @@ pub fn single_resolution(
 /// analysis/PlatformConfiguration.java:105-121). `None`: the default.
 static DEBUG_FILTER: std::sync::RwLock<Option<crate::coverage::RegexFilter>> =
     std::sync::RwLock::new(None);
+static DEBUG_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set this command's `--toolchain_resolution_debug` filter.
 pub fn set_debug_filter(filter: Option<crate::coverage::RegexFilter>) {
+    let active = filter.is_some();
     *DEBUG_FILTER
         .write()
         .unwrap_or_else(|error| error.into_inner()) = filter;
+    DEBUG_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
 }
 
 /// PlatformConfiguration.debugToolchainResolution(labels): any canonical
 /// form included; no label tests the empty string.
 pub fn debug_resolution(labels: &[&Label]) -> bool {
+    if !DEBUG_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
     let guard = DEBUG_FILTER
         .read()
         .unwrap_or_else(|error| error.into_inner());

@@ -465,7 +465,7 @@ impl<T: ?Sized + Eq + AsRef<[u8]>> SharedTable<T> {
     /// The table's copy of `value`, made by `make` the first time.
     fn get(&self, value: &T, make: impl FnOnce() -> std::sync::Arc<T>) -> std::sync::Arc<T> {
         let hash = Self::hash(value.as_ref());
-        let mut shard = self.shards[((hash >> 58) as usize) & (SHARED_SHARDS - 1)]
+        let mut shard = self.shards[crate::fast_hash::shard_of(hash, SHARED_SHARDS)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(found) = shard.find(hash, |entry| **entry == *value) {

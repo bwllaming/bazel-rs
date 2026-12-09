@@ -677,7 +677,6 @@ fn write_marker(store: &Path, canonical: &str, identity: &str) -> Result<(), Str
         .map_err(|e| format!("cannot stage a repository directory marker: {e}"))?;
     stage
         .write_all(format!("{MARKER_MAGIC}\n{identity}\n{canonical}\n").as_bytes())
-        .and_then(|()| stage.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     stage
         .persist(&path)
@@ -982,8 +981,9 @@ pub struct Embedded {
 /// (a self-reference: the next byte is no repository-name byte) or by a
 /// tree area and a 64-digit identity (a reference).
 pub struct EmbeddedPaths {
-    needle: Vec<u8>,
-    own: Vec<u8>,
+    finder: std::sync::Arc<memchr::memmem::Finder<'static>>,
+    needle_len: usize,
+    own: std::sync::Arc<[u8]>,
     found: Embedded,
 }
 
@@ -1003,9 +1003,12 @@ impl EmbeddedPaths {
         use std::os::unix::ffi::OsStrExt;
         let mut needle = store.as_os_str().as_bytes().to_vec();
         needle.push(b'/');
+        let needle_len = needle.len();
+        let finder = std::sync::Arc::new(memchr::memmem::Finder::new(&needle).into_owned());
         Self {
-            needle,
-            own: slot_name(canonical).as_bytes().to_vec(),
+            finder,
+            needle_len,
+            own: std::sync::Arc::from(slot_name(canonical).as_bytes()),
             found: Embedded::default(),
         }
     }
@@ -1035,8 +1038,9 @@ impl EmbeddedPaths {
     /// scan finds is a set and a flag, the same in any order).
     pub fn fork(&self) -> Self {
         Self {
-            needle: self.needle.clone(),
-            own: self.own.clone(),
+            finder: std::sync::Arc::clone(&self.finder),
+            needle_len: self.needle_len,
+            own: std::sync::Arc::clone(&self.own),
             found: Embedded::default(),
         }
     }
@@ -1083,31 +1087,64 @@ pub struct FileScan<'a> {
 
 impl FileScan<'_> {
     fn feed(&mut self, bytes: &[u8]) {
-        self.window.extend_from_slice(bytes);
-        let needle = self.paths.needle.len();
+        let needle = self.paths.needle_len;
+        let boundary = needle + TAIL;
+        if bytes.len() <= boundary {
+            self.window.extend_from_slice(bytes);
+            let mut start = 0;
+            while let Some(found) = self.paths.finder.find(&self.window[start..]) {
+                let at = start + found;
+                if at + boundary > self.window.len() {
+                    // Its tail is not complete yet: keep the match.
+                    self.window.drain(..at);
+                    return;
+                }
+                self.paths
+                    .classify(&self.window[at + needle..at + boundary]);
+                start = at + 1;
+            }
+            // A match may still straddle the next bytes.
+            let keep = self.window.len().saturating_sub(needle - 1);
+            self.window.drain(..keep.max(start).min(self.window.len()));
+            return;
+        }
+        // Large chunk fast path: check only matches starting in the carried
+        // boundary window, then scan `bytes` directly without copying it.
+        let prev_len = self.window.len();
+        if prev_len > 0 {
+            self.window.extend_from_slice(&bytes[..boundary]);
+            let mut start = 0;
+            while let Some(found) = self.paths.finder.find(&self.window[start..]) {
+                let at = start + found;
+                if at >= prev_len {
+                    break;
+                }
+                self.paths
+                    .classify(&self.window[at + needle..at + boundary]);
+                start = at + 1;
+            }
+            self.window.clear();
+        }
         let mut start = 0;
-        while let Some(found) = memchr::memmem::find(&self.window[start..], &self.paths.needle) {
+        while let Some(found) = self.paths.finder.find(&bytes[start..]) {
             let at = start + found;
-            if at + needle + TAIL > self.window.len() {
-                // Its tail is not complete yet: keep the match.
-                self.window.drain(..at);
+            if at + boundary > bytes.len() {
+                self.window.extend_from_slice(&bytes[at..]);
                 return;
             }
-            self.paths
-                .classify(&self.window[at + needle..at + needle + TAIL]);
+            self.paths.classify(&bytes[at + needle..at + boundary]);
             start = at + 1;
         }
-        // A match may still straddle the next bytes.
-        let keep = self.window.len().saturating_sub(needle - 1);
-        self.window.drain(..keep.max(start).min(self.window.len()));
+        let keep = bytes.len().saturating_sub(needle - 1).max(start);
+        self.window.extend_from_slice(&bytes[keep..]);
     }
 
     /// The end of the file: what is left is classified with the tails it has.
     pub fn finish(mut self) {
-        let needle = self.paths.needle.len();
+        let needle = self.paths.needle_len;
         let mut start = 0;
         let window = std::mem::take(&mut self.window);
-        while let Some(found) = memchr::memmem::find(&window[start..], &self.paths.needle) {
+        while let Some(found) = self.paths.finder.find(&window[start..]) {
             let at = start + found;
             let end = (at + needle + TAIL).min(window.len());
             self.paths.classify(&window[at + needle..end]);

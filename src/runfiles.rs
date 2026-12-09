@@ -405,7 +405,9 @@ impl EmptyFiles {
         if self == EmptyFiles::None {
             return Vec::new();
         }
-        let known: BTreeSet<&str> = manifest.iter().map(String::as_str).collect();
+        let known: crate::fast_hash::FxHashSet<&str> =
+            manifest.iter().map(String::as_str).collect();
+        let mut visited_dirs: crate::fast_hash::FxHashSet<&str> = Default::default();
         let mut result = Vec::new();
         for source in manifest {
             // FileType.of(".py", ".so", ".pyc") (PythonUtils.java:32).
@@ -418,6 +420,9 @@ impl EmptyFiles {
             let mut current = source.as_str();
             while let Some(directory) = parent(current) {
                 current = directory;
+                if !visited_dirs.insert(directory) {
+                    break;
+                }
                 let last = directory.rsplit('/').next().unwrap_or(directory);
                 if last != "__pycache__" {
                     let init = format!("{directory}/__init__.py");

@@ -153,6 +153,9 @@ pub fn start(hit: Box<Hit>, context: Context) -> Option<Box<Verify>> {
         // A repository rule the shadow executes is a difference from the
         // hit, which executed none: never re-probed away.
         observed_fs::mark_shadow_window();
+        if Policy::current() == Policy::PerTree {
+            observed_fs::keep_per_tree_entries();
+        }
         crate::snapshot::replay::install();
         match capture::start(capture::Mode::Shadow) {
             Ok(capture) => {

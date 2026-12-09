@@ -427,8 +427,26 @@ impl Drop for StashScope {
                 .collect()
         };
         let mut clock = std::time::Instant::now();
-        for stash in removed {
-            let _ = remove_directory(&stash.work);
+        let threads = removed.len().min(
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8),
+        );
+        if threads <= 1 {
+            for stash in removed {
+                let _ = remove_directory(&stash.work);
+            }
+        } else {
+            let chunk = removed.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                for group in removed.chunks(chunk) {
+                    scope.spawn(move || {
+                        for stash in group {
+                            let _ = remove_directory(&stash.work);
+                        }
+                    });
+                }
+            });
         }
         staging_part(PART_REMOVE, &mut clock);
         release_cache_work(&self.0);

@@ -928,9 +928,6 @@ fn unverified_download(
                 let digest = hash.finish();
                 let path = directory.join(hex(&digest));
                 reject_symlink(&path)?;
-                temp.as_file()
-                    .sync_all()
-                    .map_err(|e| format!("cannot sync downloaded blob: {e}"))?;
                 temp.persist(&path)
                     .map_err(|e| format!("cannot publish cache file: {e}"))?;
                 return Ok((path, digest));
@@ -1118,15 +1115,9 @@ fn cached_download(
         match fetched {
             Ok(()) => {
                 crate::module_root_warm::check()?;
-                temp.as_file()
-                    .sync_all()
-                    .map_err(|e| format!("cannot sync downloaded blob: {e}"))?;
                 reject_symlink(&path)?;
                 temp.persist(&path)
                     .map_err(|e| format!("cannot publish cache file: {e}"))?;
-                File::open(&directory)
-                    .and_then(|f| f.sync_all())
-                    .map_err(|e| e.to_string())?;
                 crate::repository_cache::put(
                     integrity.kind(),
                     &integrity.digest,
@@ -1224,14 +1215,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     reject_symlink(path)?;
     let parent = path.parent().ok_or("cache file has no parent")?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(bytes)
-        .and_then(|()| temp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
     temp.persist(path)
         .map_err(|e| format!("cannot publish cache file: {e}"))?;
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn write_source_file(

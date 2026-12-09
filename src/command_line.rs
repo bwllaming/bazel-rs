@@ -401,13 +401,6 @@ pub(crate) fn tree_child(tree: &File, relative: &std::path::Path) -> TreeFile {
     }
 }
 
-/// The value a deferred map_each maps: an expanded tree file, or a tree
-/// passed as it is.
-enum Mapped {
-    Child(TreeFile),
-    Tree(File),
-}
-
 /// The DirectoryExpander a deferred map_each takes, if any.
 #[derive(Clone, Copy)]
 enum Expander<'a> {
@@ -418,21 +411,20 @@ enum Expander<'a> {
     Noop,
 }
 
-/// Call a deferred map_each with one value (a tree child, or an unexpanded
-/// tree), and a DirectoryExpander when it takes one
-/// (StarlarkCustomCommandLine.applyMapEach, :1125-1183).
+/// Call a deferred map_each with an unexpanded tree, and a DirectoryExpander
+/// when it takes one (StarlarkCustomCommandLine.applyMapEach, :1125-1183).
 fn call_mapper(
     mapper: &Mapper,
-    file: Mapped,
+    tree: File,
     expander: Expander<'_>,
     mode: crate::path_mapping::Mode,
 ) -> Result<Vec<String>, String> {
-    crate::path_mapping::with_mode(mode, || call_mapper_unmapped(mapper, file, expander))
+    crate::path_mapping::with_mode(mode, || call_mapper_unmapped(mapper, tree, expander))
 }
 
 fn call_mapper_unmapped(
     mapper: &Mapper,
-    file: Mapped,
+    tree: File,
     expander: Expander<'_>,
 ) -> Result<Vec<String>, String> {
     let mapper = mapper.function()?;
@@ -440,10 +432,7 @@ fn call_mapper_unmapped(
         let heap = module.heap();
         let function = heap.access_owned_frozen_value(mapper);
         let mut eval = Evaluator::new(&module);
-        let mut arguments = vec![match file {
-            Mapped::Child(child) => heap.alloc(child),
-            Mapped::Tree(tree) => crate::starlark_types::alloc_file(heap, tree),
-        }];
+        let mut arguments = vec![crate::starlark_types::alloc_file(heap, tree)];
         match expander {
             Expander::None => {}
             Expander::Full(listings) => arguments.push(heap.alloc(DirectoryExpander {
@@ -518,32 +507,82 @@ fn expand_deferred(
         }
     };
     let mut values = Vec::new();
-    for item in items {
-        match item {
-            Item::Strings(strings) => values.extend(strings.iter().cloned()),
-            Item::Directory(tree) => {
-                for relative in trees(tree)? {
-                    let child = tree_child(tree, &relative);
-                    match &vector.map_each {
-                        Some(mapper) => values.extend(call_mapper(
-                            mapper,
-                            Mapped::Child(child),
-                            expander,
-                            mode,
-                        )?),
-                        None => values.push(path(&child.file.path)),
+    if let Some(mapper) = &vector.map_each {
+        let function_owned = mapper.function()?;
+        crate::path_mapping::with_mode(mode, || {
+            Module::with_temp_heap(|module| -> Result<(), String> {
+                let heap = module.heap();
+                let function = heap.access_owned_frozen_value(function_owned);
+                let mut eval = Evaluator::new(&module);
+                let expander_val = match expander {
+                    Expander::None => None,
+                    Expander::Full(listings) => Some(heap.alloc(DirectoryExpander {
+                        listings: Some(Arc::clone(listings)),
+                        noop: false,
+                    })),
+                    Expander::Noop => Some(heap.alloc(DirectoryExpander {
+                        listings: None,
+                        noop: true,
+                    })),
+                };
+                fn invoke_map_each<'v>(
+                    eval: &mut Evaluator<'v, '_, '_>,
+                    function: starlark::values::Value<'v>,
+                    expander_val: Option<starlark::values::Value<'v>>,
+                    arg: starlark::values::Value<'v>,
+                    values: &mut Vec<String>,
+                ) -> Result<(), String> {
+                    let mapped = match expander_val {
+                        Some(exp) => eval.eval_function(function, &[arg, exp], &[]),
+                        None => eval.eval_function(function, &[arg], &[]),
+                    }
+                    .map_err(|e| format!("map_each failed: {e}"))?;
+                    values.extend(mapped_strings(mapped)?);
+                    Ok(())
+                }
+                crate::debug_print::silenced(|| -> Result<(), String> {
+                    for item in items {
+                        match item {
+                            Item::Strings(strings) => values.extend(strings.iter().cloned()),
+                            Item::Directory(tree) => {
+                                for relative in trees(tree)? {
+                                    let child = tree_child(tree, &relative);
+                                    invoke_map_each(
+                                        &mut eval,
+                                        function,
+                                        expander_val,
+                                        heap.alloc(child),
+                                        &mut values,
+                                    )?;
+                                }
+                            }
+                            Item::Unexpanded(tree) => {
+                                invoke_map_each(
+                                    &mut eval,
+                                    function,
+                                    expander_val,
+                                    crate::starlark_types::alloc_file(heap, tree.clone()),
+                                    &mut values,
+                                )?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+    } else {
+        for item in items {
+            match item {
+                Item::Strings(strings) => values.extend(strings.iter().cloned()),
+                Item::Directory(tree) => {
+                    for relative in trees(tree)? {
+                        let child = tree_child(tree, &relative);
+                        values.push(path(&child.file.path));
                     }
                 }
+                Item::Unexpanded(tree) => values.push(path(&tree.path)),
             }
-            Item::Unexpanded(tree) => match &vector.map_each {
-                Some(mapper) => values.extend(call_mapper(
-                    mapper,
-                    Mapped::Tree(tree.clone()),
-                    expander,
-                    mode,
-                )?),
-                None => values.push(path(&tree.path)),
-            },
         }
     }
     assemble(&vector.shape, values)
@@ -675,7 +714,7 @@ pub(crate) fn expand_groups_with(
                                             Some(mapper) if mapper.function().is_ok() => values
                                                 .extend(call_mapper(
                                                     mapper,
-                                                    Mapped::Tree(tree.clone()),
+                                                    tree.clone(),
                                                     expander,
                                                     mode,
                                                 )?),

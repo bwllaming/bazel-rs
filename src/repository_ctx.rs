@@ -2596,6 +2596,11 @@ impl Context {
                 .filter(|(digest, _)| *digest == expected.bytes)
                 .map(|(_, size)| (expected.clone(), size))
         });
+        let spawn_before = if executable && reused.is_none() {
+            crate::spawn_lock::spawn_snapshot()
+        } else {
+            None
+        };
         let mut cached = match (&reused, &request.expected) {
             (None, Some(expected)) => self
                 .cache_get(expected, canonical_id, &target)?
@@ -2657,8 +2662,8 @@ impl Context {
             let mode = fs::metadata(&target)?.permissions().mode();
             fs::set_permissions(&target, fs::Permissions::from_mode(mode | 0o111))?;
             // The download streamed without the spawn lock; re-create the file
-            // as an inode no child can hold open for writing.
-            crate::spawn_lock::seal(&target)?;
+            // as a fresh inode only if a spawn may have overlapped while writing.
+            crate::spawn_lock::seal_if_spawned(&target, spawn_before)?;
         }
         if let Some(error) = &request.deferred {
             bail!("Checksum error in {}: {error}", self.identifying());
@@ -2723,16 +2728,14 @@ impl Context {
         Some(cache_paths_at(root, checksum, canonical_id))
     }
 
-    /// DownloadManager.java:264-277 + DownloadCache.get (java:146-221): a
-    /// verified blob with the expected checksum (and canonical id, when one
-    /// is given) is copied to `target` without any network access, even when
-    /// downloads are disabled.
-    fn cache_get(
+    /// Locate and verify a cached download blob without copying it, so
+    /// `download_and_extract` can extract directly from the content-addressed
+    /// cache file.
+    fn cache_blob(
         &self,
         expected: &Checksum,
         canonical_id: &str,
-        target: &Path,
-    ) -> anyhow::Result<Option<u64>> {
+    ) -> anyhow::Result<Option<(u64, PathBuf)>> {
         let Some((blob, marker)) = self.cache_paths(expected, canonical_id) else {
             return Ok(None);
         };
@@ -2795,6 +2798,22 @@ impl Context {
                 crate::ui::note(&warning);
             }
         }
+        Ok(Some((size, blob)))
+    }
+
+    /// DownloadManager.java:264-277 + DownloadCache.get (java:146-221): a
+    /// verified blob with the expected checksum (and canonical id, when one
+    /// is given) is copied to `target` without any network access, even when
+    /// downloads are disabled.
+    fn cache_get(
+        &self,
+        expected: &Checksum,
+        canonical_id: &str,
+        target: &Path,
+    ) -> anyhow::Result<Option<u64>> {
+        let Some((size, blob)) = self.cache_blob(expected, canonical_id)? else {
+            return Ok(None);
+        };
         // DownloadManager.java:266-276: a failing copy is ignored ("We'll
         // just download again"), e.g. when the output is a directory.
         let copied = (|| -> std::io::Result<()> {
@@ -4214,24 +4233,21 @@ pub(crate) fn base_methods(builder: &mut MethodsBuilder) {
         let mut archive = output.clone();
         archive.extend_from_slice(format!("/{temp}/{name}").as_bytes());
         context.mark_created()?;
-        let scratch = tempfile::Builder::new()
-            .prefix(".download-")
-            .tempdir_in(&context.stage)?;
         let urls = &request.urls;
-        // DownloadManager.java:264-277: a cache hit by checksum is named after
-        // the first URL (or Bazel's `cacheprobe` placeholder without URLs).
+        // Extract directly from the verified cache blob on a hit instead of
+        // copying the archive into a scratch directory first.
         let mut cached = match &request.expected {
-            Some(expected) => {
-                let name = urls.first().map_or("cacheprobe".to_owned(), storage_name);
-                let file = scratch.path().join(&name);
-                context
-                    .cache_get(expected, canonical_id, &file)?
-                    .map(|size| (expected.clone(), size, file))
-            }
+            Some(expected) => context
+                .cache_blob(expected, canonical_id)?
+                .map(|(size, blob)| (expected.clone(), size, blob)),
             None => None,
         };
+        let mut scratch = None;
         if cached.is_none() {
-            let file = scratch.path().join(&name);
+            let dir = tempfile::Builder::new()
+                .prefix(".download-")
+                .tempdir_in(&context.stage)?;
+            let file = dir.path().join(&name);
             cached = match context.before_network(&request, &name, &file, canonical_id) {
                 Ok(found) => found.map(|(checksum, size)| (checksum, size, file)),
                 Err(_) if allow_fail => {
@@ -4239,33 +4255,37 @@ pub(crate) fn base_methods(builder: &mut MethodsBuilder) {
                 }
                 Err(error) => return Err(error),
             };
+            scratch = Some(dir);
         }
         let (checksum, size, file) = match cached {
             Some(cached) => cached,
-            None => match context.fetch_to(
-                urls,
-                request.expected.as_ref(),
-                request.sri,
-                &request.headers,
-                DownloadTarget::Directory(scratch.path()),
-            ) {
-                Ok((fetched, file)) => {
-                    match context.cache_put(&fetched.checksum, &file, canonical_id) {
-                        Ok(()) => {}
-                        Err(_) if allow_fail => {
-                            return Ok(eval.heap().alloc(AllocStruct([("success", false)])));
+            None => {
+                let dir = scratch.as_ref().expect("scratch created on cache miss");
+                match context.fetch_to(
+                    urls,
+                    request.expected.as_ref(),
+                    request.sri,
+                    &request.headers,
+                    DownloadTarget::Directory(dir.path()),
+                ) {
+                    Ok((fetched, file)) => {
+                        match context.cache_put(&fetched.checksum, &file, canonical_id) {
+                            Ok(()) => {}
+                            Err(_) if allow_fail => {
+                                return Ok(eval.heap().alloc(AllocStruct([("success", false)])));
+                            }
+                            Err(error) => return Err(error),
                         }
-                        Err(error) => return Err(error),
+                        (fetched.checksum, fetched.size, file)
                     }
-                    (fetched.checksum, fetched.size, file)
+                    Err(failure)
+                        if allow_fail && matches!(failure.error, TypedIoError::Completion(_)) =>
+                    {
+                        return Ok(eval.heap().alloc(AllocStruct([("success", false)])));
+                    }
+                    Err(failure) => return Err(failure.into_error(urls, &archive)),
                 }
-                Err(failure)
-                    if allow_fail && matches!(failure.error, TypedIoError::Completion(_)) =>
-                {
-                    return Ok(eval.heap().alloc(AllocStruct([("success", false)])));
-                }
-                Err(failure) => return Err(failure.into_error(urls, &archive)),
-            },
+            }
         };
         if let Some(error) = &request.deferred {
             bail!("Checksum error in {}: {error}", context.identifying());
@@ -4283,7 +4303,9 @@ pub(crate) fn base_methods(builder: &mut MethodsBuilder) {
             &rename_files,
             true,
         )?;
-        scratch.close()?;
+        if let Some(dir) = scratch {
+            dir.close()?;
+        }
         Ok(download_result(eval.heap(), &checksum, size))
     }
 

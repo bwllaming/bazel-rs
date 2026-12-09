@@ -755,14 +755,19 @@ fn generated_input(dependency: &Dependency) -> (SharedPath, SharedPath) {
 }
 
 struct Graph {
-    /// The nodes in planning order (taken when dispatched), by id: indexing
+    /// The nodes in planning order (taken when dispatched), by index: indexing
     /// moves no node.
     nodes: Vec<Option<PlannedAction>>,
-    index: BTreeMap<String, usize>,
-    remaining: BTreeMap<String, usize>,
-    consumers: BTreeMap<String, Vec<String>>,
-    /// The ready actions, the most urgent first ([`Graph::ready_key`]).
-    ready: BTreeSet<(std::cmp::Reverse<u32>, String)>,
+    /// Action id of each node, by planning index.
+    ids: Vec<String>,
+    /// Lexicographical rank of each node's id (matches sorting by `String` id).
+    id_order: Vec<usize>,
+    index: crate::fast_hash::FxHashMap<String, usize>,
+    remaining: Vec<usize>,
+    consumers: Vec<Vec<usize>>,
+    /// The ready actions, the most urgent first ([`Graph::ready_key`]):
+    /// `(Reverse(level), id_order, position)`.
+    ready: BTreeSet<(std::cmp::Reverse<u32>, usize, usize)>,
     /// Per node (by planning position): the number of actions on the
     /// longest chain from it to an action nothing consumes, itself
     /// included; all 0 with one job ([`Graph::ready_key`]).
@@ -770,32 +775,30 @@ struct Graph {
 }
 
 impl Graph {
-    /// `--keep_going`: `id` failed. Every action above it never runs
+    /// `--keep_going`: `pos` failed. Every action above it never runs
     /// (`doomed`), except a runfiles manifest or tree, which does not wait
     /// for the runfiles that failed ([`tolerates_failed`], B50).
-    fn failed(&mut self, id: &str, doomed: &mut BTreeSet<String>) {
-        let mut todo = vec![id.to_owned()];
-        doomed.insert(id.to_owned());
-        while let Some(id) = todo.pop() {
-            let Some(children) = self.consumers.get(&id) else {
-                continue;
-            };
-            for child in children.clone() {
-                if doomed.contains(&child) {
+    fn failed(&mut self, pos: usize, doomed: &mut [bool]) {
+        let mut todo = vec![pos];
+        doomed[pos] = true;
+        while let Some(cur) = todo.pop() {
+            let cur_id = self.ids[cur].as_str();
+            let children = &self.consumers[cur];
+            for &child in children {
+                if doomed[child] {
                     continue;
                 }
-                let tolerates = self.nodes[self.index[&child]]
+                let tolerates = self.nodes[child]
                     .as_ref()
-                    .is_some_and(|node| tolerates_failed(node, &id));
+                    .is_some_and(|node| tolerates_failed(node, cur_id));
                 if tolerates {
-                    let count = self.remaining.get_mut(&child).expect("known consumer");
-                    *count -= 1;
-                    if *count == 0 {
-                        let key = self.ready_key(&child);
+                    self.remaining[child] -= 1;
+                    if self.remaining[child] == 0 {
+                        let key = self.ready_key(child);
                         self.ready.insert(key);
                     }
                 } else {
-                    doomed.insert(child.clone());
+                    doomed[child] = true;
                     todo.push(child);
                 }
             }
@@ -810,12 +813,8 @@ impl Graph {
     /// docs/OSS_CORPUS.md, P2). Bazel's evaluator orders ready work by
     /// depth likewise (PriorityTracker). With one job the order cannot
     /// change the wall time: ids alone, as before.
-    fn ready_key(&self, id: &str) -> (std::cmp::Reverse<u32>, String) {
-        let level = self
-            .index
-            .get(id)
-            .map_or(0, |&position| self.levels[position]);
-        (std::cmp::Reverse(level), id.to_owned())
+    fn ready_key(&self, pos: usize) -> (std::cmp::Reverse<u32>, usize, usize) {
+        (std::cmp::Reverse(self.levels[pos]), self.id_order[pos], pos)
     }
 }
 
@@ -823,25 +822,35 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
     if jobs == 0 {
         return Err("scheduler jobs must be greater than zero".into());
     }
-    let mut index = BTreeMap::new();
+    let n = nodes.len();
+    let mut index: crate::fast_hash::FxHashMap<String, usize> =
+        HashMap::with_capacity_and_hasher(n, Default::default());
+    let mut ids: Vec<String> = Vec::with_capacity(n);
     for (position, node) in nodes.iter().enumerate() {
         let id = &node.action.id;
         if index.insert(id.clone(), position).is_some() {
             return Err(format!("action '{id}': duplicate action id"));
         }
+        ids.push(id.clone());
+    }
+    // Sort positions by id once: preserves deterministic error order and
+    // provides O(1) integer tie-breaking (`id_order`) in the ready queue.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
+    let mut id_order = vec![0usize; n];
+    for (rank, &pos) in order.iter().enumerate() {
+        id_order[pos] = rank;
     }
     // Every node's checks are independent of the others: they run up front
     // (on several threads for large graphs), and the loop below reports the
     // first failure in id order, exactly as a sequential pass does.
-    let ordered: Vec<(&String, &PlannedAction)> = index
-        .iter()
-        .map(|(id, &position)| (id, &nodes[position]))
-        .collect();
-    let checks = action::try_map_ordered(&ordered, |&(id, node)| {
+    let checks = action::try_map_ordered(&order, |&position| {
+        let id = &ids[position];
+        let node = &nodes[position];
         for dependency in node.all_dependencies() {
             let producer = index
                 .get(dependency.action_id.as_str())
-                .map(|&position| &nodes[position])
+                .map(|&pos| &nodes[pos])
                 .ok_or_else(|| {
                     format!(
                         "action '{id}': unknown dependency '{}'",
@@ -859,49 +868,39 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
         }
         validate_node(node).map_err(|e| format!("action '{id}': {e}"))
     });
-    let mut remaining = BTreeMap::new();
-    let mut consumers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for ((id, node), check) in ordered.into_iter().zip(checks) {
+    let mut remaining = vec![0usize; n];
+    let mut consumers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (&position, check) in order.iter().zip(checks) {
         check?;
         let mut count = 0;
-        for dependency in node.all_dependencies() {
-            consumers
-                .entry(dependency.action_id.to_string())
-                .or_default()
-                .push(id.clone());
+        for dependency in nodes[position].all_dependencies() {
+            let producer_pos = index[dependency.action_id.as_str()];
+            consumers[producer_pos].push(position);
             count += 1;
         }
-        remaining.insert(id.clone(), count);
+        remaining[position] = count;
     }
-    let ready: BTreeSet<String> = remaining
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(id, _)| id.clone())
-        .collect();
+    let ready_positions: Vec<usize> = (0..n).filter(|&pos| remaining[pos] == 0).collect();
     // Kahn's algorithm avoids recursion even for very deep generated graphs.
     // Multiple outputs from one producer are counted/decremented separately.
     let mut pending = remaining.clone();
-    let mut visit = ready.clone();
-    let mut visited = 0;
-    let mut topological: Vec<usize> = Vec::with_capacity(index.len());
-    while let Some(id) = visit.pop_first() {
-        visited += 1;
-        topological.push(index[&id]);
-        if let Some(children) = consumers.get(&id) {
-            for child in children {
-                let count = pending.get_mut(child).expect("known consumer");
-                *count -= 1;
-                if *count == 0 {
-                    visit.insert(child.clone());
-                }
+    let mut visit = ready_positions.clone();
+    let mut topological: Vec<usize> = Vec::with_capacity(n);
+    while let Some(pos) = visit.pop() {
+        topological.push(pos);
+        for &child in &consumers[pos] {
+            pending[child] -= 1;
+            if pending[child] == 0 {
+                visit.push(child);
             }
         }
     }
-    if visited != index.len() {
-        let blocked: Vec<_> = pending
+    if topological.len() != n {
+        let blocked: Vec<_> = order
             .iter()
-            .filter(|(_, count)| **count != 0)
-            .map(|(id, _)| format!("'{id}'"))
+            .copied()
+            .filter(|&pos| pending[pos] != 0)
+            .map(|pos| format!("'{}'", ids[pos]))
             .collect();
         return Err(format!(
             "dependency cycle: actions in or blocked by a cycle: {}",
@@ -909,14 +908,12 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
         ));
     }
     // The longest chain below each node, consumers before producers.
-    let mut levels = vec![0u32; nodes.len()];
+    let mut levels = vec![0u32; n];
     if jobs > 1 {
         for &position in topological.iter().rev() {
-            let below = consumers
-                .get(&nodes[position].action.id)
-                .into_iter()
-                .flatten()
-                .map(|consumer| levels[index[consumer]])
+            let below = consumers[position]
+                .iter()
+                .map(|&consumer| levels[consumer])
                 .max()
                 .unwrap_or(0);
             levels[position] = below.saturating_add(1);
@@ -924,13 +921,18 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
     }
     let mut graph = Graph {
         nodes: nodes.into_iter().map(Some).collect(),
+        ids,
+        id_order,
         index,
         remaining,
         consumers,
         ready: BTreeSet::new(),
         levels,
     };
-    graph.ready = ready.iter().map(|id| graph.ready_key(id)).collect();
+    graph.ready = ready_positions
+        .into_iter()
+        .map(|pos| graph.ready_key(pos))
+        .collect();
     Ok(graph)
 }
 
@@ -954,6 +956,19 @@ pub fn execute_graph(
 /// [`execute_graph`] with leaf jobs ([`Leaves`]: `bazel test`'s test
 /// actions) scheduled in the same graph. The results are the actions' only;
 /// a leaf reports through its own closure.
+fn execute_production_action(
+    cache: &Path,
+    action: &Action,
+    prevalidated: bool,
+) -> Result<ActionResult, String> {
+    match crate::bazel_bytes::platform_action(action) {
+        std::borrow::Cow::Borrowed(action) if prevalidated => {
+            action::execute_prevalidated(cache, action)
+        }
+        platform => action::execute(cache, &platform),
+    }
+}
+
 pub fn execute_graph_with_leaves(
     cache: &Path,
     nodes: Vec<PlannedAction>,
@@ -962,15 +977,7 @@ pub fn execute_graph_with_leaves(
 ) -> Result<BTreeMap<String, crate::action::ActionResult>, String> {
     // Process strings cross Bazel's internalToPlatform boundary first: lone
     // analysis-model bytes decode with replacement (bazel_bytes.rs).
-    execute_with_leaves(
-        cache,
-        nodes,
-        jobs,
-        &|cache: &Path, action: &Action| {
-            action::execute(cache, &crate::bazel_bytes::platform_action(action))
-        },
-        leaves,
-    )
+    execute_with_leaves_checked(cache, nodes, jobs, &execute_production_action, leaves)
 }
 
 /// The outcome of a `--keep_going` execution ([`execute_graph_keep_going`]):
@@ -999,16 +1006,7 @@ pub fn execute_graph_keep_going(
     jobs: usize,
     leaves: Option<&Leaves<'_>>,
 ) -> Result<KeepGoingOutcome, String> {
-    execute_outcome(
-        cache,
-        nodes,
-        jobs,
-        &|cache: &Path, action: &Action| {
-            action::execute(cache, &crate::bazel_bytes::platform_action(action))
-        },
-        leaves,
-        true,
-    )
+    execute_outcome(cache, nodes, jobs, &execute_production_action, leaves, true)
 }
 
 /// [`execute_graph`] that keeps the failures apart: the build stops at the
@@ -1035,9 +1033,7 @@ pub fn execute_graph_outcome_with_leaves(
         cache,
         nodes,
         jobs,
-        &|cache: &Path, action: &Action| {
-            action::execute(cache, &crate::bazel_bytes::platform_action(action))
-        },
+        &execute_production_action,
         leaves,
         false,
     )
@@ -1099,7 +1095,7 @@ fn tolerates_failed(node: &PlannedAction, failed: &str) -> bool {
 /// One dispatched action: the node and its producers' results in
 /// dependency order (shared with, not copied by, the dispatching thread).
 struct Job {
-    id: String,
+    pos: usize,
     node: PlannedAction,
     /// `None`: a producer that failed under `--keep_going`, which a
     /// runfiles manifest or tree does not wait for ([`tolerates_failed`]).
@@ -1116,7 +1112,7 @@ enum Work {
 /// published before it started, or interrupted by it
 /// ([`Completion::interrupted`]).
 struct Completion {
-    id: String,
+    pos: usize,
     outcome: Option<Result<ActionResult, String>>,
     interrupted: bool,
 }
@@ -1165,10 +1161,10 @@ fn run_job<F>(
     execute: &F,
 ) -> Completion
 where
-    F: Fn(&Path, &Action) -> Result<ActionResult, String> + Sync,
+    F: Fn(&Path, &Action, bool) -> Result<ActionResult, String> + Sync,
 {
     let Job {
-        id,
+        pos,
         mut node,
         producers,
     } = job;
@@ -1177,7 +1173,7 @@ where
     if failed.is_set() {
         crate::progress::action_done();
         return Completion {
-            id,
+            pos,
             outcome: None,
             interrupted: false,
         };
@@ -1220,9 +1216,11 @@ where
         let groups = std::mem::take(&mut node.groups);
         list_groups(&mut node.action, &groups, node.groups_at.take());
         node.dependencies.clear();
+        let mut all_producers_succeeded = true;
         let mut listings = TreeListings::new();
         for (dependency, producer) in listed.iter().zip(&producers) {
             let Some(producer) = producer else {
+                all_producers_succeeded = false;
                 // A failed producer's output (B50): named where the output
                 // tree would hold it (paths only, never read).
                 if let Some(Transform::RunfilesTree { executable, .. }) =
@@ -1247,6 +1245,7 @@ where
                 dependency.destination.clone(),
             ));
         }
+        let prevalidated = node.deferred.is_none() && all_producers_succeeded;
         if let Some(deferred) = &node.deferred {
             deferred.apply(&listings, &mut node.action)?;
             // The deferred command line replaced the parameter files; the
@@ -1260,7 +1259,7 @@ where
         if !keep_going || node.action.extra.java_compile.is_some() {
             node.action.execution_cancel = Some(Arc::clone(failed));
         }
-        let mut result = execute(cache, &node.action)?;
+        let mut result = execute(cache, &node.action, prevalidated)?;
         // The critical path through this action (CriticalPathComputer): a
         // cache hit adds nothing of its own.
         let own = if result.cache_hit {
@@ -1292,7 +1291,7 @@ where
         drop(running);
         crate::progress::action_done();
         return Completion {
-            id,
+            pos,
             outcome: None,
             interrupted: true,
         };
@@ -1316,7 +1315,7 @@ where
         failed.fire();
     }
     Completion {
-        id,
+        pos,
         outcome: Some(result),
         interrupted: false,
     }
@@ -1351,9 +1350,9 @@ where
 /// The leaves' scheduling state ([`Leaves`]): unfinished dependencies per
 /// leaf, the leaves waiting on each action, the ready leaves.
 struct LeafState {
-    dependencies: Vec<Vec<String>>,
+    dependencies: Vec<Vec<usize>>,
     remaining: Vec<usize>,
-    consumers: HashMap<String, Vec<usize>>,
+    consumers: Vec<Vec<usize>>,
     ready: BTreeSet<usize>,
     cap: usize,
     running: usize,
@@ -1367,7 +1366,7 @@ impl LeafState {
         let mut state = LeafState {
             dependencies: Vec::new(),
             remaining: Vec::new(),
-            consumers: HashMap::new(),
+            consumers: Vec::new(),
             ready: BTreeSet::new(),
             cap: usize::MAX,
             running: 0,
@@ -1375,16 +1374,17 @@ impl LeafState {
         let Some(leaves) = leaves else {
             return Ok(state);
         };
+        state.consumers.resize_with(graph.nodes.len(), Vec::new);
         if leaves.cap > 0 {
             state.cap = leaves.cap;
         }
         for (leaf, dependencies) in leaves.dependencies.iter().enumerate() {
-            let mut unique: Vec<String> = Vec::new();
+            let mut unique: Vec<usize> = Vec::new();
             // --keep_going: an action planning dropped (its inputs failed,
             // crate::engine) blocks the leaf for good.
             let mut blocked = false;
             for id in dependencies {
-                if !graph.index.contains_key(id) {
+                let Some(&pos) = graph.index.get(id.as_str()) else {
                     if keep_going {
                         blocked = true;
                         continue;
@@ -1392,13 +1392,13 @@ impl LeafState {
                     return Err(format!(
                         "internal error: test action {leaf} depends on unknown action '{id}'"
                     ));
-                }
-                if !unique.contains(id) {
-                    unique.push(id.clone());
+                };
+                if !unique.contains(&pos) {
+                    unique.push(pos);
                 }
             }
-            for id in &unique {
-                state.consumers.entry(id.clone()).or_default().push(leaf);
+            for &pos in &unique {
+                state.consumers[pos].push(leaf);
             }
             if unique.is_empty() && !blocked {
                 state.ready.insert(leaf);
@@ -1410,8 +1410,8 @@ impl LeafState {
     }
 
     /// An action succeeded: the leaves it completes become ready.
-    fn completed(&mut self, id: &str) {
-        if let Some(leaves) = self.consumers.get(id) {
+    fn completed(&mut self, pos: usize) {
+        if let Some(leaves) = self.consumers.get(pos) {
             for &leaf in leaves {
                 self.remaining[leaf] -= 1;
                 if self.remaining[leaf] == 0 {
@@ -1432,6 +1432,7 @@ impl LeafState {
 
 /// [`execute_with`] with leaves: ready leaves go first, and actions and
 /// leaves in flight together never exceed `jobs`.
+#[cfg(test)]
 fn execute_with_leaves<F>(
     cache: &Path,
     nodes: Vec<PlannedAction>,
@@ -1441,6 +1442,25 @@ fn execute_with_leaves<F>(
 ) -> Result<BTreeMap<String, ActionResult>, String>
 where
     F: Fn(&Path, &Action) -> Result<ActionResult, String> + Sync,
+{
+    execute_with_leaves_checked(
+        cache,
+        nodes,
+        jobs,
+        &|cache, action, _| execute(cache, action),
+        leaves,
+    )
+}
+
+fn execute_with_leaves_checked<F>(
+    cache: &Path,
+    nodes: Vec<PlannedAction>,
+    jobs: usize,
+    execute: &F,
+    leaves: Option<&Leaves<'_>>,
+) -> Result<BTreeMap<String, ActionResult>, String>
+where
+    F: Fn(&Path, &Action, bool) -> Result<ActionResult, String> + Sync,
 {
     let KeepGoingOutcome {
         results, errors, ..
@@ -1469,22 +1489,23 @@ fn execute_outcome<F>(
     keep_going: bool,
 ) -> Result<KeepGoingOutcome, String>
 where
-    F: Fn(&Path, &Action) -> Result<ActionResult, String> + Sync,
+    F: Fn(&Path, &Action, bool) -> Result<ActionResult, String> + Sync,
 {
     let mut graph = validate(nodes, jobs)?;
+    let n = graph.nodes.len();
     // Execution roots of this cache are reused while the graph runs
     // (crate::action::StashScope); the stashed ones go when it ends.
     let _stashes = crate::action::StashScope::enter(cache);
-    crate::progress::execution_started(graph.nodes.len());
+    crate::progress::execution_started(n);
     // Infrastructure failures (worker spawn, panics) of a keep-going run.
     let mut fatal: Vec<String> = Vec::new();
     let mut lane = LeafState::new(leaves, &graph, keep_going)?;
     let failed = crate::interrupt::Interrupt::new();
-    let mut results: BTreeMap<String, Arc<ActionResult>> = BTreeMap::new();
+    let mut results: Vec<Option<Arc<ActionResult>>> = vec![None; n];
     let mut errors = BTreeMap::new();
     // --keep_going: the actions that failed or never run because of a
     // failure ([`Graph::failed`]).
-    let mut doomed: BTreeSet<String> = BTreeSet::new();
+    let mut doomed: Vec<bool> = vec![false; n];
     let mut interrupted = 0;
     let (job_sender, job_receiver) = mpsc::channel::<Work>();
     let job_receiver = Mutex::new(job_receiver);
@@ -1492,21 +1513,22 @@ where
     thread::scope(|scope| {
         let mut job_sender = Some(job_sender);
         let mut workers = 0;
-        let mut running = BTreeSet::new();
+        let mut running = vec![false; n];
+        let mut running_count = 0usize;
         loop {
-            while running.len() + lane.running < jobs && !failed.is_set() {
+            while running_count + lane.running < jobs && !failed.is_set() {
                 // A ready leaf first: a test starts as soon as its inputs
                 // exist (it holds no action back: nothing reads its outputs).
                 let leaf = lane.next();
-                let id = match leaf {
+                let pos = match leaf {
                     Some(_) => None,
                     None => match graph.ready.pop_first() {
-                        Some((_, id)) => Some(id),
+                        Some((_, _, pos)) => Some(pos),
                         None => break,
                     },
                 };
                 // Every job in flight has a worker of its own.
-                if workers == running.len() + lane.running {
+                if workers == running_count + lane.running {
                     let done = done_sender.clone();
                     let (receiver, failed) = (&job_receiver, &failed);
                     let spawn = thread::Builder::new().spawn_scoped(scope, move || {
@@ -1546,8 +1568,8 @@ where
                             } else {
                                 failed.fire();
                             }
-                            let key = match (&id, leaf) {
-                                (Some(id), _) => id.clone(),
+                            let key = match (pos, leaf) {
+                                (Some(pos), _) => graph.ids[pos].clone(),
                                 (None, leaf) => format!("test action {}", leaf.unwrap_or(0)),
                             };
                             if keep_going {
@@ -1558,18 +1580,20 @@ where
                         }
                     }
                 }
-                let work = match (id, leaf) {
-                    (Some(id), _) => {
-                        let node = graph.nodes[graph.index[&id]]
-                            .take()
-                            .expect("ready node exists");
+                let work = match (pos, leaf) {
+                    (Some(pos), _) => {
+                        let node = graph.nodes[pos].take().expect("ready node exists");
                         let producers = node
                             .all_dependencies()
-                            .map(|dependency| results.get(dependency.action_id.as_str()).cloned())
+                            .map(|dependency| {
+                                let producer_pos = graph.index[dependency.action_id.as_str()];
+                                results[producer_pos].clone()
+                            })
                             .collect();
-                        running.insert(id.clone());
+                        running[pos] = true;
+                        running_count += 1;
                         Work::Action(Box::new(Job {
-                            id,
+                            pos,
                             node,
                             producers,
                         }))
@@ -1577,7 +1601,14 @@ where
                     (None, Some(leaf)) => {
                         let inputs = lane.dependencies[leaf]
                             .iter()
-                            .map(|id| (id.clone(), Arc::clone(&results[id])))
+                            .map(|&dep_pos| {
+                                (
+                                    graph.ids[dep_pos].clone(),
+                                    Arc::clone(
+                                        results[dep_pos].as_ref().expect("leaf dependency done"),
+                                    ),
+                                )
+                            })
                             .collect();
                         lane.running += 1;
                         Work::Leaf(leaf, inputs)
@@ -1590,42 +1621,42 @@ where
                     .send(work)
                     .expect("workers outlive dispatching");
             }
-            if running.is_empty() && lane.running == 0 {
+            if running_count == 0 && lane.running == 0 {
                 break;
             }
             // Every dispatched job sends one completion, including caught
             // panics and jobs skipped on cancellation.
             match done_receiver.recv().expect("workers send completion") {
                 Done::Action(Completion {
-                    id,
+                    pos,
                     outcome,
                     interrupted: stopped,
                 }) => {
-                    assert!(running.remove(&id), "completion from a running job");
+                    assert!(running[pos], "completion from a running job");
+                    running[pos] = false;
+                    running_count -= 1;
                     interrupted += usize::from(stopped);
                     match outcome {
                         Some(Ok(result)) => {
-                            results.insert(id.clone(), Arc::new(result));
-                            if let Some(children) = graph.consumers.get(&id) {
-                                for child in children {
-                                    let count =
-                                        graph.remaining.get_mut(child).expect("known consumer");
-                                    *count -= 1;
-                                    if *count == 0 {
-                                        let key = graph.ready_key(child);
-                                        graph.ready.insert(key);
-                                    }
+                            results[pos] = Some(Arc::new(result));
+                            let children = &graph.consumers[pos];
+                            for &child in children {
+                                graph.remaining[child] -= 1;
+                                if graph.remaining[child] == 0 {
+                                    let key = graph.ready_key(child);
+                                    graph.ready.insert(key);
                                 }
                             }
-                            lane.completed(&id);
+                            lane.completed(pos);
                         }
                         Some(Err(error)) => {
+                            let id = graph.ids[pos].clone();
                             if keep_going && error.starts_with("worker panicked: ") {
                                 fatal.push(format!("action '{id}': {error}"));
                                 failed.flag().store(true, Ordering::Release);
                             }
                             if keep_going {
-                                graph.failed(&id, &mut doomed);
+                                graph.failed(pos, &mut doomed);
                             }
                             errors.insert(id, error);
                         }
@@ -1656,11 +1687,13 @@ where
         return Err(fatal.join("\n"));
     }
     Ok(KeepGoingOutcome {
-        results: results
+        results: graph
+            .ids
             .into_iter()
-            .map(|(id, result)| {
-                let result = Arc::into_inner(result).expect("workers are joined");
-                (id, result)
+            .zip(results)
+            .filter_map(|(id, result)| {
+                let result = Arc::into_inner(result?).expect("workers are joined");
+                Some((id, result))
             })
             .collect(),
         errors,

@@ -16,6 +16,7 @@
 //! than a Starlark error), the native profile fails with an explicit error
 //! naming the Bazel behaviour; see docs/CC_FEATURES.md.
 
+use crate::fast_hash::FxHashMap;
 use crate::language_modules::failure;
 use allocative::Allocative;
 use starlark::collections::StarlarkHasher;
@@ -26,7 +27,6 @@ use starlark::values::{
     ValueLike, starlark_value,
 };
 use starlark::values::{FrozenHeap, FrozenHeapRef, FrozenValue};
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::{Mutex, OnceLock};
@@ -211,7 +211,7 @@ pub(crate) enum Cached {
 }
 
 /// Dotted-name lookup results of one variables instance.
-pub(crate) type LookupCache = Mutex<HashMap<String, Cached>>;
+pub(crate) type LookupCache = Mutex<FxHashMap<String, Cached>>;
 
 impl<V> fmt::Display for CcVariablesGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -477,10 +477,14 @@ pub(crate) fn as_variable_value<'v>(
     if is_iterable(raw) {
         return Ok(Some(VarValue::Sequence(iterate(raw, eval)?)));
     }
-    if raw.get_type() == "depset" {
-        let to_list = raw.get_attr_error("to_list", eval.heap())?;
-        let list = eval.eval_function(to_list, &[], &[])?;
-        return Ok(Some(VarValue::Sequence(iterate(list, eval)?)));
+    if let Some(depset) = crate::starlark_types::Depset::from_value(raw) {
+        let heap = eval.heap();
+        let values = depset
+            .flatten()
+            .into_iter()
+            .map(|item| item.alloc(heap))
+            .collect();
+        return Ok(Some(VarValue::Sequence(values)));
     }
     if raw.get_type() == "struct" {
         return Ok(Some(VarValue::Structure(raw)));
@@ -704,11 +708,63 @@ impl<'v> Scope<'_, 'v> {
         Ok(self.lookup(name, true, eval)?.expect("throwing lookup"))
     }
 
+    /// Fast availability check for non-dotted variable names without
+    /// flattening depsets or cloning sequence vectors.
+    fn non_structured_available(
+        &self,
+        name: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<bool> {
+        match self {
+            Scope::Root(variables) => {
+                let mut current = Some(*variables);
+                while let Some(value) = current {
+                    let variables = CcVariables::from_value(value).expect("Variables chain");
+                    if let Some(raw) = variables.raw(name) {
+                        if raw.is_none() {
+                            return Ok(false);
+                        }
+                        if raw.unpack_bool().is_some()
+                            || raw.unpack_str().is_some()
+                            || is_iterable(raw)
+                            || crate::starlark_types::Depset::from_value(raw).is_some()
+                            || matches!(raw.get_type(), "File" | "Label" | "struct")
+                        {
+                            return Ok(true);
+                        }
+                        return Ok(as_variable_value(raw, eval)?.is_some());
+                    }
+                    current = variables.parent();
+                }
+                Ok(false)
+            }
+            Scope::Iteration {
+                parent,
+                name: bound,
+                value,
+                ..
+            } => {
+                if *bound != name {
+                    return parent.non_structured_available(name, eval);
+                }
+                match value {
+                    Some(_) => Ok(true),
+                    None => Err(failure(format!(
+                        "{INVALID}: element of sequence variable '{name}' is None (Bazel 9.3 fails with an internal NullPointerException)"
+                    ))),
+                }
+            }
+        }
+    }
+
     pub(crate) fn is_available(
         &self,
         name: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<bool> {
+        if !name.contains('.') {
+            return self.non_structured_available(name, eval);
+        }
         Ok(self.lookup(name, false, eval)?.is_some())
     }
 

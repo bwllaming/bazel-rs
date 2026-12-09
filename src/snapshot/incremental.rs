@@ -821,7 +821,19 @@ pub fn classify_attempt(
         &inputs.recording,
         &crate::snapshot::validate::Environment::new(environment),
     )?;
-    let validated = started.elapsed();
+    classify_attempt_with_changed(inputs, reader, cache, changed, started.elapsed())
+}
+
+/// [`classify_attempt`] reusing `changed` already collected during a
+/// single-pass validation ([`crate::snapshot::validate::validate_or_collect_changes`]).
+pub fn classify_attempt_with_changed(
+    inputs: &crate::snapshot::format::Inputs,
+    reader: &crate::snapshot::store::Reader,
+    cache: &std::path::Path,
+    changed: Vec<usize>,
+    validated: std::time::Duration,
+) -> Result<Classified, String> {
+    let started = std::time::Instant::now();
     let index = reader
         .section(crate::snapshot::format::Section::Index)
         .and_then(decode_index)
@@ -832,7 +844,7 @@ pub fn classify_attempt(
         crate::snapshot::diag::line_fmt(format_args!(
             "PERF-SNAPSHOT incremental classify validate_ms={:.3} index_ms={:.3} classify_ms={:.3} changed={}",
             validated.as_secs_f64() * 1000.0,
-            (decoded - validated).as_secs_f64() * 1000.0,
+            decoded.as_secs_f64() * 1000.0,
             (started.elapsed() - decoded).as_secs_f64() * 1000.0,
             changed.len()
         ));

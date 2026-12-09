@@ -1104,6 +1104,14 @@ pub(crate) struct FeatureConfigurationData {
     enabled_feature_names: Vec<String>,
     enabled_set: HashSet<String>,
     enabled_actions: HashSet<String>,
+    /// Active feature flag sets pre-indexed by action name: ordered
+    /// `(feature_index, flag_set_index)` pairs whose `with_features` are
+    /// satisfied by `enabled_set`.
+    flag_sets_by_action: crate::fast_hash::FxHashMap<String, Vec<(usize, usize)>>,
+    /// Active feature env sets pre-indexed by action name: ordered
+    /// `(feature_index, env_set_index)` pairs whose `with_features` are
+    /// satisfied by `enabled_set`.
+    env_sets_by_action: crate::fast_hash::FxHashMap<String, Vec<(usize, usize)>>,
 }
 
 impl ToolchainData {
@@ -1174,13 +1182,51 @@ impl ToolchainData {
             .filter(|i| enabled[*i])
             .map(|i| self.action_configs[i - feature_count].action_name.clone())
             .collect();
+        let enabled_set: HashSet<String> = enabled_feature_names.iter().cloned().collect();
+        let mut flag_sets_by_action: crate::fast_hash::FxHashMap<String, Vec<(usize, usize)>> =
+            Default::default();
+        let mut env_sets_by_action: crate::fast_hash::FxHashMap<String, Vec<(usize, usize)>> =
+            Default::default();
+        for &feature_index in &enabled_features {
+            let feature = &self.features[feature_index];
+            for (flag_set_index, flag_set) in feature.flag_sets.iter().enumerate() {
+                if !with_features_satisfied(&flag_set.with_features, &enabled_set) {
+                    continue;
+                }
+                for (i, action_name) in flag_set.actions.iter().enumerate() {
+                    if flag_set.actions[..i].contains(action_name) {
+                        continue;
+                    }
+                    flag_sets_by_action
+                        .entry(action_name.clone())
+                        .or_default()
+                        .push((feature_index, flag_set_index));
+                }
+            }
+            for (env_set_index, env_set) in feature.env_sets.iter().enumerate() {
+                if !with_features_satisfied(&env_set.with_features, &enabled_set) {
+                    continue;
+                }
+                for (i, action_name) in env_set.actions.iter().enumerate() {
+                    if env_set.actions[..i].contains(action_name) {
+                        continue;
+                    }
+                    env_sets_by_action
+                        .entry(action_name.clone())
+                        .or_default()
+                        .push((feature_index, env_set_index));
+                }
+            }
+        }
         Ok(FeatureConfigurationData {
             toolchain: Arc::clone(self),
             requested: dedup(requested_features),
-            enabled_set: enabled_feature_names.iter().cloned().collect(),
+            enabled_set,
             enabled_feature_names,
             enabled_features,
             enabled_actions,
+            flag_sets_by_action,
+            env_sets_by_action,
         })
     }
 
@@ -1224,7 +1270,7 @@ impl FeatureConfigurationData {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Vec<(String, Vec<String>)>> {
         let scope = Scope::Root(variables);
-        let mut pairs = Vec::new();
+        let mut pairs = Vec::with_capacity(self.enabled_features.len() + 1);
         let toolchain = &self.toolchain;
         if self.action_is_configured(action) {
             let action_config = toolchain.action_config(action).map_err(failure)?;
@@ -1239,10 +1285,22 @@ impl FeatureConfigurationData {
             )?;
             pairs.push((action_config.action_name.clone(), command_line));
         }
-        for index in &self.enabled_features {
-            let feature = &toolchain.features[*index];
+        let active = self
+            .flag_sets_by_action
+            .get(action)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut cursor = 0;
+        for &index in &self.enabled_features {
+            let feature = &toolchain.features[index];
             let mut command_line = Vec::new();
-            self.expand_flag_sets(&feature.flag_sets, action, &scope, eval, &mut command_line)?;
+            while cursor < active.len() && active[cursor].0 == index {
+                let flag_set = &feature.flag_sets[active[cursor].1];
+                for group in &flag_set.flag_groups {
+                    expand_flag_group(group, &scope, eval, &mut command_line)?;
+                }
+                cursor += 1;
+            }
             pairs.push((feature.name.clone(), command_line));
         }
         Ok(pairs)
@@ -1289,14 +1347,13 @@ impl FeatureConfigurationData {
                 &mut command_line,
             )?;
         }
-        for index in &self.enabled_features {
-            self.expand_flag_sets(
-                &toolchain.features[*index].flag_sets,
-                action,
-                &scope,
-                eval,
-                &mut command_line,
-            )?;
+        if let Some(active) = self.flag_sets_by_action.get(action) {
+            for &(feature_index, flag_set_index) in active {
+                let flag_set = &toolchain.features[feature_index].flag_sets[flag_set_index];
+                for group in &flag_set.flag_groups {
+                    expand_flag_group(group, &scope, eval, &mut command_line)?;
+                }
+            }
         }
         Ok(command_line)
     }
@@ -1310,13 +1367,9 @@ impl FeatureConfigurationData {
     ) -> starlark::Result<Vec<(String, String)>> {
         let scope = Scope::Root(variables);
         let mut environment: Vec<(String, String)> = Vec::new();
-        for index in &self.enabled_features {
-            for env_set in &self.toolchain.features[*index].env_sets {
-                if !env_set.actions.iter().any(|a| a == action)
-                    || !with_features_satisfied(&env_set.with_features, &self.enabled_set)
-                {
-                    continue;
-                }
+        if let Some(active) = self.env_sets_by_action.get(action) {
+            for &(feature_index, env_set_index) in active {
+                let env_set = &self.toolchain.features[feature_index].env_sets[env_set_index];
                 for entry in &env_set.entries {
                     if let Some(value) = expand_env_entry(entry, &scope, eval)? {
                         environment.push((entry.key.clone(), value));
@@ -1576,12 +1629,11 @@ impl<'v> StarlarkValue<'v> for FeatureMethod {
 /// `CcModule.checkPrivateStarlarkificationAllowlist` (CcModule.java:189-192):
 /// `BuiltinRestriction.failIfCalledOutsideDefaultAllowlist` for the caller.
 fn default_allowlist(eval: &Evaluator<'_, '_, '_>) -> starlark::Result<()> {
-    let allowlist: Vec<(String, String)> =
-        crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST
-            .iter()
-            .map(|(repo, prefix)| ((*repo).to_owned(), (*prefix).to_owned()))
-            .collect();
-    crate::cc_common::check_private_api(eval, 0, &allowlist)
+    crate::cc_common::check_private_api(
+        eval,
+        0,
+        &crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST,
+    )
 }
 
 /// `PRIVATE_STARLARKIFICATION_ALLOWLIST` of `@_builtins`
@@ -1736,11 +1788,11 @@ pub(crate) fn call<'v>(
             )?;
             let internal = name.trim_start_matches('_');
             if op == Op::GetToolRequirementForAction {
-                let allowlist: Vec<(String, String)> = BUILTINS_PRIVATE_STARLARKIFICATION_ALLOWLIST
-                    .iter()
-                    .map(|(repo, prefix)| ((*repo).to_owned(), (*prefix).to_owned()))
-                    .collect();
-                crate::cc_common::check_private_api(eval, 0, &allowlist)?;
+                crate::cc_common::check_private_api(
+                    eval,
+                    0,
+                    &BUILTINS_PRIVATE_STARLARKIFICATION_ALLOWLIST,
+                )?;
             }
             let configuration = feature_configuration(internal, bound[0].expect("required"))?;
             let action = string(internal, "action_name", bound[1].expect("required"))?;
@@ -1797,11 +1849,11 @@ pub(crate) fn call<'v>(
         }
         Op::CheckExperimentalCcSharedLibrary => {
             bind_styled(style, name, &[], args, heap)?;
-            let allowlist: Vec<(String, String)> = BUILTINS_PRIVATE_STARLARKIFICATION_ALLOWLIST
-                .iter()
-                .map(|(repo, prefix)| ((*repo).to_owned(), (*prefix).to_owned()))
-                .collect();
-            crate::cc_common::check_private_api(eval, 0, &allowlist)?;
+            crate::cc_common::check_private_api(
+                eval,
+                0,
+                &BUILTINS_PRIVATE_STARLARKIFICATION_ALLOWLIST,
+            )?;
             let semantics = crate::loading::repositories(eval)
                 .map(|repositories| repositories.java_semantics())
                 .unwrap_or_default();

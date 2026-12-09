@@ -1608,7 +1608,7 @@ fn declare_native<'v>(
     }
     let arguments = converted.as_deref().unwrap_or(arguments);
     let instance = crate::native_rules::instantiate(
-        &class,
+        class,
         arguments,
         &context.repositories,
         &context.package_id(),

@@ -959,7 +959,7 @@ fn prerequisite_files<'v, 'a>(
     heap: Heap<'v>,
     prerequisites: impl Iterator<Item = &'a [File]>,
 ) -> Value<'v> {
-    let mut seen = BTreeSet::new();
+    let mut seen: crate::fast_hash::FxHashSet<&'a File> = Default::default();
     let mut files = Vec::new();
     for file in prerequisites.flatten() {
         if seen.insert(file) {
@@ -992,7 +992,7 @@ fn dict_prerequisites<'v, 'a>(
 ) -> anyhow::Result<DictPrerequisites<'v, 'a>> {
     let mut values = BTreeMap::new();
     let mut files = Vec::new();
-    let mut seen_files = BTreeSet::new();
+    let mut seen_files: crate::fast_hash::FxHashSet<&File> = Default::default();
     for label in labels {
         if values.contains_key(label) {
             continue;
@@ -3285,26 +3285,6 @@ fn analyze_inner(
     // actions get (crate::action_env), not a constant.
     Arc::make_mut(&mut surface.config).action_env = target.action_env.clone();
     let surface = Arc::new(surface);
-    // RuleConfiguredTargetBuilder.propagateTransitiveValidationOutputGroups
-    // (:366-382): only rules defined under BuiltinRestriction's
-    // INTERNAL_STARLARK_API_ALLOWLIST may return `_validation_transitive`.
-    let transitive_validation_owner = {
-        let environment = &invocation.declaration.definition_environment_label;
-        let allowed = crate::label::Label::parse_canonical(environment).is_ok_and(|label| {
-            let main_mapping = repositories.mapping("").ok();
-            crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST
-                .iter()
-                .any(|(apparent, prefix)| {
-                    crate::cc_common::allowlist_allows(
-                        &label,
-                        |name| main_mapping.as_ref().and_then(|m| m.get(name).cloned()),
-                        apparent,
-                        prefix,
-                    )
-                })
-        });
-        (environment.clone(), allowed)
-    };
     let context = Context {
         action_env: target.action_env.clone(),
         label: rule.label.clone(),
@@ -3629,13 +3609,31 @@ fn analyze_inner(
                 .iter()
                 .position(|(name, _)| name == crate::output_group_info::VALIDATION_TRANSITIVE)
             {
-                let (owner, allowed) = &transitive_validation_owner;
+                // RuleConfiguredTargetBuilder.propagateTransitiveValidationOutputGroups
+                // (:366-382): only rules defined under BuiltinRestriction's
+                // INTERNAL_STARLARK_API_ALLOWLIST may return `_validation_transitive`.
+                let owner = &invocation.declaration.definition_environment_label;
+                let parsed_owner = crate::label::Label::parse_canonical(owner).ok();
+                let allowed = parsed_owner.as_ref().is_some_and(|label| {
+                    let main_mapping = repositories.mapping("").ok();
+                    crate::subrule_fragments::INTERNAL_STARLARK_API_ALLOWLIST
+                        .iter()
+                        .any(|(apparent, prefix)| {
+                            crate::cc_common::allowlist_allows(
+                                label,
+                                |name| main_mapping.as_ref().and_then(|m| m.get(name).cloned()),
+                                apparent,
+                                prefix,
+                            )
+                        })
+                });
                 ensure!(
-                    *allowed,
+                    allowed,
                     "{} cannot access the _transitive_validation private API",
-                    crate::label::Label::parse_canonical(owner)
-                        .map(|label| crate::rule_declarations::canonical_form(&label))
-                        .unwrap_or_else(|_| owner.clone())
+                    parsed_owner
+                        .as_ref()
+                        .map(crate::rule_declarations::canonical_form)
+                        .unwrap_or_else(|| owner.clone())
                 );
                 let (_, transitive) = groups.remove(index);
                 crate::output_group_info::add_group(

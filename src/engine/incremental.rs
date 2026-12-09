@@ -1277,7 +1277,7 @@ impl Engine {
             !tracker.taken,
             "internal error: an incremental index of a tracker whose records moved to an earlier index"
         );
-        Some(build_index(tracker, &self.packages, inputs, labels))
+        Some(build_index(tracker, &self.packages, inputs, labels, false))
     }
 
     /// [`Self::incremental_index`] on a thread of its own (snapshot-miss2:
@@ -1303,7 +1303,7 @@ impl Engine {
         let packages = self.packages.clone();
         let labels = labels.to_vec();
         Some(std::thread::spawn(move || {
-            Some(build_index(&mut tracker, &packages, inputs, &labels))
+            Some(build_index(&mut tracker, &packages, inputs, &labels, true))
         }))
     }
 
@@ -1354,11 +1354,15 @@ pub(super) struct IndexInputs {
 }
 
 /// The incremental index of `tracker`'s records (docs/INCREMENTAL_ANALYSIS.md).
+/// When `consume` is true (the production [`Engine::incremental_index_later`]
+/// path), large tracker collections are moved into the [`Index`] instead of
+/// cloned and auxiliary lookup tables are freed early.
 fn build_index(
     tracker: &mut Tracker,
     all_packages: &BTreeMap<PackageId, Arc<Package>>,
     inputs: IndexInputs,
     labels: &[Label],
+    consume: bool,
 ) -> Index {
     {
         // Every loaded package has a record (fingerprints of the main
@@ -1382,40 +1386,6 @@ fn build_index(
             })
             .collect();
         let fingerprints = fingerprints(&main);
-        let mut packages: Vec<IndexPackage> = tracker
-            .packages
-            .iter()
-            .map(|record| {
-                let id = record.id.clone().unwrap_or_else(|| PackageId {
-                    repository: String::new(),
-                    package: String::new(),
-                });
-                IndexPackage {
-                    repository: id.repository,
-                    package: id.package,
-                    global: record.global,
-                    why: record.why.clone(),
-                    pattern: record.pattern,
-                    printed: record.printed,
-                    loaded: false,
-                    fingerprint: None,
-                    loads: Vec::new(),
-                }
-            })
-            .collect();
-        for (index, fingerprint) in fingerprints {
-            packages[index as usize].fingerprint = Some(fingerprint);
-        }
-        for package in &loaded {
-            if let Some(id) = tracker.package_ids.get(package) {
-                packages[*id as usize].loaded = true;
-            }
-        }
-        let mut accesses: Vec<(u32, u32)> = tracker.accesses.iter().copied().collect();
-        accesses.sort_unstable();
-        let mut label_accesses: Vec<(u32, u32, String)> =
-            tracker.label_accesses.iter().cloned().collect();
-        label_accesses.sort_unstable();
         let package_loads: Vec<(u32, Vec<Label>)> = tracker
             .packages
             .iter()
@@ -1425,22 +1395,90 @@ fn build_index(
                 Some((index as u32, package.direct_loads.clone()))
             })
             .collect();
-        let keys: Vec<(u32, Label)> = tracker
-            .keys
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, config, _, _))| config.is_some())
-            .map(|(index, (label, _, _, _))| (index as u32, label.clone()))
-            .collect();
-        let graph = module_graph(all_packages);
-        let rules = rule_modules(all_packages, &keys);
-        let mut index = Index {
-            main_root: inputs.main_root,
-            repository_inputs: inputs.repository_inputs,
-            repository_roots: inputs.repository_roots,
-            top: inputs.top,
-            labels: labels.to_vec(),
-            keys: tracker
+        let mut packages: Vec<IndexPackage> = if consume {
+            std::mem::take(&mut tracker.packages)
+                .into_iter()
+                .map(|record| {
+                    let id = record.id.unwrap_or_else(|| PackageId {
+                        repository: String::new(),
+                        package: String::new(),
+                    });
+                    IndexPackage {
+                        repository: id.repository,
+                        package: id.package,
+                        global: record.global,
+                        why: record.why,
+                        pattern: record.pattern,
+                        printed: record.printed,
+                        loaded: false,
+                        fingerprint: None,
+                        loads: Vec::new(),
+                    }
+                })
+                .collect()
+        } else {
+            tracker
+                .packages
+                .iter()
+                .map(|record| {
+                    let id = record.id.clone().unwrap_or_else(|| PackageId {
+                        repository: String::new(),
+                        package: String::new(),
+                    });
+                    IndexPackage {
+                        repository: id.repository,
+                        package: id.package,
+                        global: record.global,
+                        why: record.why.clone(),
+                        pattern: record.pattern,
+                        printed: record.printed,
+                        loaded: false,
+                        fingerprint: None,
+                        loads: Vec::new(),
+                    }
+                })
+                .collect()
+        };
+        for (index, fingerprint) in fingerprints {
+            packages[index as usize].fingerprint = Some(fingerprint);
+        }
+        for package in &loaded {
+            if let Some(id) = tracker.package_ids.get(package) {
+                packages[*id as usize].loaded = true;
+            }
+        }
+        if consume {
+            tracker.key_ids = KeyIndex::default();
+            tracker.edge_set = FxHashSet::default();
+            tracker.package_ids = Default::default();
+            tracker.requested = HashSet::new();
+        }
+        let mut accesses: Vec<(u32, u32)> = if consume {
+            std::mem::take(&mut tracker.accesses).into_iter().collect()
+        } else {
+            tracker.accesses.iter().copied().collect()
+        };
+        accesses.sort_unstable();
+        let mut label_accesses: Vec<(u32, u32, String)> = if consume {
+            std::mem::take(&mut tracker.label_accesses)
+                .into_iter()
+                .collect()
+        } else {
+            tracker.label_accesses.iter().cloned().collect()
+        };
+        label_accesses.sort_unstable();
+        let index_keys: Vec<IndexKey> = if consume {
+            std::mem::take(&mut tracker.keys)
+                .into_iter()
+                .map(|(label, config, apply, exec_platform)| IndexKey {
+                    label,
+                    config: config.map(|config| config.bytes()),
+                    apply,
+                    exec_platform: exec_platform.map(|platform| platform.label()),
+                })
+                .collect()
+        } else {
+            tracker
                 .keys
                 .iter()
                 .map(|(label, config, apply, exec_platform)| IndexKey {
@@ -1449,45 +1487,121 @@ fn build_index(
                     apply: *apply,
                     exec_platform: exec_platform.map(|platform| platform.label()),
                 })
-                .collect(),
-            edges: tracker.edges.clone(),
-            accesses,
-            label_accesses,
-            packages,
-            roots: tracker.roots.clone(),
-            shared: tracker.shared_keys.iter().copied().collect(),
-            printed: tracker.printed_keys.iter().copied().collect(),
-            aspects: tracker.aspects.iter().cloned().collect(),
-            modules: Vec::new(),
-            rule_modules: Vec::new(),
-            planned: {
-                let mut planned: Vec<(u32, u32, u32)> = tracker
+                .collect()
+        };
+        let edges = if consume {
+            std::mem::take(&mut tracker.edges)
+        } else {
+            tracker.edges.clone()
+        };
+        let roots = if consume {
+            std::mem::take(&mut tracker.roots)
+        } else {
+            tracker.roots.clone()
+        };
+        let shared: Vec<u32> = if consume {
+            std::mem::take(&mut tracker.shared_keys)
+                .into_iter()
+                .collect()
+        } else {
+            tracker.shared_keys.iter().copied().collect()
+        };
+        let printed: Vec<u32> = if consume {
+            std::mem::take(&mut tracker.printed_keys)
+                .into_iter()
+                .collect()
+        } else {
+            tracker.printed_keys.iter().copied().collect()
+        };
+        let aspects: Vec<(u32, String)> = if consume {
+            std::mem::take(&mut tracker.aspects).into_iter().collect()
+        } else {
+            tracker.aspects.iter().cloned().collect()
+        };
+        let planned = {
+            let mut planned: Vec<(u32, u32, u32)> = if consume {
+                std::mem::take(&mut tracker.planned)
+                    .into_iter()
+                    .filter(|(_, (_, position))| *position != u32::MAX)
+                    .map(|(key, (entry, position))| (key, entry, position))
+                    .collect()
+            } else {
+                tracker
                     .planned
                     .iter()
                     .filter(|(_, (_, position))| *position != u32::MAX)
                     .map(|(key, (entry, position))| (*key, *entry, *position))
-                    .collect();
-                planned.sort_unstable();
-                planned
-            },
-            root_entries: if tracker.root_entries.len() == labels.len() + 1 {
-                tracker.root_entries.clone()
+                    .collect()
+            };
+            planned.sort_unstable();
+            planned
+        };
+        let root_entries = if tracker.root_entries.len() == labels.len() + 1 {
+            if consume {
+                std::mem::take(&mut tracker.root_entries)
             } else {
-                Vec::new()
-            },
-            demand: tracker.demand.clone(),
-            patterns: (tracker.patterns_simple == Some(true))
-                .then(|| tracker.covered.iter().copied().collect()),
-            suite_packages: tracker.suite_packages.iter().copied().collect(),
-            costs: {
-                let mut costs: Vec<(u32, u32)> = tracker
+                tracker.root_entries.clone()
+            }
+        } else {
+            Vec::new()
+        };
+        let demand = if consume {
+            std::mem::take(&mut tracker.demand)
+        } else {
+            tracker.demand.clone()
+        };
+        let patterns = (tracker.patterns_simple == Some(true)).then(|| {
+            if consume {
+                std::mem::take(&mut tracker.covered).into_iter().collect()
+            } else {
+                tracker.covered.iter().copied().collect()
+            }
+        });
+        let suite_packages: Vec<u32> = if consume {
+            std::mem::take(&mut tracker.suite_packages)
+                .into_iter()
+                .collect()
+        } else {
+            tracker.suite_packages.iter().copied().collect()
+        };
+        let costs = {
+            let mut costs: Vec<(u32, u32)> = if consume {
+                std::mem::take(&mut tracker.costs).into_iter().collect()
+            } else {
+                tracker
                     .costs
                     .iter()
                     .map(|(key, cost)| (*key, *cost))
-                    .collect();
-                costs.sort_unstable();
-                costs
-            },
+                    .collect()
+            };
+            costs.sort_unstable();
+            costs
+        };
+        let graph = module_graph(all_packages);
+        let rules = rule_modules_from_index_keys(all_packages, &index_keys);
+        let mut index = Index {
+            main_root: inputs.main_root,
+            repository_inputs: inputs.repository_inputs,
+            repository_roots: inputs.repository_roots,
+            top: inputs.top,
+            labels: labels.to_vec(),
+            keys: index_keys,
+            edges,
+            accesses,
+            label_accesses,
+            packages,
+            roots,
+            shared,
+            printed,
+            aspects,
+            modules: Vec::new(),
+            rule_modules: Vec::new(),
+            planned,
+            root_entries,
+            demand,
+            patterns,
+            suite_packages,
+            costs,
         };
         crate::snapshot::incremental::set_modules(&mut index, &graph, &package_loads, &rules);
         index
@@ -1737,7 +1851,26 @@ fn shared_kind(rule: &Rule) -> bool {
 /// depends on.
 pub(crate) fn fingerprint(package: &Package) -> Fingerprint {
     use std::fmt::Write as _;
-    let mut text = String::new();
+
+    struct Blake3Fmt(blake3::Hasher);
+    impl std::fmt::Write for Blake3Fmt {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.update(s.as_bytes());
+            Ok(())
+        }
+    }
+
+    struct DualBlake3Fmt<'a>(&'a mut blake3::Hasher, blake3::Hasher);
+    impl std::fmt::Write for DualBlake3Fmt<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let bytes = s.as_bytes();
+            self.0.update(bytes);
+            self.1.update(bytes);
+            Ok(())
+        }
+    }
+
+    let mut text = Blake3Fmt(blake3::Hasher::new());
     let _ = write!(
         text,
         "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
@@ -1751,14 +1884,13 @@ pub(crate) fn fingerprint(package: &Package) -> Fingerprint {
     );
     // Appended only when set: existing fingerprints stay unchanged.
     if package.no_implicit_file_export {
-        text.push_str("|no_implicit_file_export");
+        text.0.update(b"|no_implicit_file_export");
     }
-    let package_digest = *blake3::hash(text.as_bytes()).as_bytes();
-    let mut rules_summary = String::new();
+    let package_digest = *text.0.finalize().as_bytes();
+    let mut rules_summary = Blake3Fmt(blake3::Hasher::new());
     let mut shared_kinds = false;
-    let mut targets: Vec<(String, [u8; 16])> = Vec::new();
+    let mut targets: Vec<(String, [u8; 16])> = Vec::with_capacity(package.rules.len());
     for (label, rule) in package.rules.iter() {
-        let start = text.len();
         let custom = rule.custom.as_ref().map(|custom| {
             (
                 &custom.attrs,
@@ -1767,8 +1899,9 @@ pub(crate) fn fingerprint(package: &Package) -> Fingerprint {
                 custom.transitions.keys().collect::<Vec<_>>(),
             )
         });
+        let mut dual = DualBlake3Fmt(&mut text.0, blake3::Hasher::new());
         let _ = write!(
-            text,
+            dual,
             "\n{label}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             rule.kind,
             rule.srcs,
@@ -1787,7 +1920,7 @@ pub(crate) fn fingerprint(package: &Package) -> Fingerprint {
         );
         // The rule's own digest, for its name and each of its outputs.
         let mut digest = [0u8; 16];
-        digest.copy_from_slice(&blake3::hash(&text.as_bytes()[start..]).as_bytes()[..16]);
+        digest.copy_from_slice(&dual.1.finalize().as_bytes()[..16]);
         targets.push((rule.label.name.to_string(), digest));
         for out in &rule.outs {
             targets.push((out.clone(), digest));
@@ -1840,8 +1973,8 @@ pub(crate) fn fingerprint(package: &Package) -> Fingerprint {
     }
     targets.sort();
     Fingerprint {
-        digest: *blake3::hash(text.as_bytes()).as_bytes(),
-        summary: *blake3::hash(rules_summary.as_bytes()).as_bytes(),
+        digest: *text.0.finalize().as_bytes(),
+        summary: *rules_summary.0.finalize().as_bytes(),
         shared_kinds,
         package: package_digest,
         targets,
@@ -1869,6 +2002,70 @@ fn module_graph(
     graph.definitions = crate::loading::definition_modules().into_iter().collect();
     graph.code = crate::snapshot::incremental::module_code();
     graph
+}
+
+/// [`rule_modules`] directly from [`IndexKey`]s without cloning every label.
+fn rule_modules_from_index_keys(
+    packages: &BTreeMap<PackageId, Arc<Package>>,
+    keys: &[IndexKey],
+) -> Vec<(u32, Vec<Label>)> {
+    const CHUNK: usize = 16 * 1024;
+    let slice_work = |base: usize, slice: &[IndexKey]| {
+        let mut parsed: FxHashMap<&str, Label> = FxHashMap::default();
+        let mut by_package: FxHashMap<(&str, &str), Option<&Arc<Package>>> = FxHashMap::default();
+        slice
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, entry)| {
+                entry.config?;
+                let label = &entry.label;
+                let package = *by_package
+                    .entry((label.repository.as_str(), label.package.as_str()))
+                    .or_insert_with(|| packages.get(&label.package_id()));
+                let rule = package?.rules.get(label)?;
+                let custom = rule.custom.as_ref()?;
+                let modules = [
+                    &custom.declaration.definition_label,
+                    &custom.declaration.definition_environment_label,
+                ]
+                .into_iter()
+                .map(|text| {
+                    parsed
+                        .entry(text.as_str())
+                        .or_insert_with(|| {
+                            Label::parse_canonical(text).unwrap_or_else(|_| {
+                                crate::snapshot::incremental::unattributed_module()
+                            })
+                        })
+                        .clone()
+                })
+                .collect();
+                Some(((base + offset) as u32, modules))
+            })
+            .collect::<Vec<_>>()
+    };
+    if keys.len() <= CHUNK {
+        return slice_work(0, keys);
+    }
+    let threads = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let chunk = keys.len().div_ceil(threads).max(CHUNK);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = keys
+            .chunks(chunk)
+            .enumerate()
+            .map(|(i, slice)| {
+                let base = i * chunk;
+                scope.spawn(move || slice_work(base, slice))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("rule_modules panicked"))
+            .collect()
+    })
 }
 
 /// The modules defining the rules of `keys` (loaded packages only): the

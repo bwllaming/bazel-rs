@@ -102,7 +102,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -1448,6 +1448,10 @@ impl<T: Default> Shards<T> {
         &self.0[(hash % SHARDS as u64) as usize]
     }
 
+    fn of_hash(&self, hash: u64) -> &RwLock<T> {
+        &self.0[crate::fast_hash::shard_of(hash, SHARDS)]
+    }
+
     fn all(&self) -> impl Iterator<Item = &RwLock<T>> {
         self.0.iter()
     }
@@ -1678,9 +1682,9 @@ fn owned_no_linked_ancestor(
 /// ancestors each). A directory replaced by a symlink while the command
 /// runs, after this first look, is not re-detected by the command; inputs
 /// are still read (and staged) by their own lstat and digest.
-fn source_directories() -> &'static RwLock<FxHashSet<PathBuf>> {
-    static MEMO: OnceLock<RwLock<FxHashSet<PathBuf>>> = OnceLock::new();
-    MEMO.get_or_init(|| RwLock::new(FxHashSet::default()))
+fn source_directories() -> &'static Shards<FxHashSet<PathBuf>> {
+    static MEMO: OnceLock<Shards<FxHashSet<PathBuf>>> = OnceLock::new();
+    MEMO.get_or_init(Shards::new)
 }
 
 /// The memoized [`no_linked_ancestor`] of a [`plain`] path outside the cache
@@ -1696,6 +1700,7 @@ fn source_no_linked_ancestor(path: &Path, leaf: Option<fs::Metadata>) -> Option<
     let parent = path.parent()?;
     let verified = |directory: &Path| {
         source_directories()
+            .of(directory)
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(directory)
@@ -1713,9 +1718,10 @@ fn source_no_linked_ancestor(path: &Path, leaf: Option<fs::Metadata>) -> Option<
                 return None;
             }
             let mut memo = source_directories()
+                .of(&prefix)
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            if memo.len() >= DIRECTORY_MEMO_LIMIT {
+            if memo.len() >= DIRECTORY_MEMO_LIMIT / SHARDS {
                 memo.clear();
             }
             memo.insert(prefix.clone());
@@ -1845,55 +1851,55 @@ fn file_key(metadata: &fs::Metadata, owned: bool) -> FileKey {
     }
 }
 
-/// The per-process digest memo. It answers only for a file state this
-/// process observed (or produced), never for another file that merely
-/// shows the same stat: a file deleted and replaced by one of the same size
-/// inside one timestamp tick usually passes its inode number on at once
-/// (always on overlayfs), with identical timestamps, birth time included.
-#[derive(Default)]
+/// Sharded per-process digest memo: lookups and insertions touch only one of
+/// [`SHARDS`] shards instead of contending on a single global `RwLock`.
 struct DigestMemo {
     /// States read when they were settled ([`settled`]): no file created
     /// or changed after that read can show such a state again, so it names
     /// one inode with one content for good and answers for every path of
     /// that inode (a published output and its blob).
-    settled: HashMap<FileKey, Sha256Digest>,
+    settled: Shards<FxHashMap<FileKey, Sha256Digest>>,
     /// By path, racy states whose content this process established on that
     /// very path ([`remember_produced`]): a store blob it validated or
-    /// created (the name is the content's digest; this process removes an
-    /// invalid blob and only ever creates valid ones) and a published output
-    /// it linked to such a blob. They answer for that path only, and
-    /// whenever this process removes or replaces the path it forgets them
-    /// ([`forget_produced`], [`forget_published`]).
-    produced: HashMap<PathBuf, (FileKey, Sha256Digest)>,
+    /// created and a published output it linked to such a blob.
+    produced: Shards<FxHashMap<PathBuf, (FileKey, Sha256Digest)>>,
     /// The produced paths below each action entry (`actions/<key>`).
-    entries: HashMap<PathBuf, Vec<PathBuf>>,
+    entries: Shards<FxHashMap<PathBuf, Vec<PathBuf>>>,
 }
 
-/// The digest memo; lookups (most calls of a warm build, from every worker
-/// at once) share it ([`digest_memo_read`]).
-fn digest_memo_lock() -> &'static RwLock<DigestMemo> {
-    static MEMO: OnceLock<RwLock<DigestMemo>> = OnceLock::new();
-    MEMO.get_or_init(|| RwLock::new(DigestMemo::default()))
+fn file_key_hash(key: &FileKey) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = crate::fast_hash::FxHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
-fn digest_memo() -> std::sync::RwLockWriteGuard<'static, DigestMemo> {
-    digest_memo_lock()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-fn digest_memo_read() -> std::sync::RwLockReadGuard<'static, DigestMemo> {
-    digest_memo_lock().read().unwrap_or_else(|e| e.into_inner())
+fn digest_memo() -> &'static DigestMemo {
+    static MEMO: OnceLock<DigestMemo> = OnceLock::new();
+    MEMO.get_or_init(|| DigestMemo {
+        settled: Shards::new(),
+        produced: Shards::new(),
+        entries: Shards::new(),
+    })
 }
 
 /// The digest this process knows for `path` in the state `key`, and
 /// whether it knows it from a settled state.
 fn memoized(path: &Path, key: &FileKey) -> Option<(Sha256Digest, bool)> {
-    let memo = digest_memo_read();
-    if let Some(digest) = memo.settled.get(key) {
+    let memo = digest_memo();
+    if let Some(digest) = memo
+        .settled
+        .of_hash(file_key_hash(key))
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+    {
         return Some((*digest, true));
     }
     memo.produced
+        .of(path)
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
         .get(path)
         .filter(|(state, _)| state == key)
         .map(|(_, digest)| (*digest, false))
@@ -1905,29 +1911,43 @@ fn memoized_digest(path: &Path, key: &FileKey) -> Option<Sha256Digest> {
 
 /// Remember the digest of a settled state ([`DigestMemo::settled`]).
 fn remember_settled(key: FileKey, digest: Sha256Digest) {
-    let mut memo = digest_memo();
-    if memo.settled.len() >= DIGEST_MEMO_LIMIT {
-        memo.settled.clear();
+    let mut shard = digest_memo()
+        .settled
+        .of_hash(file_key_hash(&key))
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if shard.len() >= DIGEST_MEMO_LIMIT / SHARDS {
+        shard.clear();
     }
-    memo.settled.insert(key, digest);
+    shard.insert(key, digest);
 }
 
 /// Remember that `path` — a store blob this process validated or created,
 /// or (`entry`: its action entry) a published output it linked to such a
 /// blob — has `digest` in the state `key` ([`DigestMemo::produced`]).
 fn remember_produced(path: &Path, key: FileKey, digest: Sha256Digest, entry: Option<&Path>) {
-    let mut memo = digest_memo();
-    if memo.produced.len() >= DIGEST_MEMO_LIMIT && !memo.produced.contains_key(path) {
-        memo.produced.clear();
-        memo.entries.clear();
-    }
-    if memo
-        .produced
-        .insert(path.to_path_buf(), (key, digest))
-        .is_none()
-        && let Some(entry) = entry
-    {
-        memo.entries
+    let memo = digest_memo();
+    let inserted = {
+        let mut shard = memo
+            .produced
+            .of(path)
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if shard.len() >= DIGEST_MEMO_LIMIT / SHARDS && !shard.contains_key(path) {
+            shard.clear();
+        }
+        shard.insert(path.to_path_buf(), (key, digest)).is_none()
+    };
+    if inserted && let Some(entry) = entry {
+        let mut entries = memo
+            .entries
+            .of(entry)
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if entries.len() >= DIGEST_MEMO_LIMIT / SHARDS && !entries.contains_key(entry) {
+            entries.clear();
+        }
+        entries
             .entry(entry.to_path_buf())
             .or_default()
             .push(path.to_path_buf());
@@ -1938,7 +1958,12 @@ fn remember_produced(path: &Path, key: FileKey, digest: Sha256Digest, entry: Opt
 /// blob): forget what it knew of the file there, also its not yet saved
 /// persistent record and its file memo entry.
 fn forget_produced(path: &Path) {
-    digest_memo().produced.remove(path);
+    digest_memo()
+        .produced
+        .of(path)
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(path);
     if let Some(table) = digest_table() {
         table.forget(path);
     }
@@ -1953,14 +1978,24 @@ fn forget_produced(path: &Path) {
 /// (`actions/<key>`, to publish it again): forget the published outputs it
 /// produced below it, also their not yet saved persistent records.
 fn forget_published(entry: &Path) {
-    let paths = {
-        let mut memo = digest_memo();
-        let paths = memo.entries.remove(entry).unwrap_or_default();
-        for path in &paths {
-            memo.produced.remove(path);
-        }
-        paths
-    };
+    let memo = digest_memo();
+    let paths = memo
+        .entries
+        .of(entry)
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(entry)
+        .unwrap_or_default();
+    if paths.is_empty() {
+        return;
+    }
+    for path in &paths {
+        memo.produced
+            .of(path)
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+    }
     if let Some(table) = digest_table() {
         for path in &paths {
             table.forget(path);
@@ -2009,6 +2044,114 @@ const LINKED_READ_ATTEMPTS: u32 = 10;
 /// which the change time stayed put gives a digest: an in-place rewrite that
 /// restored the size and modification time is read again, never taken for
 /// the old content.
+/// Lightweight stat snapshot populated from a single `statx` syscall on Linux
+/// (or from `fs::Metadata` elsewhere), avoiding `openat(O_PATH)` + `fstat` +
+/// `close` triples on hot staging and blob validation paths.
+#[derive(Clone, Copy)]
+struct EntryMeta {
+    is_file: bool,
+    mode: u32,
+    device: u64,
+    inode: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    btime: Option<(i64, i64)>,
+}
+
+impl EntryMeta {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            is_file: metadata.is_file(),
+            mode: metadata.permissions().mode() & 0o7777,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            mtime: (metadata.mtime(), metadata.mtime_nsec()),
+            ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            btime: birth_time(metadata),
+        }
+    }
+
+    fn file_key(&self, owned: bool) -> FileKey {
+        FileKey {
+            owned,
+            device: self.device,
+            inode: self.inode,
+            size: self.size,
+            mtime: self.mtime,
+            ctime: if owned {
+                self.btime.unwrap_or((0, 0))
+            } else {
+                self.ctime
+            },
+        }
+    }
+
+    fn inode_state(&self) -> InodeState {
+        InodeState {
+            inode: self.inode,
+            size: self.size,
+            mtime: self.mtime,
+            mode: self.mode,
+        }
+    }
+
+    fn digest_key(&self, owned: bool) -> Option<crate::digest_memo::Key> {
+        crate::digest_memo::Key::of_fields(
+            self.device,
+            self.inode,
+            self.size,
+            self.mtime,
+            self.ctime,
+            self.btime,
+            owned,
+        )
+    }
+
+    fn settled(&self, start: SystemTime, owned: bool) -> bool {
+        crate::digest_memo::settled_fields(self.mtime, self.ctime, self.btime, start, owned)
+    }
+
+    fn modified_before_margin(&self, start: SystemTime) -> bool {
+        u64::try_from(self.mtime.0)
+            .ok()
+            .and_then(|seconds| {
+                SystemTime::UNIX_EPOCH.checked_add(Duration::new(
+                    seconds,
+                    u32::try_from(self.mtime.1.clamp(0, 999_999_999)).unwrap_or(0),
+                ))
+            })
+            .and_then(|time| time.checked_add(crate::digest_memo::RACY_MARGIN))
+            .is_some_and(|time| time <= start)
+    }
+}
+
+fn hash_linked_file_meta(
+    path: &Path,
+    metadata: EntryMeta,
+) -> Result<(Sha256Digest, EntryMeta), String> {
+    let mut before = metadata;
+    let mut attempts = 1;
+    loop {
+        match hash_file_from_meta(path, before, false, false) {
+            Err(error)
+                if error.ends_with(CHANGED_WHILE_READ) && attempts < LINKED_READ_ATTEMPTS =>
+            {
+                let now = EntryMeta::from_metadata(
+                    &fs::symlink_metadata(path).map_err(|e| io_error("cannot inspect", path, e))?,
+                );
+                if now.device != before.device || now.inode_state() != before.inode_state() {
+                    return Err(error);
+                }
+                attempts += 1;
+                before = now;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn hash_linked_file(
     path: &Path,
     metadata: fs::Metadata,
@@ -2101,15 +2244,27 @@ fn hash_file_from(
     owned: bool,
     publishing: bool,
 ) -> Result<(Sha256Digest, fs::Metadata), String> {
-    let key = file_key(&before, owned);
+    let meta = EntryMeta::from_metadata(&before);
+    let (digest, _) = hash_file_from_meta(path, meta, owned, publishing)?;
+    Ok((digest, before))
+}
+
+fn hash_file_from_meta(
+    path: &Path,
+    before: EntryMeta,
+    owned: bool,
+    publishing: bool,
+) -> Result<(Sha256Digest, EntryMeta), String> {
+    thread_local! {
+        /// Reusable read scratch buffer per worker thread, avoiding a heap
+        /// allocation + zero-fill on every hashed file.
+        static HASH_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = before.file_key(owned);
     // (table, its key, whether `path` is a repository tree file).
     let table = digest_table().filter(|_| !publishing).and_then(|table| {
         let tree = owned && table.area(path) == crate::digest_memo::Area::Tree;
-        Some((
-            table,
-            crate::digest_memo::Key::of(&before, owned && !tree)?,
-            tree,
-        ))
+        Some((table, before.digest_key(owned && !tree)?, tree))
     });
     if let Some((digest, settled_state)) = memoized(path, &key) {
         // A settled state this process read, maybe through another path (a
@@ -2128,31 +2283,36 @@ fn hash_file_from(
         // A record of this path in exactly this state. It answers for other
         // paths of the inode only once the state is settled.
         let digest = Sha256Digest(sha256);
-        if settled(&before, SystemTime::now(), owned) {
+        if before.settled(SystemTime::now(), owned) {
             remember_settled(key, digest);
         }
         return Ok((digest, before));
     }
-    crate::digest_memo::count_hashed(crate::digest_memo::Use::Action, before.size());
+    crate::digest_memo::count_hashed(crate::digest_memo::Use::Action, before.size);
     let start = SystemTime::now();
     let mut file =
         crate::fd_budget::open_reader(path).map_err(|e| io_error("cannot read", path, e))?;
     let mut hash = Sha256::new();
-    // No larger than the file needs (plus one byte to see its end): a fresh
-    // zeroed BUFFER_BYTES buffer per small file costs more than hashing it.
-    let capacity = usize::try_from(before.size()).map_or(BUFFER_BYTES, |size| {
+    let capacity = usize::try_from(before.size).map_or(BUFFER_BYTES, |size| {
         size.saturating_add(1).min(BUFFER_BYTES)
     });
-    let mut buffer = vec![0; capacity];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|e| io_error("cannot read", path, e))?;
-        if count == 0 {
-            break;
+    HASH_BUF.with(|buf| -> Result<(), String> {
+        let mut buffer = buf.borrow_mut();
+        if buffer.len() < capacity {
+            buffer.resize(capacity, 0);
         }
-        hash.update(&buffer[..count]);
-    }
+        let slice = &mut buffer[..capacity];
+        loop {
+            let count = file
+                .read(slice)
+                .map_err(|e| io_error("cannot read", path, e))?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&slice[..count]);
+        }
+        Ok(())
+    })?;
     #[cfg(test)]
     READ_HOOK.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -2282,23 +2442,32 @@ fn remember_published(cas: &Path, entry: &Path, path: &Path, input: &Input) {
 /// every path of its inode, a racy one by this path only
 /// ([`DigestMemo::produced`]); and in the persistent memo (trusted: derived
 /// from what this process knows; it never causes a save by itself).
+fn remember_owned_meta(
+    path: &Path,
+    metadata: &EntryMeta,
+    digest: Sha256Digest,
+    entry: Option<&Path>,
+) {
+    let key = metadata.file_key(true);
+    if metadata.settled(SystemTime::now(), true) {
+        remember_settled(key, digest);
+    } else {
+        remember_produced(path, key, digest, entry);
+    }
+    if let Some(table) = digest_table()
+        && let Some(table_key) = metadata.digest_key(true)
+    {
+        table.remember(path, table_key, digest.0, true);
+    }
+}
+
 fn remember_owned(
     path: &Path,
     metadata: &fs::Metadata,
     digest: Sha256Digest,
     entry: Option<&Path>,
 ) {
-    let key = file_key(metadata, true);
-    if settled(metadata, SystemTime::now(), true) {
-        remember_settled(key, digest);
-    } else {
-        remember_produced(path, key, digest, entry);
-    }
-    if let Some(table) = digest_table()
-        && let Some(table_key) = crate::digest_memo::Key::of(metadata, true)
-    {
-        table.remember(path, table_key, digest.0, true);
-    }
+    remember_owned_meta(path, &EntryMeta::from_metadata(metadata), digest, entry);
 }
 
 fn owned_by(root: Option<&Path>, path: &Path) -> bool {
@@ -2404,18 +2573,32 @@ fn memoized_file(path: &Path) -> Option<Input> {
 }
 
 /// The lock that [`read_input`] holds while it reads the store file `path`
-/// for the file memo (single flight). Dropped once the file is remembered:
-/// the map holds only the files being read.
+/// for the file memo (single flight). Sharded across 64 buckets so concurrent
+/// workers reading distinct cold files never contend on one global map.
 fn store_file_flight(path: &Path) -> FileFlight {
-    static FLIGHTS: OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>> = OnceLock::new();
-    let mut flights = FLIGHTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    type FlightShard = Mutex<FxHashMap<PathBuf, std::sync::Weak<Mutex<()>>>>;
+    static FLIGHTS: OnceLock<Box<[FlightShard]>> = OnceLock::new();
+    let shards = FLIGHTS.get_or_init(|| {
+        (0..SHARDS)
+            .map(|_| Mutex::new(FxHashMap::default()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    let bytes = path.as_os_str().as_bytes();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in &bytes[bytes.len().saturating_sub(64)..] {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut flights = shards[(hash % SHARDS as u64) as usize]
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if let Some(flight) = flights.get(path).and_then(std::sync::Weak::upgrade) {
         return flight;
     }
-    flights.retain(|_, flight| flight.strong_count() > 0);
+    if flights.len() >= 64 {
+        flights.retain(|_, flight| flight.strong_count() > 0);
+    }
     let flight = Arc::new(Mutex::new(()));
     flights.insert(path.to_path_buf(), Arc::downgrade(&flight));
     flight
@@ -3129,61 +3312,154 @@ fn walk_tree(root: &Path, cache: Option<&Path>, mode: TreeRead<'_>) -> Result<Wa
 /// entry is valid or when it publishes the tree, and drops it before it
 /// removes a stale entry, so a tree published again in this process
 /// replaces the old value.
-#[derive(Default)]
 struct TreeMemo {
-    trees: HashMap<PathBuf, Arc<Tree>>,
+    trees: Shards<FxHashMap<PathBuf, Arc<Tree>>>,
+    /// Memoized tree paths indexed by action entry (`<root>/actions/<key>`),
+    /// so [`forget_trees`] on an action entry is O(1) in a single shard.
+    entries: Shards<FxHashMap<PathBuf, Vec<PathBuf>>>,
     /// Files plus directories of all memoized trees (TREE_MEMO_LIMIT).
-    entries: usize,
+    total: AtomicUsize,
 }
 
-fn tree_memo() -> &'static RwLock<TreeMemo> {
-    static MEMO: OnceLock<RwLock<TreeMemo>> = OnceLock::new();
-    MEMO.get_or_init(|| RwLock::new(TreeMemo::default()))
+fn tree_memo() -> &'static TreeMemo {
+    static MEMO: OnceLock<TreeMemo> = OnceLock::new();
+    MEMO.get_or_init(|| TreeMemo {
+        trees: Shards::new(),
+        entries: Shards::new(),
+        total: AtomicUsize::new(0),
+    })
 }
 
 fn tree_entries(tree: &Tree) -> usize {
     tree.files.len() + tree.directories.len()
 }
 
+fn tree_action_entry(path: &Path) -> Option<PathBuf> {
+    let mut cur = path.parent()?;
+    while let Some(parent) = cur.parent() {
+        if cur.file_name() == Some(OsStr::new("outputs"))
+            && parent.parent().and_then(Path::file_name) == Some(OsStr::new("actions"))
+        {
+            return Some(parent.to_path_buf());
+        }
+        cur = parent;
+    }
+    None
+}
+
 fn memoized_tree(path: &Path) -> Option<Arc<Tree>> {
     tree_memo()
+        .trees
+        .of(path)
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .trees
         .get(path)
         .cloned()
 }
 
 fn remember_tree(path: PathBuf, tree: Arc<Tree>) {
-    let mut memo = tree_memo().write().unwrap_or_else(|e| e.into_inner());
-    if let Some(previous) = memo.trees.remove(&path) {
-        memo.entries -= tree_entries(&previous);
-    }
     let entries = tree_entries(&tree);
     if entries > TREE_MEMO_LIMIT {
         return;
     }
-    if memo.entries + entries > TREE_MEMO_LIMIT {
-        memo.trees.clear();
-        memo.entries = 0;
+    let memo = tree_memo();
+    if memo.total.load(Ordering::Relaxed) + entries > TREE_MEMO_LIMIT {
+        for shard in memo.trees.all() {
+            shard.write().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        for shard in memo.entries.all() {
+            shard.write().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        memo.total.store(0, Ordering::Relaxed);
     }
-    memo.entries += entries;
-    memo.trees.insert(path, tree);
+    let previous = memo
+        .trees
+        .of(&path)
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.clone(), tree);
+    if let Some(previous) = previous {
+        let old = tree_entries(&previous);
+        if entries >= old {
+            memo.total.fetch_add(entries - old, Ordering::Relaxed);
+        } else {
+            memo.total.fetch_sub(old - entries, Ordering::Relaxed);
+        }
+    } else {
+        memo.total.fetch_add(entries, Ordering::Relaxed);
+        if let Some(entry) = tree_action_entry(&path) {
+            memo.entries
+                .of(&entry)
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(entry)
+                .or_default()
+                .push(path);
+        }
+    }
 }
 
 /// Drop the memoized trees at or below `prefix`: an action's cache entry
 /// that is about to be removed (and published again).
 fn forget_trees(prefix: &Path) {
-    let mut memo = tree_memo().write().unwrap_or_else(|e| e.into_inner());
-    let mut removed = 0;
-    memo.trees.retain(|path, tree| {
-        let keep = !path.starts_with(prefix);
-        if !keep {
-            removed += tree_entries(tree);
+    let memo = tree_memo();
+    if memo.total.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // Production path: `prefix` is `<root>/actions/<key>`, O(1) via `entries`.
+    if prefix.parent().and_then(Path::file_name) == Some(OsStr::new("actions")) {
+        let paths = memo
+            .entries
+            .of(prefix)
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(prefix);
+        if let Some(paths) = paths {
+            let mut removed = 0;
+            for path in paths {
+                if let Some(tree) = memo
+                    .trees
+                    .of(&path)
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&path)
+                {
+                    removed += tree_entries(&tree);
+                }
+            }
+            if removed > 0 {
+                let _ = memo
+                    .total
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                        Some(cur.saturating_sub(removed))
+                    });
+            }
         }
-        keep
-    });
-    memo.entries -= removed;
+        return;
+    }
+    // Non-action-entry prefix (tests passing a specific tree path or root):
+    // scan shards for nested prefixes.
+    let mut removed = 0;
+    for shard in memo.trees.all() {
+        let mut map = shard.write().unwrap_or_else(|e| e.into_inner());
+        if map.is_empty() {
+            continue;
+        }
+        map.retain(|path, tree| {
+            let keep = !path.starts_with(prefix);
+            if !keep {
+                removed += tree_entries(tree);
+            }
+            keep
+        });
+    }
+    if removed > 0 {
+        let _ = memo
+            .total
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(removed))
+            });
+    }
 }
 
 /// What a consumer reads of a published output ([`read_staged`]): a file
@@ -3234,17 +3510,18 @@ pub fn published_kind(path: &Path) -> Option<PublishedKind> {
 /// republication, which drops it first ([`forget_outputs`]).
 struct OutputMemo {
     values: Shards<FxHashMap<PathBuf, PublishedValue>>,
-    /// The memoized paths that depend on each action entry
-    /// (`actions/<key>`): its own outputs, and the published symlinks of
-    /// other entries that resolve into it; and how many values there are.
-    entries: Mutex<(HashMap<PathBuf, Vec<PathBuf>>, usize)>,
+    /// The memoized paths that depend on each action entry (`actions/<key>`),
+    /// sharded by entry path so concurrent action hits/misses never contend.
+    entries: Shards<FxHashMap<PathBuf, Vec<PathBuf>>>,
+    count: AtomicUsize,
 }
 
 fn output_memo() -> &'static OutputMemo {
     static MEMO: OnceLock<OutputMemo> = OnceLock::new();
     MEMO.get_or_init(|| OutputMemo {
         values: Shards::new(),
-        entries: Mutex::default(),
+        entries: Shards::new(),
+        count: AtomicUsize::new(0),
     })
 }
 
@@ -3260,12 +3537,13 @@ fn memoized_output(path: &Path) -> Option<PublishedValue> {
 
 /// The action entry (`<root>/actions/<key>`) of a published path.
 fn action_entry(root: &Path, path: &Path) -> Option<PathBuf> {
-    let key = path
-        .strip_prefix(root.join("actions"))
-        .ok()?
-        .components()
-        .next()?;
-    Some(root.join("actions").join(key))
+    action_entry_in(&root.join("actions"), path)
+}
+
+/// [`action_entry`] with `<root>/actions` already constructed.
+fn action_entry_in(actions_dir: &Path, path: &Path) -> Option<PathBuf> {
+    let key = path.strip_prefix(actions_dir).ok()?.components().next()?;
+    Some(actions_dir.join(key))
 }
 
 /// Remember the published outputs of one valid cache entry: each path, its
@@ -3275,22 +3553,33 @@ fn remember_outputs(root: &Path, values: Vec<(PathBuf, PublishedValue)>) {
         return;
     }
     let memo = output_memo();
-    let mut entries = memo.entries.lock().unwrap_or_else(|e| e.into_inner());
-    if entries.1 + values.len() > OUTPUT_MEMO_LIMIT {
+    if memo.count.load(Ordering::Relaxed) + values.len() > OUTPUT_MEMO_LIMIT {
         for shard in memo.values.all() {
             shard.write().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        *entries = Default::default();
-    }
-    for (path, value) in values {
-        let mut dependencies = vec![action_entry(root, &path)];
-        if let PublishedValue::File(input, _) = &value
-            && input.path != path
-        {
-            dependencies.push(action_entry(root, &input.path));
+        for shard in memo.entries.all() {
+            shard.write().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        for entry in dependencies.into_iter().flatten() {
-            entries.0.entry(entry).or_default().push(path.clone());
+        memo.count.store(0, Ordering::Relaxed);
+    }
+    let actions_dir = root.join("actions");
+    let mut added = 0usize;
+    for (path, value) in values {
+        let first = action_entry_in(&actions_dir, &path);
+        let second = match &value {
+            PublishedValue::File(input, _) if input.path != path => {
+                action_entry_in(&actions_dir, &input.path)
+            }
+            _ => None,
+        };
+        for entry in [first, second].into_iter().flatten() {
+            memo.entries
+                .of(&entry)
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(entry)
+                .or_default()
+                .push(path.clone());
         }
         let previous = memo
             .values
@@ -3299,8 +3588,11 @@ fn remember_outputs(root: &Path, values: Vec<(PathBuf, PublishedValue)>) {
             .unwrap_or_else(|e| e.into_inner())
             .insert(path, value);
         if previous.is_none() {
-            entries.1 += 1;
+            added += 1;
         }
+    }
+    if added > 0 {
+        memo.count.fetch_add(added, Ordering::Relaxed);
     }
 }
 
@@ -3308,18 +3600,35 @@ fn remember_outputs(root: &Path, values: Vec<(PathBuf, PublishedValue)>) {
 /// again): forget its outputs, and the symlinks that resolve into it.
 fn forget_outputs(entry: &Path) {
     let memo = output_memo();
-    let mut entries = memo.entries.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(paths) = entries.0.remove(entry) {
+    if memo.count.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let paths = memo
+        .entries
+        .of(entry)
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(entry);
+    if let Some(paths) = paths {
+        let mut removed = 0usize;
         for path in paths {
-            let removed = memo
+            if memo
                 .values
                 .of(&path)
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&path);
-            if removed.is_some() {
-                entries.1 -= 1;
+                .remove(&path)
+                .is_some()
+            {
+                removed += 1;
             }
+        }
+        if removed > 0 {
+            let _ = memo
+                .count
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(removed))
+                });
         }
     }
 }
@@ -4422,8 +4731,25 @@ fn frame_staged(hash: &mut Sha256, staged: &Staged) {
 
 /// Validate, read and key an action. `root` is the canonical cache root when
 /// the cache exists: published symlink outputs below it are followed.
+#[cfg(test)]
 fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, String> {
-    validate_structure(action)?;
+    prepare_inner(action, root, false)
+}
+
+fn prepare_inner(
+    action: &Action,
+    root: Option<&Path>,
+    validated: bool,
+) -> Result<PreparedAction, String> {
+    if validated {
+        debug_assert!(
+            validate_structure(action).is_ok(),
+            "prevalidated action '{}' failed validate_structure",
+            action.id
+        );
+    } else {
+        validate_structure(action)?;
+    }
     let mut outputs = action.outputs.clone();
     outputs.sort();
     let paths_only = action
@@ -4431,6 +4757,64 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
         .transform
         .as_ref()
         .filter(|transform| transform.reads_paths_only());
+    // When an action has many inputs and non-empty special-input sets (e.g.
+    // rules_js actions with hundreds of symlink_inputs), index them by raw
+    // path bytes for O(1) classification instead of O(log M) Path::cmp.
+    let use_hash_sets = action.inputs.len() > 32;
+    let tree_set: Option<FxHashSet<&[u8]>> =
+        (use_hash_sets && !action.extra.tree_inputs.is_empty()).then(|| {
+            action
+                .extra
+                .tree_inputs
+                .iter()
+                .map(|p| p.as_os_str().as_bytes())
+                .collect()
+        });
+    let dir_set: Option<FxHashSet<&[u8]>> =
+        (use_hash_sets && !action.extra.source_directories.is_empty()).then(|| {
+            action
+                .extra
+                .source_directories
+                .iter()
+                .map(|p| p.as_os_str().as_bytes())
+                .collect()
+        });
+    let link_set: Option<FxHashSet<&[u8]>> =
+        (use_hash_sets && !action.extra.symlink_inputs.is_empty()).then(|| {
+            action
+                .extra
+                .symlink_inputs
+                .iter()
+                .map(|p| p.as_os_str().as_bytes())
+                .collect()
+        });
+    let is_tree = |destination: &Path| {
+        if action.extra.tree_inputs.is_empty() {
+            false
+        } else if let Some(set) = &tree_set {
+            set.contains(destination.as_os_str().as_bytes())
+        } else {
+            action.extra.tree_inputs.contains(destination)
+        }
+    };
+    let is_dir = |destination: &Path| {
+        if action.extra.source_directories.is_empty() {
+            false
+        } else if let Some(set) = &dir_set {
+            set.contains(destination.as_os_str().as_bytes())
+        } else {
+            action.extra.source_directories.contains(destination)
+        }
+    };
+    let is_link = |destination: &Path| {
+        if action.extra.symlink_inputs.is_empty() {
+            false
+        } else if let Some(set) = &link_set {
+            set.contains(destination.as_os_str().as_bytes())
+        } else {
+            action.extra.symlink_inputs.contains(destination)
+        }
+    };
     // Whether an input is read by content: runfiles transforms read only
     // their manifest and executable (the other inputs are keyed by path),
     // and the link text of unresolved symlinks, which they reproduce
@@ -4438,7 +4822,7 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
     // .createRunfilesSymlinks).
     let read = |destination: &Path| match paths_only {
         None => true,
-        Some(_) if action.extra.symlink_inputs.contains(destination) => true,
+        Some(_) if is_link(destination) => true,
         Some(Transform::RunfilesTree {
             manifest,
             executable,
@@ -4451,15 +4835,11 @@ fn prepare(action: &Action, root: Option<&Path>) -> Result<PreparedAction, Strin
         .iter()
         .filter(|(_, destination)| read(destination))
         .map(|(source, destination)| {
-            let kind = if action.extra.tree_inputs.contains(destination.as_path()) {
+            let kind = if is_tree(destination.as_path()) {
                 InputKind::Tree
-            } else if action
-                .extra
-                .source_directories
-                .contains(destination.as_path())
-            {
+            } else if is_dir(destination.as_path()) {
                 InputKind::SourceDirectory
-            } else if action.extra.symlink_inputs.contains(destination.as_path()) {
+            } else if is_link(destination.as_path()) {
                 InputKind::Symlink
             } else {
                 InputKind::File
@@ -5107,13 +5487,13 @@ thread_local! {
 /// directory). Returns the directory descriptor used, for the inspection
 /// after the process ([`check_staged`]); outside staging, or when the
 /// directory cannot be opened, the path is inspected as before.
-fn tree_file_metadata(path: &Path) -> io::Result<(fs::Metadata, Option<Arc<TreeDirectory>>)> {
+fn tree_file_metadata(path: &Path) -> io::Result<(EntryMeta, Option<Arc<TreeDirectory>>)> {
     match tree_directory(path) {
         Some(directory) => {
             let metadata = metadata_at(&directory, path)?;
             Ok((metadata, Some(directory)))
         }
-        None => Ok((fs::symlink_metadata(path)?, None)),
+        None => Ok((EntryMeta::from_metadata(&fs::symlink_metadata(path)?), None)),
     }
 }
 
@@ -5160,32 +5540,59 @@ impl TreeDirectory {
     /// whose files the by-path checks inspect.
     fn current(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let opened = fs::File::from(match rustix::io::dup(&self.fd) {
-            Ok(fd) => fd,
-            Err(_) => return false,
-        })
-        .metadata();
-        match (opened, fs::metadata(&self.path)) {
-            (Ok(opened), Ok(now)) => opened.dev() == now.dev() && opened.ino() == now.ino(),
+        match (rustix::fs::fstat(&self.fd), fs::metadata(&self.path)) {
+            #[allow(clippy::unnecessary_cast)]
+            (Ok(opened), Ok(now)) => {
+                opened.st_dev as u64 == now.dev() && opened.st_ino as u64 == now.ino()
+            }
             _ => false,
         }
     }
 }
 
 /// `lstat` of the file named by `path`'s last component in `directory`.
-fn metadata_at(directory: &TreeDirectory, path: &Path) -> io::Result<fs::Metadata> {
+fn metadata_at(directory: &TreeDirectory, path: &Path) -> io::Result<EntryMeta> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("a path without a file name"))?;
     fd_metadata_at(&directory.fd, name)
 }
 
-/// `lstat` of `name` (one component) in the open `directory`: the entry
-/// opened as a path (`O_PATH | O_NOFOLLOW`, a symlink as itself), then
-/// `fstat` (std's metadata, birth time included).
-fn fd_metadata_at(directory: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<fs::Metadata> {
+/// `lstat` of `name` (one component) in the open `directory`: a single `statx`
+/// syscall on Linux (birth time included), or `openat(O_PATH | O_NOFOLLOW)` +
+/// `fstat` elsewhere.
+#[cfg(target_os = "linux")]
+fn fd_metadata_at(directory: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<EntryMeta> {
+    use rustix::fs::{AtFlags, FileType, StatxFlags, makedev, statx};
+    let stat = statx(
+        directory,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+    )
+    .map_err(io::Error::from)?;
+    let raw_mode = u32::from(stat.stx_mode);
+    let btime = if stat.stx_mask & StatxFlags::BTIME.bits() != 0 && stat.stx_btime.tv_sec >= 0 {
+        Some((stat.stx_btime.tv_sec, i64::from(stat.stx_btime.tv_nsec)))
+    } else {
+        None
+    };
+    Ok(EntryMeta {
+        is_file: FileType::from_raw_mode(raw_mode) == FileType::RegularFile,
+        mode: raw_mode & 0o7777,
+        device: makedev(stat.stx_dev_major, stat.stx_dev_minor),
+        inode: stat.stx_ino,
+        size: stat.stx_size,
+        mtime: (stat.stx_mtime.tv_sec, i64::from(stat.stx_mtime.tv_nsec)),
+        ctime: (stat.stx_ctime.tv_sec, i64::from(stat.stx_ctime.tv_nsec)),
+        btime,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fd_metadata_at(directory: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<EntryMeta> {
     let fd = crate::platform::open_entry_nofollow(directory, name)?;
-    fs::File::from(fd).metadata()
+    Ok(EntryMeta::from_metadata(&fs::File::from(fd).metadata()?))
 }
 
 /// `lstat` of a file of the store `cas/` (a blob or a distinct copy)
@@ -5194,14 +5601,14 @@ fn fd_metadata_at(directory: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<
 /// directories, which every job shares, serialize on an overlay
 /// filesystem. Any other path, or a store directory that cannot be opened,
 /// is inspected by path.
-fn store_metadata(path: &Path) -> io::Result<fs::Metadata> {
+fn store_metadata(path: &Path) -> io::Result<EntryMeta> {
     thread_local! {
         /// This thread's descriptor of the store directory it inspected last.
         static STORE: std::cell::RefCell<Option<(PathBuf, Arc<std::os::fd::OwnedFd>)>> =
             const { std::cell::RefCell::new(None) };
     }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return fs::symlink_metadata(path);
+        return Ok(EntryMeta::from_metadata(&fs::symlink_metadata(path)?));
     };
     let directory = STORE.with(|store| {
         let mut store = store.borrow_mut();
@@ -5226,11 +5633,11 @@ fn store_metadata(path: &Path) -> io::Result<fs::Metadata> {
             // descriptor goes.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 STORE.with(|store| *store.borrow_mut() = None);
-                fs::symlink_metadata(path)
+                Ok(EntryMeta::from_metadata(&fs::symlink_metadata(path)?))
             }
             result => result,
         },
-        None => fs::symlink_metadata(path),
+        None => Ok(EntryMeta::from_metadata(&fs::symlink_metadata(path)?)),
     }
 }
 
@@ -5400,6 +5807,92 @@ fn declared_input(
 /// a time: `fs::remove_dir_all` keeps one open per level of the tree, about
 /// ten for an action's work directory, for every action cleaning up at once
 /// (crate::fd_budget).
+#[cfg(target_os = "linux")]
+fn remove_directory(path: &Path) -> io::Result<()> {
+    use rustix::fs::{
+        AtFlags, FileType, Mode, OFlags, RawDir, fchmod, fstat, openat, statat, unlinkat,
+    };
+    use std::ffi::{CStr, OsStr};
+    use std::mem::MaybeUninit;
+
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return fs::remove_dir_all(path);
+    }
+    let mut pending = vec![path.to_path_buf()];
+    let mut directories = Vec::new();
+    let mut dir_buf = vec![MaybeUninit::<u8>::uninit(); 32 * 1024];
+    let mut files_buf: Vec<u8> = Vec::new();
+    let mut file_ranges: Vec<(usize, usize)> = Vec::new();
+    let open_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    while let Some(directory) = pending.pop() {
+        let dir_fd = match crate::fd_budget::retry(|| {
+            openat(rustix::fs::CWD, &directory, open_flags, Mode::empty()).map_err(io::Error::from)
+        }) {
+            Ok(fd) => fd,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let meta = fs::symlink_metadata(&directory)?;
+                fs::set_permissions(
+                    &directory,
+                    fs::Permissions::from_mode(meta.permissions().mode() | 0o700),
+                )?;
+                crate::fd_budget::retry(|| {
+                    openat(rustix::fs::CWD, &directory, open_flags, Mode::empty())
+                        .map_err(io::Error::from)
+                })?
+            }
+            Err(error) => return Err(error),
+        };
+        let stat = fstat(&dir_fd).map_err(io::Error::from)?;
+        if stat.st_mode & 0o700 != 0o700 {
+            fchmod(&dir_fd, Mode::from_raw_mode((stat.st_mode & 0o777) | 0o700))
+                .map_err(io::Error::from)?;
+        }
+        // Drain getdents completely before unlinking so filesystem directory
+        // btree rebalancing cannot skip entries, while keeping only one dir fd
+        // open at a time and avoiding per-file PathBuf allocations or full-path
+        // kernel lookups.
+        files_buf.clear();
+        file_ranges.clear();
+        let mut iter = RawDir::new(&dir_fd, &mut dir_buf);
+        while let Some(entry) = iter.next() {
+            let entry = entry.map_err(io::Error::from)?;
+            let name = entry.file_name();
+            let bytes = name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            let is_dir = match entry.file_type() {
+                FileType::Directory => true,
+                FileType::Unknown => {
+                    let child = statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(io::Error::from)?;
+                    FileType::from_raw_mode(child.st_mode) == FileType::Directory
+                }
+                _ => false,
+            };
+            if is_dir {
+                pending.push(directory.join(OsStr::from_bytes(bytes)));
+            } else {
+                let start = files_buf.len();
+                files_buf.extend_from_slice(name.to_bytes_with_nul());
+                file_ranges.push((start, files_buf.len()));
+            }
+        }
+        for &(start, end) in &file_ranges {
+            let name = CStr::from_bytes_with_nul(&files_buf[start..end])
+                .expect("dirent name carries trailing NUL");
+            unlinkat(&dir_fd, name, AtFlags::empty()).map_err(io::Error::from)?;
+        }
+        drop(dir_fd);
+        directories.push(directory);
+    }
+    for directory in directories.iter().rev() {
+        fs::remove_dir(directory)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn remove_directory(path: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.is_dir() {
         return fs::remove_dir_all(path);
@@ -5537,22 +6030,22 @@ fn blob_valid(blob: &Path, input: &Input) -> Result<bool, String> {
 }
 
 /// [`blob_valid`] with the valid blob's metadata (its one inspection).
-fn blob_metadata(blob: &Path, input: &Input) -> Result<Option<fs::Metadata>, String> {
+fn blob_metadata(blob: &Path, input: &Input) -> Result<Option<EntryMeta>, String> {
     let metadata = match store_metadata(blob) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_error("cannot inspect", blob, e)),
     };
-    let intact = metadata.is_file()
-        && metadata.permissions().mode() & 0o7777 == blob_mode(input)
-        && metadata.size() == input.size
-        && match memoized_digest(blob, &file_key(&metadata, true)) {
+    let intact = metadata.is_file
+        && metadata.mode == blob_mode(input)
+        && metadata.size == input.size
+        && match memoized_digest(blob, &metadata.file_key(true)) {
             Some(digest) => digest == input.digest,
             None => {
-                let intact = hash_file_from(blob, metadata.clone(), true, false)
+                let intact = hash_file_from_meta(blob, metadata, true, false)
                     .is_ok_and(|(digest, _)| digest == input.digest);
                 if intact {
-                    remember_owned(blob, &metadata, input.digest, None);
+                    remember_owned_meta(blob, &metadata, input.digest, None);
                 }
                 intact
             }
@@ -5983,7 +6476,7 @@ fn stage_file<'a>(
         };
         if let Some((ensured, metadata)) = current
             && ensured == *blob
-            && inode_state(&metadata) == *state
+            && metadata.inode_state() == *state
         {
             staging_part(PART_BLOB_ENSURE, &mut clock);
             staged.push(StagedFile {
@@ -6098,28 +6591,16 @@ fn stage_tree_link(
             input.path.display()
         )
     };
-    if !metadata.is_file()
-        || metadata.size() != input.size
-        || metadata.permissions().mode() & 0o7777 != input.mode
-    {
+    if !metadata.is_file || metadata.size != input.size || metadata.mode != input.mode {
         return Err(changed());
     }
-    // The key took the digest from the file memo, which keeps a store
-    // file's digest by its path for the whole process ([`read_input`]): a
-    // tree file rewritten in place since its first read would run its new
-    // bytes under a key computed from the old ones (blob staging stages
-    // the blob of the keyed bytes instead). Hashed by its change-time key,
-    // not as a cache-owned file: the per-process digest memo then answers
-    // only for the unchanged file, never for an in-place rewrite that kept
-    // the size and restored the modification time (the persistent memo
-    // keys repository tree files so as well, crate::digest_memo).
-    let (digest, metadata) = hash_linked_file(&input.path, metadata)?;
+    let (digest, metadata) = hash_linked_file_meta(&input.path, metadata)?;
     if digest != input.digest {
         return Err(changed());
     }
-    let state = inode_state(&metadata);
-    let ctime = (metadata.ctime(), metadata.ctime_nsec());
-    if settled(&metadata, start, false) {
+    let state = metadata.inode_state();
+    let ctime = metadata.ctime;
+    if metadata.settled(start, false) {
         remember_tree_file(
             &input.path,
             VerifiedTreeFile {
@@ -6211,23 +6692,6 @@ fn local_clock_device(device: u64, path: &Path) -> bool {
     local
 }
 
-/// Whether `metadata`'s modification time is at least the racy margin
-/// (crate::digest_memo::RACY_MARGIN) older than `start` (not in the
-/// future): any write from `start` on stamps a later one, at every
-/// timestamp granularity up to the margin.
-fn modified_before_margin(metadata: &fs::Metadata, start: SystemTime) -> bool {
-    u64::try_from(metadata.mtime())
-        .ok()
-        .and_then(|seconds| {
-            SystemTime::UNIX_EPOCH.checked_add(Duration::new(
-                seconds,
-                u32::try_from(metadata.mtime_nsec().clamp(0, 999_999_999)).unwrap_or(0),
-            ))
-        })
-        .and_then(|time| time.checked_add(crate::digest_memo::RACY_MARGIN))
-        .is_some_and(|time| time <= start)
-}
-
 /// Stage `input`, a file outside the cache ([`live_source`]), as genuine's
 /// sandboxes and execroot symlink forest present a source: an absolute
 /// symlink to the live file, so the process sees the source's own mode,
@@ -6267,15 +6731,15 @@ fn stage_live_link(
     let Ok((metadata, directory)) = tree_file_metadata(&input.path) else {
         return Ok(false);
     };
-    if !metadata.is_file()
-        || metadata.size() != input.size
-        || metadata.permissions().mode() & 0o7777 != input.mode
-        || !modified_before_margin(&metadata, start)
-        || !local_clock_device(metadata.dev(), &input.path)
+    if !metadata.is_file
+        || metadata.size != input.size
+        || metadata.mode != input.mode
+        || !metadata.modified_before_margin(start)
+        || !local_clock_device(metadata.device, &input.path)
     {
         return Ok(false);
     }
-    let Ok((digest, metadata)) = hash_linked_file(&input.path, metadata) else {
+    let Ok((digest, metadata)) = hash_linked_file_meta(&input.path, metadata) else {
         return Ok(false);
     };
     if digest != input.digest {
@@ -6297,9 +6761,9 @@ fn stage_live_link(
     staged.push(StagedFile {
         destination: destination.to_path_buf(),
         blob: input.path.clone(),
-        state: inode_state(&metadata),
+        state: metadata.inode_state(),
         tree_link: Some(input.digest),
-        ctime: (metadata.ctime(), metadata.ctime_nsec()),
+        ctime: metadata.ctime,
         tree_directory: directory,
         live: true,
     });
@@ -8497,7 +8961,16 @@ pub fn bind_runfiles_names(cache_root: &Path, directory: &Path) {
 }
 
 pub fn execute(cache_root: &Path, action: &Action) -> Result<ActionResult, String> {
-    execute_with_remote(cache_root, action, crate::remote_cache::active())
+    execute_with_remote_inner(cache_root, action, crate::remote_cache::active(), false)
+}
+
+/// [`execute`] for an action already verified by `scheduler::validate` with no
+/// subsequent deferred or platform-string mutations.
+pub(crate) fn execute_prevalidated(
+    cache_root: &Path,
+    action: &Action,
+) -> Result<ActionResult, String> {
+    execute_with_remote_inner(cache_root, action, crate::remote_cache::active(), true)
 }
 
 /// Log one executed spawn (crate::exec_log): its argv, environment, staged
@@ -9314,6 +9787,15 @@ pub fn execute_with_remote(
     action: &Action,
     remote: Option<&crate::remote_cache::RemoteCache>,
 ) -> Result<ActionResult, String> {
+    execute_with_remote_inner(cache_root, action, remote, false)
+}
+
+fn execute_with_remote_inner(
+    cache_root: &Path,
+    action: &Action,
+    remote: Option<&crate::remote_cache::RemoteCache>,
+    mut validated: bool,
+) -> Result<ActionResult, String> {
     // Java protocol capability selection precedes terminal cache lookup too:
     // an explicitly requested unsupported backend must not appear supported
     // merely because a previous local invocation populated the cache.
@@ -9349,7 +9831,12 @@ pub fn execute_with_remote(
     } else {
         // Compiled-in inputs live in the store: validate first, then create
         // the cache to store them.
-        validate_structure(action)?;
+        if validated {
+            debug_assert!(validate_structure(action).is_ok());
+        } else {
+            validate_structure(action)?;
+            validated = true;
+        }
         let (_, cas) = cache_store(cache_root)?;
         embedded = with_embedded_inputs(action, &cas)?;
         &embedded
@@ -9359,7 +9846,7 @@ pub fn execute_with_remote(
         .map(|directories| directories.root.clone())
         .or_else(|| fs::canonicalize(cache_root).ok());
     count_check(0, &mut clock);
-    let prepared = prepare(action, existing.as_deref())?;
+    let prepared = prepare_inner(action, existing.as_deref(), validated)?;
     count_check(1, &mut clock);
     // A path-mapped Java compilation cannot run standalone
     // (LocalSpawnRunner.canExec); a worker runs it sandboxed (crate::worker).
@@ -9523,10 +10010,8 @@ pub fn execute_with_remote(
     forget_published(&cached);
     crate::remote_outputs::forget_entry(&cached);
     remove_stale(&cached)?;
-    let mut work = fresh_work(work_parent, key)?;
-    let execroot = work.0.join("execroot");
+    let mut work: Option<WorkDir> = None;
     let tmp = local_tmpdir();
-    ensure_directory(&execroot)?;
     let process = action.write.is_none() && action.extra.transform.is_none();
     let module = remote;
     // The execution info merges the rule tags with the spawn's
@@ -9631,6 +10116,10 @@ pub fn execute_with_remote(
     // `--remote_local_fallback` after a failed remote execution.
     let mut fallback = false;
     if remote_exec && let (Some(remote), Some((spec, blobs))) = (remote, &remote_spec) {
+        let fresh = fresh_work(work_parent, key)?;
+        let execroot = fresh.0.join("execroot");
+        ensure_directory(&execroot)?;
+        work = Some(fresh);
         match run_remotely(remote, (spawn, &action.outputs), spec, blobs, &execroot)? {
             RemoteRun::Done(done) => remote_hit = Some(done),
             RemoteRun::Fallback => fallback = true,
@@ -9744,10 +10233,6 @@ pub fn execute_with_remote(
         }
         spawn_strategy = Some((strategy, execution_info.clone()));
     }
-    let mut execroot = match &worker {
-        Some((lease, _)) => lease.execroot().to_path_buf(),
-        None => execroot,
-    };
     // Only a process reads its inputs through the execution root; native
     // writes and transforms read the verified input files directly, and a
     // remote hit runs nothing — unless a downloaded tree artifact holds
@@ -9778,10 +10263,10 @@ pub fn execute_with_remote(
     // source below one is linked live (live_link_allowed).
     let live_excluded = match (&spawn_strategy, &worker) {
         (Some((crate::sandbox::Strategy::Sandboxed, _)), _) => {
-            crate::sandbox::writable_roots(&execroot, &tmp, &resolved_environment(action))
+            crate::sandbox::writable_roots(Path::new(""), &tmp, &resolved_environment(action))
         }
         (_, Some((lease, _))) if lease.sandboxed() => {
-            crate::sandbox::writable_roots(&execroot, &tmp, &resolved_environment(action))
+            crate::sandbox::writable_roots(lease.execroot(), &tmp, &resolved_environment(action))
         }
         _ => Vec::new(),
     };
@@ -9818,9 +10303,7 @@ pub fn execute_with_remote(
             &live_excluded,
         ) {
             Ok(reconciled) => {
-                // The fresh work directory goes (empty but its execroot).
-                work = WorkDir(stashed);
-                execroot = stashed_execroot;
+                work = Some(WorkDir(stashed));
                 kept = Some(reconciled);
             }
             Err(_) => {
@@ -9830,6 +10313,20 @@ pub fn execute_with_remote(
         }
         staging_part(PART_RECONCILE, &mut clock);
     }
+    let work = match work {
+        Some(work) => work,
+        None => {
+            let fresh = fresh_work(work_parent, key)?;
+            if worker.is_none() {
+                ensure_directory(&fresh.0.join("execroot"))?;
+            }
+            fresh
+        }
+    };
+    let execroot = match &worker {
+        Some((lease, _)) => lease.execroot().to_path_buf(),
+        None => work.0.join("execroot"),
+    };
     let staged = if process && (remote_hit.is_none() || hit_links) && java_strategy.is_none() {
         stage_inputs_kept(
             cas,
@@ -10160,26 +10657,44 @@ pub fn execute_with_remote(
         // counted nor reported; its work directory goes with `work`.
         let status = wait_spawn(action, &mut child, strategy)?;
         crate::sandbox::count(strategy);
-        if remote_spec.is_some() {
+        let (stdout, stderr) = if remote_spec.is_some() {
             logs = (
                 crate::fd_budget::read(&stdout_path)
                     .map_err(|e| format!("cannot read action stdout: {e}"))?,
                 crate::fd_budget::read(&stderr_path)
                     .map_err(|e| format!("cannot read action stderr: {e}"))?,
             );
-        }
-        let stdout = reopen_log(&stdout_path)
-            .and_then(|mut file| read_log(&mut file, &stdout_path, "stdout", &action.id))
-            .map_err(|e| format!("cannot read action stdout: {e}"))?;
-        let stderr = reopen_log(&stderr_path)
-            .and_then(|mut file| read_log(&mut file, &stderr_path, "stderr", &action.id))
-            .map_err(|e| format!("cannot read action stderr: {e}"))?;
+            let stdout = crate::output_filter::oversized(
+                "stdout",
+                &action.id,
+                &stdout_path,
+                logs.0.len() as u64,
+            )
+            .unwrap_or_else(|| logs.0.clone());
+            let stderr = crate::output_filter::oversized(
+                "stderr",
+                &action.id,
+                &stderr_path,
+                logs.1.len() as u64,
+            )
+            .unwrap_or_else(|| logs.1.clone());
+            (stdout, stderr)
+        } else {
+            let stdout = reopen_log(&stdout_path)
+                .and_then(|mut file| read_log(&mut file, &stdout_path, "stdout", &action.id))
+                .map_err(|e| format!("cannot read action stdout: {e}"))?;
+            let stderr = reopen_log(&stderr_path)
+                .and_then(|mut file| read_log(&mut file, &stderr_path, "stderr", &action.id))
+                .map_err(|e| format!("cannot read action stderr: {e}"))?;
+            (stdout, stderr)
+        };
         // A sandbox setup failure is an infrastructure failure of the
         // strategy (AbstractSandboxSpawnRunner.runSpawn:
         // sandbox.createFileSystem -> "Could not copy inputs into sandbox"),
         // not the action's: the worker reports it through the setup-error
-        // file, so no action exit code is mistaken for one.
+        // file with exit code 126, so a successful spawn never writes it.
         if sandboxed
+            && !status.success()
             && let Ok(error) = fs::read_to_string(work.0.join("sandbox-setup-error"))
             && !error.is_empty()
         {
@@ -10774,9 +11289,9 @@ mod tests {
             vec![StagedFile {
                 destination: PathBuf::from("external/r/f.h"),
                 blob: file.clone(),
-                state: inode_state(&metadata),
+                state: metadata.inode_state(),
                 tree_link: Some(digest(b"keyed\n")),
-                ctime: (metadata.ctime(), metadata.ctime_nsec()),
+                ctime: metadata.ctime,
                 tree_directory: directory,
                 live: false,
             }]
@@ -13679,6 +14194,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert_eq!(full_ancestor_walks(), before);
         assert!(
             source_directories()
+                .of(source.parent().unwrap())
                 .read()
                 .unwrap()
                 .contains(source.parent().unwrap())

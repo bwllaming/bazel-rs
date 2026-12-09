@@ -119,6 +119,9 @@ pub fn start_with(key: Key, explain: bool, log: telemetry::Context, mode: captur
         save.skipped = Some("the recording window was already open".to_owned());
         return save;
     }
+    if Policy::current() == Policy::PerTree {
+        observed_fs::keep_per_tree_entries();
+    }
     crate::snapshot::replay::install();
     match capture::start(mode) {
         Ok(capture) => save.capture = Some(capture),
@@ -239,12 +242,22 @@ impl Save {
             .window
             .take()
             .ok_or("planning printed outside the capture")?;
-        let seed = self.seed.take();
-        if let Some(seed) = &seed {
+        let (seed_inputs, seed_window, seed_index) = match self.seed.take() {
+            Some(seed) => {
+                let Seed {
+                    inputs,
+                    window,
+                    index,
+                } = *seed;
+                (Some(Box::new(inputs)), Some(window), Some(Box::new(index)))
+            }
+            None => (None, None, None),
+        };
+        if let Some(seed_window) = seed_window {
             // The partial analysis printed into a shadow capture; the
             // window is the full analysis's (crate::snapshot::incremental
             // checked that it prints the same).
-            window.bytes = seed.window.clone();
+            window.bytes = seed_window;
         }
         // An early end first: its capture is incomplete too, but no child
         // holds the pipe (L2-W5h: a caught panic was reported as one).
@@ -314,15 +327,14 @@ impl Save {
         if !records.is_empty() && tables.is_none() {
             return Err("local repository replay records without pinned tables".to_owned());
         }
-        let index = match &seed {
-            Some(seed) => Some(crate::snapshot::incremental::PlannedIndex::Ready(Box::new(
-                seed.index.clone(),
-            ))),
+        let has_seed = seed_inputs.is_some();
+        let index = match seed_index {
+            Some(index) => Some(crate::snapshot::incremental::PlannedIndex::Ready(index)),
             None => crate::snapshot::incremental::take_planned(),
         };
         // An incremental save's plan was spliced: no derivation record.
-        let derive = crate::snapshot::derive::take_planned()
-            .filter(|_| seed.is_none() && self.family.is_some());
+        let derive =
+            crate::snapshot::derive::take_planned().filter(|_| !has_seed && self.family.is_some());
         self.derivable = derive.is_some();
         let checked_at = started.elapsed();
         // The recording is no input of execution, nor are the INDEX and
@@ -336,7 +348,7 @@ impl Save {
         let (encoded, plan_encoded) = std::sync::mpsc::channel::<()>();
         let sections = Sections::start(
             recorder,
-            seed,
+            seed_inputs,
             records,
             tables,
             workspace_status,
@@ -525,7 +537,7 @@ impl Sections {
     #[allow(clippy::too_many_arguments)]
     fn start(
         recorder: &'static observed_fs::Recorder,
-        seed: Option<Box<Seed>>,
+        seed: Option<Box<format::Inputs>>,
         records: Vec<crate::snapshot::replay::ReplayRecord>,
         tables: Option<crate::snapshot::replay::PinnedTables>,
         workspace_status: bool,
@@ -561,17 +573,15 @@ impl Sections {
                     let seed = *seed;
                     let merged = crate::snapshot::incremental::merge_recordings(
                         policy.select_owned(recording),
-                        seed.inputs.recording,
+                        seed.recording,
                     );
-                    let records =
-                        crate::snapshot::incremental::merge_replay(records, seed.inputs.replay);
-                    let tables =
-                        crate::snapshot::incremental::merge_tables(tables, seed.inputs.tables);
+                    let records = crate::snapshot::incremental::merge_replay(records, seed.replay);
+                    let tables = crate::snapshot::incremental::merge_tables(tables, seed.tables);
                     (
                         merged,
                         records,
                         tables,
-                        workspace_status || seed.inputs.workspace_status,
+                        workspace_status || seed.workspace_status,
                     )
                 }
             };

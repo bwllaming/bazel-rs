@@ -358,6 +358,7 @@ fn check(path: &Path, observation: &Observation) -> Result<Checked, String> {
                 return Ok(Checked::Stat);
             }
             let start = now_ns();
+            let compiled = projection.compile();
             let mut entries = Vec::new();
             for entry in
                 fs::read_dir(path).map_err(|error| format!("READDIR {}: {error}", shown()))?
@@ -365,7 +366,7 @@ fn check(path: &Path, observation: &Observation) -> Result<Checked, String> {
                 let entry = entry.map_err(|error| format!("READDIR {}: {error}", shown()))?;
                 let name = entry.file_name();
                 let kind = entry.file_type().ok().map(FileKind::of);
-                if projection.digests(path, &name, kind) {
+                if compiled.digests(path, &name, kind) {
                     entries.push((name, kind.map_or(b'e', FileKind::letter)));
                 }
             }
@@ -1156,6 +1157,219 @@ fn deferrable(recording: &Recording, item: &Item) -> bool {
     match *item {
         Item::Observation(index) => is_discovery_listing(&recording.observations[index].1.op),
         Item::Integrity(..) => false,
+    }
+}
+
+/// Result of validating a snapshot when incremental analysis is enabled:
+/// either a full hit ([`Self::Validated`]), an observation-only miss with
+/// every changed observation index collected in the same pass
+/// ([`Self::Changed`]), or an environment/integrity mismatch that incremental
+/// analysis cannot attribute ([`Self::Unattributable`]).
+pub enum HitOrChanged {
+    Validated(Validated),
+    Changed {
+        first: String,
+        changed: Vec<usize>,
+        elapsed: Duration,
+    },
+    Unattributable {
+        first: String,
+        reason: String,
+    },
+}
+
+/// Single-pass validation + changed-observation collection for incremental
+/// lookups (avoids re-scanning all filesystem observations and integrity
+/// entries a second time on a miss).
+///
+/// On a hit (0 mismatches, or only excused discovery listings) this performs
+/// the exact same checks as [`validate_for_hit`]. On a miss it continues
+/// scanning remaining blocks to collect all changed observations unless an
+/// environment or tree-integrity mismatch makes the miss unattributable.
+pub fn validate_or_collect_changes(
+    recording: &Recording,
+    environment: &Environment<'_>,
+) -> HitOrChanged {
+    let started = Instant::now();
+    let mut validated = Validated::default();
+    for (name, observation) in &recording.env {
+        validated.checks += 1;
+        if environment.digest(name) != observation.digest {
+            let error = format!("ENV {}: value changed", escape(name));
+            return HitOrChanged::Unattributable {
+                first: error.clone(),
+                reason: error,
+            };
+        }
+    }
+    let items: Vec<Item> = (0..recording.observations.len())
+        .map(Item::Observation)
+        .chain(
+            recording
+                .repositories
+                .iter()
+                .enumerate()
+                .flat_map(|(tree, repository)| {
+                    (0..repository.entries.len()).map(move |entry| Item::Integrity(tree, entry))
+                }),
+        )
+        .collect();
+    let threads = threads_for(recording);
+    validated.threads = threads;
+    validated.checks += items.len();
+    let verified = Mutex::new(BTreeSet::new());
+
+    struct WorkerOut {
+        tally: Validated,
+        changed_obs: Vec<usize>,
+        first_non_deferrable: Option<(usize, String)>,
+        first_integrity: Option<(usize, String)>,
+    }
+
+    let first_integrity_at = AtomicUsize::new(usize::MAX);
+    let cursor = AtomicUsize::new(0);
+    let worker = || {
+        let mut out = WorkerOut {
+            tally: Validated::default(),
+            changed_obs: Vec::new(),
+            first_non_deferrable: None,
+            first_integrity: None,
+        };
+        'blocks: loop {
+            let start = cursor.fetch_add(BLOCK, Ordering::Relaxed);
+            if start >= items.len() || start > first_integrity_at.load(Ordering::Relaxed) {
+                break;
+            }
+            for (offset, item) in items[start..(start + BLOCK).min(items.len())]
+                .iter()
+                .enumerate()
+            {
+                let index = start + offset;
+                if index > first_integrity_at.load(Ordering::Relaxed) {
+                    break 'blocks;
+                }
+                match check_for_hit(recording, item, &verified, &mut out.tally) {
+                    Ok(Some(refresh)) => out.tally.refresh.push(refresh),
+                    Ok(None) => {}
+                    Err(error) => match *item {
+                        Item::Observation(obs_index) => {
+                            out.changed_obs.push(obs_index);
+                            if deferrable(recording, item) {
+                                out.tally.deferred.push((index, error));
+                            } else if out
+                                .first_non_deferrable
+                                .as_ref()
+                                .is_none_or(|(first, _)| index < *first)
+                            {
+                                out.first_non_deferrable = Some((index, error));
+                            }
+                        }
+                        Item::Integrity(..) => {
+                            first_integrity_at.fetch_min(index, Ordering::Relaxed);
+                            if out
+                                .first_non_deferrable
+                                .as_ref()
+                                .is_none_or(|(first, _)| index < *first)
+                            {
+                                out.first_non_deferrable = Some((index, error.clone()));
+                            }
+                            out.first_integrity = Some((index, error));
+                            break 'blocks;
+                        }
+                    },
+                }
+            }
+        }
+        out
+    };
+
+    let outcomes: Vec<WorkerOut> = if threads <= 1 {
+        vec![worker()]
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("validation worker panicked"))
+                .collect()
+        })
+    };
+
+    let mut changed = Vec::new();
+    let mut first_non_deferrable: Option<(usize, String)> = None;
+    let mut first_integrity: Option<(usize, String)> = None;
+    for out in outcomes {
+        validated.content_checks += out.tally.content_checks;
+        validated.trees_verified += out.tally.trees_verified;
+        validated.refresh.extend(out.tally.refresh);
+        validated.deferred.extend(out.tally.deferred);
+        changed.extend(out.changed_obs);
+        if let Some((idx, err)) = out.first_non_deferrable
+            && first_non_deferrable
+                .as_ref()
+                .is_none_or(|(best, _)| idx < *best)
+        {
+            first_non_deferrable = Some((idx, err));
+        }
+        if let Some((idx, err)) = out.first_integrity
+            && first_integrity.as_ref().is_none_or(|(best, _)| idx < *best)
+        {
+            first_integrity = Some((idx, err));
+        }
+    }
+
+    if let Some((_, reason)) = first_integrity {
+        let first = first_non_deferrable
+            .map(|(_, err)| err)
+            .unwrap_or_else(|| reason.clone());
+        return HitOrChanged::Unattributable { first, reason };
+    }
+
+    let mut deferred = std::mem::take(&mut validated.deferred);
+    if first_non_deferrable.is_none() {
+        // Every non-deferrable check passed: changed discovery listings decide.
+        if !deferred.is_empty() {
+            deferred.sort_by_key(|(index, _)| *index);
+            let candidates: Vec<usize> = deferred.iter().map(|(index, _)| *index).collect();
+            let (excused, refused) = excuse_discovery_listings(recording, &candidates);
+            if let Some((index, reason)) = refused.into_iter().min_by_key(|(index, _)| *index) {
+                let mismatch = deferred
+                    .iter()
+                    .find(|(at, _)| *at == index)
+                    .map(|(_, mismatch)| mismatch.clone())
+                    .unwrap_or_default();
+                let first = match reason {
+                    Some(reason) => format!("{mismatch} ({reason})"),
+                    None => mismatch,
+                };
+                changed.sort_unstable();
+                let excused: BTreeSet<usize> = excused.indices.into_iter().collect();
+                changed.retain(|index| !excused.contains(index));
+                return HitOrChanged::Changed {
+                    first,
+                    changed,
+                    elapsed: started.elapsed(),
+                };
+            }
+            validated.excused = excused;
+        }
+        validated.elapsed = started.elapsed();
+        return HitOrChanged::Validated(validated);
+    }
+
+    let (_, first) = first_non_deferrable.expect("checked above");
+    changed.sort_unstable();
+    if !deferred.is_empty() {
+        deferred.sort_by_key(|(index, _)| *index);
+        let candidates: Vec<usize> = deferred.iter().map(|(index, _)| *index).collect();
+        let (excused, _) = excuse_discovery_listings(recording, &candidates);
+        let excused: BTreeSet<usize> = excused.indices.into_iter().collect();
+        changed.retain(|index| !excused.contains(index));
+    }
+    HitOrChanged::Changed {
+        first,
+        changed,
+        elapsed: started.elapsed(),
     }
 }
 

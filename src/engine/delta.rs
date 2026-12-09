@@ -15,7 +15,7 @@
 use super::*;
 
 /// The shards of a [`SingleFlight`] memo (a power of two).
-const MEMO_SHARDS: usize = 16;
+const MEMO_SHARDS: usize = 64;
 
 /// One memo entry: filled once (the fill holds the entry's own lock, so a
 /// second filler waits and takes the first one's value).
@@ -36,7 +36,7 @@ type Slot<V> = Arc<std::sync::Mutex<Option<Arc<V>>>>;
 pub(super) static FILL_WAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(super) struct SingleFlight<K, V> {
-    shards: Box<[std::sync::Mutex<MemoShard<K, V>>]>,
+    shards: Box<[std::sync::RwLock<MemoShard<K, V>>]>,
 }
 
 /// One shard of a [`SingleFlight`] memo: each entry with its key's hash
@@ -52,7 +52,7 @@ impl<K, V> Default for SingleFlight<K, V> {
 }
 
 impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
-    fn shard(&self, key: &K) -> (u64, &std::sync::Mutex<MemoShard<K, V>>) {
+    fn shard(&self, key: &K) -> (u64, &std::sync::RwLock<MemoShard<K, V>>) {
         use std::hash::BuildHasher;
         let hash = crate::fast_hash::FxBuildHasher::default().hash_one(key);
         (
@@ -64,7 +64,7 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
     /// The slot of `key` if it has one.
     fn existing(&self, key: &K) -> Option<Slot<V>> {
         let (hash, shard) = self.shard(key);
-        let shard = shard.lock().unwrap_or_else(|e| e.into_inner());
+        let shard = shard.read().unwrap_or_else(|e| e.into_inner());
         shard
             .find(hash, |entry| entry.0 == hash && entry.1 == *key)
             .map(|entry| Arc::clone(&entry.2))
@@ -72,8 +72,14 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
 
     fn slot(&self, key: &K) -> Slot<V> {
         let (hash, shard) = self.shard(key);
-        let mut shard = shard.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = shard
+        {
+            let guard = shard.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.find(hash, |entry| entry.0 == hash && entry.1 == *key) {
+                return Arc::clone(&entry.2);
+            }
+        }
+        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
+        let entry = guard
             .entry(
                 hash,
                 |entry| entry.0 == hash && entry.1 == *key,
@@ -100,7 +106,7 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
     /// stale now): the next use fills it again.
     pub(super) fn remove(&self, key: &K) {
         let (hash, shard) = self.shard(key);
-        let mut shard = shard.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shard = shard.write().unwrap_or_else(|e| e.into_inner());
         if let Ok(entry) = shard.find_entry(hash, |entry| entry.0 == hash && entry.1 == *key) {
             entry.remove();
         }
@@ -111,7 +117,7 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
     pub(super) fn remove_where(&self, drop: impl Fn(&K) -> bool) {
         for shard in self.shards.iter() {
             shard
-                .lock()
+                .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|(_, key, _)| !drop(key));
         }
@@ -185,7 +191,7 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
     pub(super) fn values(&self) -> Vec<Arc<V>> {
         let mut values = Vec::new();
         for shard in self.shards.iter() {
-            let shard = shard.lock().unwrap_or_else(|e| e.into_inner());
+            let shard = shard.read().unwrap_or_else(|e| e.into_inner());
             for (_, _, slot) in shard.iter() {
                 if let Some(value) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     values.push(Arc::clone(value));
@@ -195,6 +201,8 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
         values
     }
 }
+
+const PATH_HASH_SHARDS: usize = 32;
 
 /// The hashes of every registered output path and of its proper ancestors
 /// (Producers::insert), which the analysis workers read: a worker whose
@@ -208,27 +216,53 @@ impl<K: std::hash::Hash + Eq + Clone, V> SingleFlight<K, V> {
 /// earlier one's (a shared action of two siblings computed side by side)
 /// leaves its delta to the coordinator too, as the earlier one registers
 /// first.
-#[derive(Default)]
 pub(super) struct PathHashes {
-    paths: std::sync::Mutex<crate::fast_hash::FxHashSet<u64>>,
-    ancestors: std::sync::Mutex<crate::fast_hash::FxHashSet<u64>>,
+    paths: Box<[std::sync::RwLock<crate::fast_hash::FxHashSet<u64>>]>,
+    ancestors: Box<[std::sync::RwLock<crate::fast_hash::FxHashSet<u64>>]>,
     /// The output paths of finished computes and their ancestors, with
     /// the lowest plan index that computed each.
-    computed: std::sync::Mutex<crate::fast_hash::FxHashMap<u64, u32>>,
-    computed_ancestors: std::sync::Mutex<crate::fast_hash::FxHashMap<u64, u32>>,
+    computed: Box<[std::sync::RwLock<crate::fast_hash::FxHashMap<u64, u32>>]>,
+    computed_ancestors: Box<[std::sync::RwLock<crate::fast_hash::FxHashMap<u64, u32>>]>,
+}
+
+impl Default for PathHashes {
+    fn default() -> Self {
+        Self {
+            paths: (0..PATH_HASH_SHARDS).map(|_| Default::default()).collect(),
+            ancestors: (0..PATH_HASH_SHARDS).map(|_| Default::default()).collect(),
+            computed: (0..PATH_HASH_SHARDS).map(|_| Default::default()).collect(),
+            computed_ancestors: (0..PATH_HASH_SHARDS).map(|_| Default::default()).collect(),
+        }
+    }
 }
 
 impl PathHashes {
+    #[inline]
+    fn shard(hash: u64) -> usize {
+        crate::fast_hash::shard_of(hash, PATH_HASH_SHARDS)
+    }
+
     /// Note a registered output path, by its hash and its proper
     /// ancestors' (nearest first, [`HashedPath`]).
     pub(super) fn insert_hashed(&self, path: u64, proper_ancestors: &[u64]) {
-        self.paths
-            .lock()
+        self.paths[Self::shard(path)]
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path);
-        let mut ancestors = self.ancestors.lock().unwrap_or_else(|e| e.into_inner());
-        for hash in proper_ancestors {
-            if !ancestors.insert(*hash) {
+        for &hash in proper_ancestors {
+            let shard = &self.ancestors[Self::shard(hash)];
+            if shard
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&hash)
+            {
+                break;
+            }
+            if !shard
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(hash)
+            {
                 break;
             }
         }
@@ -236,41 +270,53 @@ impl PathHashes {
 
     /// Whether registering `summary`'s paths would meet a registered path.
     pub(super) fn meet(&self, summary: &parallel::OutputSummary) -> bool {
-        {
-            let paths = self.paths.lock().unwrap_or_else(|e| e.into_inner());
-            if summary
-                .paths
-                .iter()
-                .chain(&summary.ancestors)
-                .any(|hash| paths.contains(hash))
-            {
-                return true;
-            }
+        if summary.paths.iter().chain(&summary.ancestors).any(|hash| {
+            self.paths[Self::shard(*hash)]
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(hash)
+        }) {
+            return true;
         }
-        let ancestors = self.ancestors.lock().unwrap_or_else(|e| e.into_inner());
-        summary.paths.iter().any(|hash| ancestors.contains(hash))
+        summary.paths.iter().any(|hash| {
+            self.ancestors[Self::shard(*hash)]
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(hash)
+        })
     }
 
     /// Note the outputs of the compute at plan index `index`, and whether
     /// they meet those of an earlier compute.
     pub(super) fn meet_earlier(&self, index: u32, summary: &parallel::OutputSummary) -> bool {
-        let note = |map: &std::sync::Mutex<crate::fast_hash::FxHashMap<u64, u32>>,
+        let note = |shards: &[std::sync::RwLock<crate::fast_hash::FxHashMap<u64, u32>>],
                     hashes: &[u64]| {
-            let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
-            for hash in hashes {
-                let lowest = map.entry(*hash).or_insert(index);
+            for &hash in hashes {
+                let shard = &shards[Self::shard(hash)];
+                if shard
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&hash)
+                    .is_some_and(|lowest| *lowest <= index)
+                {
+                    continue;
+                }
+                let mut map = shard.write().unwrap_or_else(|e| e.into_inner());
+                let lowest = map.entry(hash).or_insert(index);
                 *lowest = (*lowest).min(index);
             }
         };
         note(&self.computed, &summary.paths);
         note(&self.computed_ancestors, &summary.ancestors);
-        let earlier = |map: &std::sync::Mutex<crate::fast_hash::FxHashMap<u64, u32>>,
+        let earlier = |shards: &[std::sync::RwLock<crate::fast_hash::FxHashMap<u64, u32>>],
                        hashes: &[&[u64]]| {
-            let map = map.lock().unwrap_or_else(|e| e.into_inner());
-            hashes
-                .iter()
-                .flat_map(|hashes| hashes.iter())
-                .any(|hash| map.get(hash).is_some_and(|lowest| *lowest < index))
+            hashes.iter().flat_map(|hashes| hashes.iter()).any(|hash| {
+                shards[Self::shard(*hash)]
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(hash)
+                    .is_some_and(|lowest| *lowest < index)
+            })
         };
         earlier(&self.computed, &[&summary.paths, &summary.ancestors])
             || earlier(&self.computed_ancestors, &[&summary.paths])
@@ -563,14 +609,13 @@ impl SharedView {
     /// `reader`) is a registered producer's or an earlier compute's.
     pub(super) fn meets_earlier(&self, hash: u64, reader: u32) -> bool {
         self.registered.as_ref().is_some_and(|registered| {
-            registered
-                .paths
-                .lock()
+            let shard = PathHashes::shard(hash);
+            registered.paths[shard]
+                .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&hash)
-                || registered
-                    .computed
-                    .lock()
+                || registered.computed[shard]
+                    .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&hash)
                     .is_some_and(|lowest| *lowest < reader)

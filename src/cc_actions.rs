@@ -515,7 +515,7 @@ pub(crate) fn call<'v>(
                     .and_then(crate::starlark_types::unpack_label);
                 for entry in entries {
                     let (filter, list) = entry.split_once('@').unwrap_or((entry.as_str(), ""));
-                    let filter = crate::coverage::RegexFilter::parse(filter).map_err(failure)?;
+                    let filter = cached_regex_filter(filter).map_err(failure)?;
                     if label
                         .as_deref()
                         .is_some_and(|label| filter.is_included(label))
@@ -1508,6 +1508,7 @@ fn create_cc_compile_action<'v>(
     let label_owner = context.label.clone();
     let active_owner = context.active.clone();
     let _ = context;
+    let compiled_copts_filter = copts_filter.as_ref().map(CompiledCoptsFilter::new);
     let mut arguments = vec![tool];
     for (owner, flags) in data.per_feature_expansions(&action_name, variables, eval)? {
         for flag in flags {
@@ -1515,9 +1516,9 @@ fn create_cc_compile_action<'v>(
             // flag survives unless the nocopts regex FULLY matches it; the
             // unfiltered_compile_flags feature is exempt.
             if owner == "unfiltered_compile_flags"
-                || copts_filter
+                || compiled_copts_filter
                     .as_ref()
-                    .is_none_or(|filter| passes_filter(filter, &flag))
+                    .is_none_or(|filter| filter.passes(&flag))
             {
                 arguments.push(flag);
             }
@@ -1997,18 +1998,63 @@ fn compile_compute_key<'v>(parts: &CompileKeyParts<'_, 'v>) -> starlark::Result<
     Ok(fp.into_inner())
 }
 
+/// Cached parsed `--per_file_copt` [`crate::coverage::RegexFilter`]s,
+/// avoiding regex compilation on every C++ source file.
+fn cached_regex_filter(spec: &str) -> Result<Arc<crate::coverage::RegexFilter>, String> {
+    use std::sync::{OnceLock, RwLock};
+    type FilterCache =
+        RwLock<crate::fast_hash::FxHashMap<String, Arc<crate::coverage::RegexFilter>>>;
+    static CACHE: OnceLock<FilterCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(found) = cache
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(spec)
+        .cloned()
+    {
+        return Ok(found);
+    }
+    let parsed = Arc::new(crate::coverage::RegexFilter::parse(spec)?);
+    let mut write = cache.write().unwrap_or_else(|e| e.into_inner());
+    if write.len() >= 256 {
+        write.clear();
+    }
+    write.insert(spec.to_owned(), Arc::clone(&parsed));
+    Ok(parsed)
+}
+
+/// Anchored nocopts filter compiled once per action instead of once per flag.
+struct CompiledCoptsFilter<'a> {
+    anchored: Option<fancy_regex::Regex>,
+    fallback: &'a fancy_regex::Regex,
+}
+
+impl<'a> CompiledCoptsFilter<'a> {
+    fn new(filter: &'a fancy_regex::Regex) -> Self {
+        let anchored = format!("^(?:{})$", filter.as_str());
+        Self {
+            anchored: fancy_regex::Regex::new(&anchored).ok(),
+            fallback: filter,
+        }
+    }
+
+    fn passes(&self, flag: &str) -> bool {
+        match &self.anchored {
+            Some(full) => !full.is_match(flag).unwrap_or(false),
+            // Unanchorable patterns fall back to a find (Bazel compiles Java
+            // regexes; the native profile cannot represent a full match of a
+            // pattern that fancy-regex cannot re-anchor, so it filters less).
+            None => !self.fallback.is_match(flag).unwrap_or(false),
+        }
+    }
+}
+
 /// CcCommon.CoptsFilter.passesFilter (CcCommon.java:122-130): the flag passes
 /// unless the nocopts regex fully matches it (Pattern.matcher.matches, not
 /// find).
+#[cfg(test)]
 fn passes_filter(filter: &fancy_regex::Regex, flag: &str) -> bool {
-    let anchored = format!("^(?:{})$", filter.as_str());
-    match fancy_regex::Regex::new(&anchored) {
-        Ok(full) => !full.is_match(flag).unwrap_or(false),
-        // Unanchorable patterns fall back to a find (Bazel compiles Java
-        // regexes; the native profile cannot represent a full match of a
-        // pattern that fancy-regex cannot re-anchor, so it filters less).
-        Err(_) => !filter.is_match(flag).unwrap_or(false),
-    }
+    CompiledCoptsFilter::new(filter).passes(flag)
 }
 
 #[cfg(test)]

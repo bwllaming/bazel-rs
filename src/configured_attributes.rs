@@ -519,7 +519,7 @@ fn configurable_attributes(rule: &Rule) -> Vec<(AttributeSource<'_>, &[Configura
     if let Some(native) = &rule.native
         && let Some(class) = crate::native_rules::rule_class(&native.rule_class)
     {
-        for attribute in class.attrs {
+        for attribute in &class.attrs {
             if let Some(parts) = native.configurable.get(attribute.name) {
                 attributes.push((AttributeSource::Native(attribute), parts.as_slice()));
             }
@@ -529,7 +529,7 @@ fn configurable_attributes(rule: &Rule) -> Vec<(AttributeSource<'_>, &[Configura
         let builtin = &custom.declaration.builtin;
         for attribute in crate::native_rules::starlark_builtins(builtin.kind).attrs() {
             if let Some(parts) = builtin.target.configurable.get(attribute.name) {
-                attributes.push((AttributeSource::Native(attribute.clone()), parts.as_slice()));
+                attributes.push((AttributeSource::Native(attribute), parts.as_slice()));
             }
         }
         for name in &custom.declaration.attr_order {
@@ -545,7 +545,7 @@ fn configurable_attributes(rule: &Rule) -> Vec<(AttributeSource<'_>, &[Configura
 }
 
 enum AttributeSource<'a> {
-    Native(crate::native_rules::NativeAttr),
+    Native(&'static crate::native_rules::NativeAttr),
     Starlark(&'a str, &'a crate::custom_rule::AttrSpec),
 }
 
@@ -735,7 +735,7 @@ pub fn transition_attributes(
             continue;
         };
         if let Some(parts) = target.configurable.get(native) {
-            let info = AttributeSource::Native(attribute.clone());
+            let info = AttributeSource::Native(attribute);
             if let Some(value) = resolve(info.info(), parts) {
                 values.push((starlark_name, value));
             }

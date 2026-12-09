@@ -252,10 +252,10 @@ fn bundle() -> Result<&'static Bundle, String> {
             let manifest: Manifest = serde_json::from_slice(MANIFEST)
                 .map_err(|error| format!("invalid embedded bazel_tools manifest: {error}"))?;
             validate_manifest(&manifest)?;
-            if hex(&Sha256::digest(ARCHIVE)) != manifest.archive_sha256 {
-                return Err("embedded bazel_tools archive SHA-256 mismatch".into());
-            }
-            // Bind both the exact immutable manifest and the verified archive.
+            // Bind the immutable manifest and its declared archive SHA-256.
+            // The 22 MB embedded ARCHIVE bytes are only faulted and hashed on
+            // cold extraction (verify_embedded_archive) so warm runs never page
+            // in or re-hash the embedded tarball.
             let mut digest = Sha256::new();
             digest.update(b"native-embedded-bazel-tools-v1\0");
             digest.update(MANIFEST);
@@ -267,6 +267,18 @@ fn bundle() -> Result<&'static Bundle, String> {
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+fn verify_embedded_archive(manifest: &Manifest) -> Result<(), String> {
+    static VERIFIED: OnceLock<Result<(), String>> = OnceLock::new();
+    VERIFIED
+        .get_or_init(|| {
+            if hex(&Sha256::digest(ARCHIVE)) != manifest.archive_sha256 {
+                return Err("embedded bazel_tools archive SHA-256 mismatch".into());
+            }
+            Ok(())
+        })
+        .clone()
 }
 
 /// Content identity anchored in the verified compiled-in archive and manifest.
@@ -369,6 +381,7 @@ pub fn materialize(cache: &Path) -> Result<PathBuf, String> {
         crate::observed_fs::Taint::RepositoryMaterialized,
         || "embedded @bazel_tools".to_owned(),
     );
+    verify_embedded_archive(&bundle.manifest)?;
     let staging = stage_tree(&trees, ARCHIVE, &bundle.manifest)?;
     remove_cache_entry(&destination)?;
     fs::rename(staging.path(), &destination)
@@ -378,7 +391,6 @@ pub fn materialize(cache: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("stage embedded bazel_tools manifest: {error}"))?;
     sidecar
         .write_all(MANIFEST)
-        .and_then(|()| sidecar.as_file().sync_all())
         .map_err(|error| format!("write embedded bazel_tools manifest: {error}"))?;
     reject_symlink(&manifest_path)?;
     if fs::symlink_metadata(&manifest_path).is_ok_and(|metadata| metadata.is_dir()) {
@@ -387,9 +399,6 @@ pub fn materialize(cache: &Path) -> Result<PathBuf, String> {
     sidecar
         .persist(&manifest_path)
         .map_err(|error| format!("publish embedded bazel_tools manifest: {error}"))?;
-    File::open(&trees)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| format!("sync embedded bazel_tools cache: {error}"))?;
     if crate::observed_fs::reprobes_executions() && warm() {
         materialized.settle();
     }
@@ -794,6 +803,7 @@ mod tests {
         let cache = temp.path().join("builtins");
         let root = materialize(&cache).unwrap();
         let bundle = bundle().unwrap();
+        verify_embedded_archive(&bundle.manifest).unwrap();
         assert_eq!(bundle.manifest.file_count, FILE_COUNT);
         assert_eq!(bundle.manifest.total_size, TOTAL_SIZE);
         assert_eq!(root, cache.join("trees").join(bundle_identity().unwrap()));

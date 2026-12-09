@@ -1817,6 +1817,7 @@ impl Coord<'_> {
                 freed: std::cell::Cell::new(false),
                 planned: &planned,
                 imported: std::cell::RefCell::new(Vec::new()),
+                imported_set: std::cell::RefCell::new(crate::fast_hash::FxHashSet::default()),
             };
             let mut pass = Pass1::new(Options {
                 no_edges: true,
@@ -1909,6 +1910,7 @@ struct SubtreeSource<'a, 'v> {
     /// subtree is not replayed.
     planned: &'a dyn Fn(&ConfiguredTargetKey) -> bool,
     imported: std::cell::RefCell<Vec<ConfiguredTargetKey>>,
+    imported_set: std::cell::RefCell<crate::fast_hash::FxHashSet<ConfiguredTargetKey>>,
 }
 
 /// A planned configured target's transcript for a subtree's pass 1: done.
@@ -1925,9 +1927,8 @@ impl Transcripts for SubtreeSource<'_, '_> {
             && (self.planned)(&ct.key)
             && record.complete
         {
-            let mut imported = self.imported.borrow_mut();
-            if !imported.contains(&ct.key) {
-                imported.push(ct.key.clone());
+            if self.imported_set.borrow_mut().insert(ct.key.clone()) {
+                self.imported.borrow_mut().push(ct.key.clone());
             }
             return Some(Ct1Record {
                 events: PLANNED,

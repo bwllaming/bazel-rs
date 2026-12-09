@@ -111,6 +111,86 @@ impl<'a> Pattern<'a> {
         }
     }
 
+    /// Stack-allocated NFA state bitmask for patterns with fewer than 63
+    /// components (virtually all real glob patterns), avoiding per-segment
+    /// `Vec<bool>` heap allocations.
+    #[inline]
+    fn close_bits(&self, mut bits: u64) -> u64 {
+        for (index, component) in self.components.iter().enumerate() {
+            if (bits & (1u64 << index)) != 0 && *component == "**" {
+                bits |= 1u64 << (index + 1);
+            }
+        }
+        bits
+    }
+
+    #[inline]
+    fn step_bits(&self, states: u64, component: &str, mode: MatchMode, close_after: bool) -> u64 {
+        let mut next = 0u64;
+        let mut active = states & ((1u64 << self.components.len()) - 1);
+        while active != 0 {
+            let index = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let pattern = self.components[index];
+            if pattern == "**" {
+                next |= (1u64 << index) | (1u64 << (index + 1));
+            } else if match mode {
+                MatchMode::Exclude => wildcard_matches(pattern, component),
+                _ => self.component_matches(pattern, component),
+            } {
+                next |= 1u64 << (index + 1);
+            }
+        }
+        if close_after {
+            self.close_bits(next)
+        } else {
+            next
+        }
+    }
+
+    fn match_bits(&self, path: &str, mode: MatchMode) -> u64 {
+        let mut states = self.close_bits(1u64);
+        if path.is_empty() {
+            return states;
+        }
+        let mut components = path.split('/').peekable();
+        while let Some(component) = components.next() {
+            let close_after = mode != MatchMode::IncludeFile || components.peek().is_some();
+            states = self.step_bits(states, component, mode, close_after);
+            if states == 0 {
+                return 0;
+            }
+        }
+        states
+    }
+
+    fn step_vec(
+        &self,
+        states: &[bool],
+        component: &str,
+        mode: MatchMode,
+        close_after: bool,
+    ) -> Vec<bool> {
+        let mut next = vec![false; states.len()];
+        for (index, pattern) in self.components.iter().enumerate() {
+            if states[index] {
+                if *pattern == "**" {
+                    next[index] = true;
+                    next[index + 1] = true;
+                } else if match mode {
+                    MatchMode::Exclude => wildcard_matches(pattern, component),
+                    _ => self.component_matches(pattern, component),
+                } {
+                    next[index + 1] = true;
+                }
+            }
+        }
+        if close_after {
+            self.close(&mut next);
+        }
+        next
+    }
+
     // NFA states are positions between pattern components. Epsilon closure
     // lets ** consume zero components; its self-loop consumes one component.
     // This is iterative even for adversarially deep paths and patterns.
@@ -119,35 +199,19 @@ impl<'a> Pattern<'a> {
     }
 
     fn match_states(&self, path: &str, mode: MatchMode) -> Vec<bool> {
+        if self.components.len() < 63 {
+            let bits = self.match_bits(path, mode);
+            return (0..=self.components.len())
+                .map(|i| (bits & (1u64 << i)) != 0)
+                .collect();
+        }
         let mut states = vec![false; self.components.len() + 1];
         states[0] = true;
         self.close(&mut states);
         let mut components = path.split('/').peekable();
         while let Some(component) = components.next() {
-            let mut next = vec![false; states.len()];
-            for (index, pattern) in self.components.iter().enumerate() {
-                if states[index] {
-                    if *pattern == "**" {
-                        next[index] = true;
-                        // Consuming this component also finishes **. This is
-                        // different from stepping into an unconsumed trailing
-                        // ** after matching a regular file with a prior segment.
-                        next[index + 1] = true;
-                    } else if match mode {
-                        MatchMode::Exclude => wildcard_matches(pattern, component),
-                        _ => self.component_matches(pattern, component),
-                    } {
-                        next[index + 1] = true;
-                    }
-                }
-            }
-            // Include discovery cannot continue a pattern after reaching a
-            // regular file, even if the remaining ** could match zero segments.
-            // Exclusions instead match complete path strings, without statting.
-            if mode != MatchMode::IncludeFile || components.peek().is_some() {
-                self.close(&mut next);
-            }
-            states = next;
+            let close_after = mode != MatchMode::IncludeFile || components.peek().is_some();
+            states = self.step_vec(&states, component, mode, close_after);
         }
         states
     }
@@ -170,6 +234,17 @@ impl<'a> Pattern<'a> {
             Some((parent, last)) => (Some(parent), last),
             None => (None, path),
         };
+        if self.components.len() < 63 {
+            let states = match parent {
+                Some(parent) => self.match_bits(parent, MatchMode::IncludeDirectory),
+                None => self.close_bits(1u64),
+            };
+            return self.components.iter().enumerate().any(|(index, pattern)| {
+                (states & (1u64 << index)) != 0
+                    && pattern.contains('*')
+                    && (*pattern == "**" || self.component_matches(pattern, last))
+            });
+        }
         let states = match parent {
             Some(parent) => self.states(parent),
             None => {
@@ -197,11 +272,19 @@ impl<'a> Pattern<'a> {
     }
 
     fn matches(&self, path: &str) -> bool {
-        self.match_states(path, MatchMode::Exclude)[self.components.len()]
+        if self.components.len() < 63 {
+            (self.match_bits(path, MatchMode::Exclude) & (1u64 << self.components.len())) != 0
+        } else {
+            self.match_states(path, MatchMode::Exclude)[self.components.len()]
+        }
     }
 
     fn matches_file(&self, path: &str) -> bool {
-        self.match_states(path, MatchMode::IncludeFile)[self.components.len()]
+        if self.components.len() < 63 {
+            (self.match_bits(path, MatchMode::IncludeFile) & (1u64 << self.components.len())) != 0
+        } else {
+            self.match_states(path, MatchMode::IncludeFile)[self.components.len()]
+        }
     }
 }
 
@@ -355,25 +438,136 @@ fn read_listing(
         .map_err(|error| jni_error_at(581, directory, &error))
 }
 
+/// Pre-parsed pattern + precomputed parent directory NFA state for stepping
+/// single directory entry names without reparsing or allocating `{relative}/{name}`.
+pub(crate) struct CompiledPattern<'a> {
+    pattern: Pattern<'a>,
+    base_bits: Option<u64>,
+    base_vec: Vec<bool>,
+}
+
+impl<'a> CompiledPattern<'a> {
+    pub(crate) fn compile(text: &'a str, relative: &str, mode: bool) -> Option<Self> {
+        let pattern = Pattern::parse(text).ok()?;
+        let match_mode = if mode {
+            MatchMode::Exclude
+        } else {
+            MatchMode::IncludeDirectory
+        };
+        if pattern.components.len() < 63 {
+            let base = if relative.is_empty() {
+                pattern.close_bits(1u64)
+            } else {
+                pattern.match_bits(relative, match_mode)
+            };
+            Some(Self {
+                pattern,
+                base_bits: Some(base),
+                base_vec: Vec::new(),
+            })
+        } else {
+            let base = if relative.is_empty() {
+                let mut states = vec![false; pattern.components.len() + 1];
+                states[0] = true;
+                pattern.close(&mut states);
+                states
+            } else {
+                pattern.match_states(relative, match_mode)
+            };
+            Some(Self {
+                pattern,
+                base_bits: None,
+                base_vec: base,
+            })
+        }
+    }
+
+    /// Whether stepping `name` leaves any active include state (matches [`listing_keeps`]).
+    #[inline]
+    pub(crate) fn keeps_name(&self, name: &str) -> bool {
+        if let Some(base) = self.base_bits {
+            self.pattern
+                .step_bits(base, name, MatchMode::IncludeDirectory, true)
+                != 0
+        } else {
+            self.pattern
+                .step_vec(&self.base_vec, name, MatchMode::IncludeDirectory, true)
+                .contains(&true)
+        }
+    }
+
+    /// Whether stepping `name` reaches the accept state as an exclusion (matches [`excluded_entry`]).
+    #[inline]
+    pub(crate) fn excludes_name(&self, name: &str) -> bool {
+        if let Some(base) = self.base_bits {
+            (self.pattern.step_bits(base, name, MatchMode::Exclude, true)
+                & (1u64 << self.pattern.components.len()))
+                != 0
+        } else {
+            self.pattern
+                .step_vec(&self.base_vec, name, MatchMode::Exclude, true)
+                [self.pattern.components.len()]
+        }
+    }
+}
+
+/// Precompiled directory listing projection for `observed_fs::read_dir_projected`
+/// and `snapshot::validate` — parses patterns and steps `relative` once per
+/// directory instead of once per entry.
+pub(crate) struct CompiledListing<'a> {
+    include: Option<Option<CompiledPattern<'a>>>,
+    excludes: Vec<CompiledPattern<'a>>,
+}
+
+impl<'a> CompiledListing<'a> {
+    pub(crate) fn new(pattern: Option<&'a str>, relative: &str, excludes: &'a [String]) -> Self {
+        let include = pattern.map(|p| CompiledPattern::compile(p, relative, false));
+        let excludes = excludes
+            .iter()
+            .filter_map(|p| CompiledPattern::compile(p, relative, true))
+            .collect();
+        Self { include, excludes }
+    }
+
+    #[inline]
+    pub(crate) fn keeps(&self, name: &std::ffi::OsStr) -> bool {
+        let Some(include) = &self.include else {
+            return true;
+        };
+        let Some(name) = name.to_str() else {
+            return true;
+        };
+        if matches!(name, "BUILD" | "BUILD.bazel") {
+            return true;
+        }
+        match include {
+            Some(compiled) => compiled.keeps_name(name),
+            None => true,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn excluded_file(&self, name: &std::ffi::OsStr) -> bool {
+        if self.excludes.is_empty() {
+            return false;
+        }
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if matches!(name, "BUILD" | "BUILD.bazel") {
+            return false;
+        }
+        self.excludes
+            .iter()
+            .any(|compiled| compiled.excludes_name(name))
+    }
+}
+
 /// Whether a `glob()`'s exclude patterns remove the entry `name` of the
 /// directory at `relative` (below the package), as a file
 /// (crate::observed_fs::Projection::Excluding).
 pub(crate) fn excluded_entry(excludes: &[String], relative: &str, name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return false;
-    };
-    // A subpackage lookup consults the BUILD markers of a listing.
-    if matches!(name, "BUILD" | "BUILD.bazel") {
-        return false;
-    }
-    let path = if relative.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{relative}/{name}")
-    };
-    excludes
-        .iter()
-        .any(|text| Pattern::parse(text).is_ok_and(|pattern| pattern.matches(&path)))
+    CompiledListing::new(None, relative, excludes).excluded_file(name)
 }
 
 /// An exclusion whose split segments include an empty, `.` or `..` one: no
@@ -391,21 +585,7 @@ fn never_matching_exclusion(text: &str) -> bool {
 /// check), a BUILD marker (`is_subpackage` answers from a subdirectory's
 /// early listing) and a name that is not UTF-8 (the walker's error).
 pub(crate) fn listing_keeps(pattern: &str, relative: &str, name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return true;
-    };
-    if matches!(name, "BUILD" | "BUILD.bazel") {
-        return true;
-    }
-    let Ok(pattern) = Pattern::parse(pattern) else {
-        return true;
-    };
-    let path = if relative.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{relative}/{name}")
-    };
-    pattern.states(&path).contains(&true)
+    CompiledListing::new(Some(pattern), relative, &[]).keeps(name)
 }
 
 /// Return the results of `glob()` like Bazel 9.3's SINGLE_GLOBS_HYBRID
