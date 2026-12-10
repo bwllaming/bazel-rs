@@ -49,7 +49,9 @@ const BATCH: Duration = Duration::from_millis(50);
 /// `O_NOATIME`: the collector's reads never make an entry look used.
 const NOATIME: i32 = 0o1_000_000;
 
-const INDEX: &str = "index";
+/// Version 2 (with the linked part) has a name of its own: binaries of
+/// version 1 keep theirs, and neither overwrites the other's.
+const INDEX: &str = "index2";
 const INDEX_MAGIC: &[u8; 8] = b"BZRSGCIX";
 const INDEX_VERSION: u32 = 2;
 
@@ -1464,7 +1466,7 @@ fn collect_at(
         && let Ok(admission) = super::open_lock_file(&gc.join(super::ADMISSION))
         && fs2::FileExt::try_lock_exclusive(&admission).is_ok()
     {
-        super::live_commands(cache, true);
+        super::live_commands(cache, super::Listing::Exclusive);
     }
     // What a killed or bounded collection left in the trash goes first (no
     // path names it: also while others use the cache).
@@ -1544,7 +1546,7 @@ fn collect_at(
     // What a concurrent collection may remove, and what the live commands
     // protect now (checked again before every batch).
     let cutoffs = if shared {
-        let live = super::live_commands(cache, false);
+        let live = super::live_commands(cache, super::Listing::Peek);
         report.concurrent = Some(live.len());
         Cutoffs::of(&live)
     } else {
@@ -1758,7 +1760,7 @@ fn collect_at(
             report.stopped = Some("the admission lock is busy");
             break;
         }
-        let live = super::live_commands(cache, true);
+        let live = super::live_commands(cache, super::Listing::Admitted);
         if let Err(reason) = super::protocol_holds(cache, &live) {
             report.stopped = Some(reason);
             break;
@@ -2413,6 +2415,16 @@ mod tests {
         now: i64,
     }
 
+    /// [`Fixture::holder`]'s process.
+    struct Holder(std::process::Child);
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     fn set_times(path: &Path, secs: i64) {
         use rustix::fs::{AtFlags, CWD, Timespec, Timestamps};
         let time = Timespec {
@@ -2525,20 +2537,40 @@ mod tests {
             self.run(policy, Mode::Explicit { dry_run: false })
         }
 
-        /// A live command registered with `start` and `resolution`, until
-        /// the file is dropped.
-        fn live(&self, start: i64, resolution: i64) -> File {
-            use std::io::Write as _;
-            let live = self.cache().join("gc/live");
-            fs::create_dir_all(&live).unwrap();
-            // Named by this process's pid, as a registration is: its locks
-            // (the test's) carry that pid.
-            let name = format!("{}-test-{start}", std::process::id());
-            let mut file = File::create(live.join(name)).unwrap();
-            file.write_all(format!("bazel-rs live 1\n{start}\n{resolution}\n").as_bytes())
+        /// Another process using the cache (a command): it holds the cache
+        /// lock shared and, with `registration` (start, resolution), is a
+        /// live command under its own pid; killed when dropped.
+        fn holder(&self, registration: Option<(i64, i64)>) -> Holder {
+            use std::io::BufRead as _;
+            let mut command = std::process::Command::new("python3");
+            command
+                .args([
+                    "-c",
+                    "import fcntl, os, sys, time\n\
+                     cache = sys.argv[1]\n\
+                     if len(sys.argv) > 2:\n\
+                     \x20   live = os.path.join(cache, 'gc', 'live')\n\
+                     \x20   os.makedirs(live, exist_ok=True)\n\
+                     \x20   fd = os.open(os.path.join(live, '%d-holder' % os.getpid()), os.O_CREAT | os.O_WRONLY, 0o644)\n\
+                     \x20   fcntl.flock(fd, fcntl.LOCK_EX)\n\
+                     \x20   os.write(fd, ('bazel-rs live 1\\n%s\\n%s\\n' % (sys.argv[2], sys.argv[3])).encode())\n\
+                     lock = os.open(cache, os.O_RDONLY)\n\
+                     fcntl.flock(lock, fcntl.LOCK_SH)\n\
+                     print('ready', flush=True)\n\
+                     time.sleep(60)\n",
+                ])
+                .arg(self.cache())
+                .stdout(std::process::Stdio::piped());
+            if let Some((start, resolution)) = registration {
+                command.arg(start.to_string()).arg(resolution.to_string());
+            }
+            let mut child = command.spawn().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.as_mut().unwrap())
+                .read_line(&mut line)
                 .unwrap();
-            fs2::FileExt::lock_exclusive(&file).unwrap();
-            file
+            assert_eq!(line, "ready\n");
+            Holder(child)
         }
 
         /// An automatic collection while others use the cache.
@@ -2738,7 +2770,7 @@ mod tests {
         fs::write(&unlinked, b"copy").unwrap();
         let linked = cas.join(format!("{}-555", id(3)));
         fs::hard_link(in_use.join("outputs/out"), &linked).unwrap();
-        let live = fixture.live(now - 3600, 0);
+        let live = fixture.holder(Some((now - 3600, 0)));
         let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
         assert_eq!(report.concurrent, Some(1));
         assert!(
@@ -2755,13 +2787,14 @@ mod tests {
             "{line}"
         );
         // The command ended (its registration is stale now) and the hit is
-        // done: they go too.
+        // done: they go too, while a command started now runs.
         drop(live);
         drop(hit);
+        let _now = fixture.holder(Some((now, 0)));
         let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
-        assert_eq!(report.concurrent, Some(0));
+        assert_eq!(report.concurrent, Some(1));
         assert!(!in_use.exists() && !checking.exists() && tree.exists());
-        assert!(list(&fixture.cache().join("gc/live")).is_empty());
+        assert_eq!(list(&fixture.cache().join("gc/live")).len(), 1);
         // The blob the removed entry linked was recorded, and goes once no
         // command that was live then runs.
         assert!(fs::symlink_metadata(&linked).is_ok());
@@ -2830,6 +2863,17 @@ mod tests {
         let _ = earlier.wait();
         assert!(report.stopped.is_some() && old.exists(), "{report:?}");
         assert!(report.automatic_line().unwrap().contains("stopped: "));
+        // Nobody else visible: hidden users (another namespace or host).
+        let report = fixture.shared(&policy(Budget::Off, Some(5), None));
+        assert!(
+            report
+                .stopped
+                .is_some_and(|reason| reason.contains("not visible")),
+            "{report:?}"
+        );
+        assert!(old.exists());
+        // A command of this version: removed.
+        let _registered = fixture.holder(Some((fixture.now, 0)));
         fixture.shared(&policy(Budget::Off, Some(5), None));
         assert!(!old.exists());
     }
@@ -3144,7 +3188,7 @@ mod tests {
         // An automatic run sizes, records the sizes, removes the old entry.
         let report = fixture.run(&policy(Budget::Off, Some(60), None), Mode::Automatic);
         assert!(report.sized && !entry.exists() && tree.exists());
-        let index = Index::read(&fixture.cache().join("gc/index"));
+        let index = Index::read(&fixture.cache().join("gc").join(INDEX));
         assert!(index.records.contains_key(&(3, id(2))));
         assert!(index.records.keys().all(|(code, _)| *code != 0));
         let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();

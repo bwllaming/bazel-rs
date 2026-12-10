@@ -233,9 +233,11 @@ archives, `builtins/locks`.
 An entry's size is the blocks of its files divided by their link counts, so
 the entries of the cache add up to what it occupies on disk (an output and
 its blob each count half; output-tree links of live worktrees are not
-counted). Sizes of entries are computed once and kept in `gc/index`
-(binary: `BZRSGCIX`, version, the first 8 bytes of the body's blake3, a
-postcard list of (kind, name, anchor inode and mtime, size, refs); also
+counted). Sizes of entries are computed once and kept in `gc/index2`
+(binary: `BZRSGCIX`, version 2, the first 8 bytes of the body's blake3, a
+postcard list of (kind, name, anchor inode and mtime, size, refs, the
+linked part); version 1, `gc/index`, stays the earlier binaries', so that
+neither overwrites the other's; also
 the identities pointers name), valid while the entry's anchor keeps its
 inode and mtime. An automatic collection sizes new entries for at most
 1 s (walks relative to their directories' descriptors); the size budget
@@ -369,14 +371,16 @@ command relies on until it ends, per category:
   has used nothing yet — and is removed only under the admission lock held
   exclusively (never one being written; the registrant waits for its own
   lock rather than trying it once). One that cannot be read protects
-  everything. A command waits for the admission lock for at most 10 s
+  everything; one that cannot even be opened (another user's?) refuses
+  concurrent collection, and an exclusive collection removes it. A command waits for the admission lock for at most 10 s
   (note after 1 s): a collector stopped while holding it (SIGSTOP) makes it
   run unregistered, which stops every concurrent collection while it runs
   (below). A command that makes the cache itself (it did not exist at
   start) registers and takes the lock the moment it creates it (the
   repository store before a recording window, or the action store:
-  `cache_gc::adopt`), so another command's collection never takes what it
-  makes.
+  `cache_gc::adopt`, under a mutex: another thread of the command that
+  needs the cache meanwhile waits until it is registered and locked), so
+  another command's collection never takes what it makes.
 * **Marks.** A hit marks its entry *before* it relies on it: when the
   manifest's (status's) last use is older than `now − recent` (resolution
   0: older than the command's start), its access time is set at once
@@ -429,7 +433,19 @@ command starting meanwhile waits that long before it registers), after
   against an unseen holder, as comparing counts would. A holder outside
   the protocol (an earlier binary) stops the collection. No `/proc/locks`
   (macOS), or no line for its own lock, is the same: no concurrent
-  collection.
+  collection. Further:
+  * the table is read three times and the lines merged: the kernel serves
+    it about a page per `read`, each restarting by position in per-CPU
+    lists (`locks_start`, `seq_hlist_start_percpu`), so a lock released
+    between two reads shifts the lines after it and one can be skipped;
+    an extra line can only refuse;
+  * the cache lock was busy (the exclusive try failed): when no holder
+    but the collector is visible, the others are hidden (another PID
+    namespace, another host over NFS, a remote lock's negative pid) —
+    refused, at the first check and at every batch;
+  * a collector whose `/proc/self/status` `NSpid:` lists more than one pid
+    (its `/proc` is an outer namespace's, whose pids are not the ones the
+    registrations are named by), or none, is refused.
 
 Concurrent collections remove action entries, test results and unlinked
 blobs (the bulk of a CI cache), and the state of deleted worktrees and
@@ -477,9 +493,14 @@ running command of this version relies on.
    at most that batch (≤ 50 ms), and it removes nothing it reads before
    being seen, since its first cache check follows its startup by far
    more (analysis). Concurrent collection is off wherever the check cannot
-   be made. Not detectable: an earlier binary in another PID namespace
-   while no command of this version runs there (its lock is not listed) —
-   do not share a cache across containers with earlier binaries.
+   be made. Not detectable: a process in another PID namespace (another
+   container with its own `/proc`) whose lock is not listed while some
+   other user of the cache is visible — an earlier binary there, or a
+   command of this version whose registration names a pid of its own
+   namespace that happens to be a visible pid here. Keep every user of a
+   shared cache in one PID namespace (CI runner containers sharing a host
+   directory: one container, or `BAZEL_RS_CACHE_GC=off` plus a periodic
+   `bazel-rs gc` on the host).
 
 Not protected (as before, now also within the window under the ceiling):
 programs started by `run` or from `bazel-bin` after their command ended (a

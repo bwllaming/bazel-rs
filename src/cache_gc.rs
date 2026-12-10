@@ -285,6 +285,8 @@ struct Installed {
     /// Registered and locked (the cache existed at [`install`], or the
     /// command made it since, [`adopt`]).
     adopted: std::sync::atomic::AtomicBool,
+    /// Held while [`adopt`] registers and locks.
+    adopting: Mutex<()>,
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
@@ -476,6 +478,7 @@ pub fn install(cache: &Path) {
         live: Mutex::new(live),
         own: Mutex::new(HashSet::new()),
         adopted: std::sync::atomic::AtomicBool::new(exists),
+        adopting: Mutex::new(()),
     });
 }
 
@@ -487,12 +490,16 @@ pub fn adopt() {
     let Some(installed) = INSTALLED.get() else {
         return;
     };
-    if installed.adopted.load(std::sync::atomic::Ordering::Acquire)
-        || !installed.cache.is_dir()
-        || installed
-            .adopted
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-    {
+    if installed.adopted.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    // Held until registered and locked: another thread that needs the
+    // cache meanwhile waits rather than using it unregistered.
+    let _adopting = installed
+        .adopting
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if installed.adopted.load(std::sync::atomic::Ordering::Acquire) || !installed.cache.is_dir() {
         return;
     }
     let live = register(&installed.cache, installed.started, false);
@@ -507,6 +514,9 @@ pub fn adopt() {
         .lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
+    installed
+        .adopted
+        .store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// The options of this command: automatic collection follows them at its
@@ -985,7 +995,7 @@ pub(crate) fn write_stamp(
 }
 
 /// One FLOCK line of `/proc/locks` (a holder, not a waiter).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct LockLine {
     pid: u32,
     major: u32,
@@ -1024,16 +1034,44 @@ fn flock_lines(table: &str) -> Vec<LockLine> {
 
 /// Whether every process using `cache` takes part in the use protocol, so
 /// that a collection may remove while they run: each holder of the cache
-/// lock is this process or a live command `live` names (by pid), and the
+/// lock is this process or a live command `live` names (by pid), at least
+/// one other holder is visible (the caller found the lock busy: an
+/// invisible holder is another PID namespace's, another host's), and the
 /// registration lock of each live command is visible (a command in another
-/// PID namespace is not, and neither is its cache lock: refused). The
-/// cache lock's device is read from this process's own line (its st_dev
-/// can differ, a btrfs subvolume). Err: why not.
+/// PID namespace is not, and neither is its cache lock: refused). This
+/// process must be in the initial PID namespace (one nested deeper does
+/// not see the outer holders). The cache lock's device is read from this
+/// process's own line (its st_dev can differ, a btrfs subvolume). Err: why
+/// not.
 pub(crate) fn protocol_holds(cache: &Path, live: &[Live]) -> Result<(), &'static str> {
     const UNKNOWN: &str = "other bazel-rs processes are using the cache, and collecting at the same time needs /proc/locks";
-    let table = fs::read_to_string("/proc/locks").map_err(|_| UNKNOWN)?;
+    const NESTED: &str = "other bazel-rs processes are using the cache, and this one runs in a nested PID namespace (container), which does not see them all";
+    let status = fs::read_to_string("/proc/self/status").map_err(|_| UNKNOWN)?;
+    if !in_initial_namespace(&status) {
+        return Err(NESTED);
+    }
     let ino = fs::metadata(cache).map_err(|_| UNKNOWN)?.ino();
-    protocol_holds_in(&flock_lines(&table), std::process::id(), ino, live)
+    // The kernel serves the table about a page per read, each restarting
+    // by position in its per-CPU lists: a lock released between two reads
+    // shifts the lines after it, and one can be skipped. Several reads,
+    // merged: a line seen once counts (an extra line can only refuse).
+    let mut lines = HashSet::new();
+    for _ in 0..3 {
+        let table = fs::read_to_string("/proc/locks").map_err(|_| UNKNOWN)?;
+        lines.extend(flock_lines(&table));
+    }
+    let lines: Vec<LockLine> = lines.into_iter().collect();
+    protocol_holds_in(&lines, std::process::id(), ino, live)
+}
+
+/// Whether `/proc/self/status` (`status`) shows the initial PID namespace:
+/// its `NSpid:` line lists one pid (one per nesting level otherwise; no
+/// such line: unknown, not assumed).
+fn in_initial_namespace(status: &str) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))
+        .is_some_and(|pids| pids.split_whitespace().count() == 1)
 }
 
 fn protocol_holds_in(
@@ -1046,6 +1084,10 @@ fn protocol_holds_in(
     const OUTSIDE: &str = "a bazel-rs process outside the collection protocol (an earlier version?) is using the cache";
     const NAMESPACE: &str =
         "a bazel-rs process of another PID namespace (container) is using the cache";
+    const HIDDEN: &str =
+        "the other users of the cache are not visible (another PID namespace or host)";
+    const UNOPENABLE: &str =
+        "a registration of a command using the cache cannot be opened (another user's?)";
     let own = lines
         .iter()
         .find(|line| line.pid == me && line.ino == ino)
@@ -1053,6 +1095,9 @@ fn protocol_holds_in(
     let device = (own.major, own.minor);
     let mut pids = HashSet::new();
     for command in live {
+        if command.unopenable {
+            return Err(UNOPENABLE);
+        }
         let (Some(pid), Some(registration)) = (command.pid, command.ino) else {
             return Err(NAMESPACE);
         };
@@ -1063,12 +1108,14 @@ fn protocol_holds_in(
         }
         pids.insert(pid);
     }
-    if lines.iter().any(|line| {
-        line.ino == ino
-            && (line.major, line.minor) == device
-            && line.pid != me
-            && !pids.contains(&line.pid)
-    }) {
+    let others: Vec<&LockLine> = lines
+        .iter()
+        .filter(|line| line.ino == ino && (line.major, line.minor) == device && line.pid != me)
+        .collect();
+    if others.is_empty() {
+        return Err(HIDDEN);
+    }
+    if others.iter().any(|line| !pids.contains(&line.pid)) {
         return Err(OUTSIDE);
     }
     Ok(())
@@ -1083,6 +1130,21 @@ pub(crate) struct Live {
     pub(crate) ino: Option<u64>,
     pub(crate) start: i64,
     pub(crate) resolution: i64,
+    /// The registration could not be opened (another user's?).
+    pub(crate) unopenable: bool,
+}
+
+/// How [`live_commands`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// Outside the admission lock: nothing is removed.
+    Peek,
+    /// Under the admission lock held exclusively: registrations whose lock
+    /// is free are removed.
+    Admitted,
+    /// Also under the cache lock held exclusively (no command uses the
+    /// cache): one that cannot be opened is removed too.
+    Exclusive,
 }
 
 /// The live commands of `cache`. A registration whose lock is free belongs
@@ -1092,7 +1154,7 @@ pub(crate) struct Live {
 /// `admitted` (the admission lock held exclusively: no registration is
 /// being written). One that cannot be read counts as started at the epoch
 /// with no resolution (it protects everything).
-pub(crate) fn live_commands(cache: &Path, admitted: bool) -> Vec<Live> {
+pub(crate) fn live_commands(cache: &Path, listing: Listing) -> Vec<Live> {
     let live = directory(cache).join(LIVE);
     let mut commands = Vec::new();
     let Ok(entries) = fs::read_dir(&live) else {
@@ -1103,6 +1165,7 @@ pub(crate) fn live_commands(cache: &Path, admitted: bool) -> Vec<Live> {
         ino: None,
         start: 0,
         resolution: i64::MAX / 2,
+        unopenable: false,
     };
     let gone = |error: &std::io::Error| error.kind() == ErrorKind::NotFound;
     for entry in entries.flatten() {
@@ -1119,13 +1182,20 @@ pub(crate) fn live_commands(cache: &Path, admitted: bool) -> Vec<Live> {
         let file = match File::open(&path) {
             Ok(file) => file,
             Err(error) if gone(&error) => continue,
+            Err(_) if listing == Listing::Exclusive => {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             Err(_) => {
-                commands.push(unreadable(pid));
+                commands.push(Live {
+                    unopenable: true,
+                    ..unreadable(pid)
+                });
                 continue;
             }
         };
         if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
-            if admitted {
+            if listing != Listing::Peek {
                 let _ = fs::remove_file(&path);
             }
             continue;
@@ -1146,6 +1216,7 @@ pub(crate) fn live_commands(cache: &Path, admitted: bool) -> Vec<Live> {
                 ino,
                 start,
                 resolution,
+                unopenable: false,
             },
             None => Live {
                 ino,
@@ -1283,9 +1354,10 @@ fn collect_at_end(installed: &Installed) {
         if fs2::FileExt::try_lock_exclusive(&collector).is_err() {
             return;
         }
-        if let Err(reason) =
-            protocol_holds(&installed.cache, &live_commands(&installed.cache, false))
-        {
+        if let Err(reason) = protocol_holds(
+            &installed.cache,
+            &live_commands(&installed.cache, Listing::Peek),
+        ) {
             skipped_note(installed, explicit_budget, reason);
             return;
         }
@@ -1447,6 +1519,7 @@ mod tests {
             ino: Some(ino),
             start: 0,
             resolution: 0,
+            unopenable: false,
         };
         // 100 is this process; 101 is registered (its registration lock on
         // inode 9 is visible); the waiter and the POSIX lock do not count;
@@ -1471,6 +1544,65 @@ mod tests {
                 .unwrap_err()
                 .contains("/proc/locks")
         );
+        // Only this process visible on the busy cache lock: the others are
+        // hidden.
+        let alone = flock_lines("1: FLOCK  ADVISORY  READ  100 00:3f:7 0 EOF\n");
+        assert!(
+            protocol_holds_in(&alone, 100, 7, &[])
+                .unwrap_err()
+                .contains("not visible")
+        );
+        // A registration that cannot be opened: named as such.
+        let unopenable = Live {
+            unopenable: true,
+            ..live(101, 9)
+        };
+        assert!(
+            protocol_holds_in(&lines, 100, 7, &[unopenable])
+                .unwrap_err()
+                .contains("cannot be opened")
+        );
+    }
+
+    #[test]
+    fn several_reads_of_the_lock_table_are_merged() {
+        // Two reads of a table that shifted between them (a lock released
+        // before the second page): the first misses 102's line, the
+        // second has it. Merged, the unregistered holder is found.
+        let first = "1: FLOCK  ADVISORY  READ  100 00:3f:7 0 EOF\n\
+                     2: FLOCK  ADVISORY  WRITE 101 00:3f:9 0 EOF\n\
+                     3: FLOCK  ADVISORY  READ  101 00:3f:7 0 EOF\n";
+        let second = "1: FLOCK  ADVISORY  READ  100 00:3f:7 0 EOF\n\
+                      2: FLOCK  ADVISORY  READ  102 00:3f:7 0 EOF\n";
+        let registered = [Live {
+            pid: Some(101),
+            ino: Some(9),
+            start: 0,
+            resolution: 0,
+            unopenable: false,
+        }];
+        assert_eq!(
+            protocol_holds_in(&flock_lines(first), 100, 7, &registered),
+            Ok(())
+        );
+        let merged: Vec<LockLine> = flock_lines(first)
+            .into_iter()
+            .chain(flock_lines(second))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        assert!(
+            protocol_holds_in(&merged, 100, 7, &registered)
+                .unwrap_err()
+                .contains("outside the collection protocol")
+        );
+    }
+
+    #[test]
+    fn only_the_initial_pid_namespace_sees_every_holder() {
+        assert!(in_initial_namespace("Name:\tx\nNSpid:\t4242\n"));
+        assert!(!in_initial_namespace("Name:\tx\nNSpid:\t4242\t17\n"));
+        assert!(!in_initial_namespace("Name:\tx\n"));
     }
 
     #[test]
@@ -1488,22 +1620,29 @@ mod tests {
             ino: Some(ino),
             start: 1000,
             resolution: 86400,
+            unopenable: false,
         };
         // Not admitted: a free registration is no live command, and stays.
-        assert_eq!(live_commands(cache.path(), false), vec![first.clone()]);
+        assert_eq!(
+            live_commands(cache.path(), Listing::Peek),
+            vec![first.clone()]
+        );
         assert!(live.join("2-b").exists());
-        assert_eq!(live_commands(cache.path(), true), vec![first.clone()]);
+        assert_eq!(
+            live_commands(cache.path(), Listing::Admitted),
+            vec![first.clone()]
+        );
         assert!(!live.join("2-b").exists());
         // Registration: start, resolution, locked until unregistered.
         let (path, file) = register(cache.path(), 3000, true).unwrap();
-        let mut commands = live_commands(cache.path(), true);
+        let mut commands = live_commands(cache.path(), Listing::Admitted);
         commands.sort_by_key(|command| command.start);
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[1].pid, Some(std::process::id()));
         assert_eq!((commands[1].start, commands[1].resolution), (3000, 0));
         drop(file);
         assert!(path.exists());
-        assert_eq!(live_commands(cache.path(), true), vec![first]);
+        assert_eq!(live_commands(cache.path(), Listing::Admitted), vec![first]);
         assert!(!path.exists());
     }
 
