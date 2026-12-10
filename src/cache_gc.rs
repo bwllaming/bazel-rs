@@ -996,9 +996,9 @@ struct LockLine {
 /// The FLOCK holders in `table` (`/proc/locks`):
 /// `N: FLOCK  ADVISORY  READ  <pid> <maj>:<min>:<ino> 0 EOF` (major and
 /// minor in hex); blocked waiters (`N: -> FLOCK ...`) excluded. The kernel
-/// lists only the locks whose owner is visible in the reader's PID
-/// namespace (fs/locks.c, locks_show: an owner that translates to pid 0 is
-/// skipped, since Linux 4.9), with the pid as the reader sees it.
+/// lists only the locks whose owner translates into the PID namespace of
+/// the `/proc` mount (fs/locks.c, locks_show skips an owner
+/// locks_translate_pid maps to 0), with that namespace's pid.
 fn flock_lines(table: &str) -> Vec<LockLine> {
     table
         .lines()

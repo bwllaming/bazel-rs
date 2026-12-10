@@ -422,8 +422,9 @@ command starting meanwhile waits that long before it registers), after
   line there (a btrfs subvolume's `st_dev` differs from the lock table's)
   — must be itself or a live command (a registration's name starts with
   its pid), and every live command's own registration lock must be
-  visible. The kernel lists only the locks whose owner is visible in the
-  reader's PID namespace (fs/locks.c `locks_show`, since Linux 4.9): a
+  visible. The kernel lists only the locks whose owner translates into
+  the PID namespace of the `/proc` mount (fs/locks.c `locks_show` skips
+  an owner `locks_translate_pid` maps to 0), with that namespace's pids: a
   command in another container is refused for that reason, not cancelled
   against an unseen holder, as comparing counts would. A holder outside
   the protocol (an earlier binary) stops the collection. No `/proc/locks`
