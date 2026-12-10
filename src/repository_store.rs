@@ -8267,6 +8267,10 @@ mod tests {
                 "mkdir -p lib/python3.13/__pycache__/x; chmod 000 lib/python3.13/__pycache__",
             ),
         ] {
+            // APFS refuses names that are not valid UTF-8.
+            if name == "non-utf8" && cfg!(target_os = "macos") {
+                continue;
+            }
             let marker = cache.path().join(name);
             fs::write(&marker, b"").unwrap();
             let script = stand_in(&marker, &format!("{action}; exit 0"));

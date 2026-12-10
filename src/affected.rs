@@ -2756,7 +2756,9 @@ mod tests {
 
     /// A git lock of the worktree that a live process has open is waited
     /// for, never removed; once closed it is stale and removed. The
-    /// repository's own lock files stay.
+    /// repository's own lock files stay. Linux only: the open files come
+    /// from /proc, which macOS lacks (there a held lock looks stale).
+    #[cfg(target_os = "linux")]
     #[test]
     fn stale_git_locks_wait_for_a_live_holder() {
         let root = tempfile::Builder::new()

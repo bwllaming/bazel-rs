@@ -362,7 +362,8 @@ bazel-rs [STARTUP...] affected --base=REV [--head=REV] [--worktree=DIR]
   `removed the stale git lock <path> (left by an interrupted git)`. A lock
   file that a live process still has open (`/proc/*/fd`: say, a git of a run
   killed alone, still finishing) is waited for, up to 60 s, and then fails
-  the run instead. The repository's own lock files are never touched, nor
+  the run instead (Linux: macOS has no /proc, so there every lock file in
+  the worktree's admin directory counts as stale). The repository's own lock files are never touched, nor
   anything of a `--worktree` that is not a linked worktree.
 - **Recreate once.** If `checkout -f` or `clean -ffdx` still fails (a
   damaged index, a lock that is not a file), the run notes
