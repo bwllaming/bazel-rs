@@ -8467,6 +8467,10 @@ struct CacheDirectories {
     locks: PathBuf,
     work: PathBuf,
     cas: PathBuf,
+    /// `locks` opened: a hit opens its entry's lock relative to it (one
+    /// component to look up; absolute lookups serialize on overlay file
+    /// systems).
+    locks_fd: Option<std::os::fd::OwnedFd>,
 }
 
 /// Cache roots (as the caller spells them) whose directories this process
@@ -8649,12 +8653,13 @@ fn ensure_cache(cache_root: &Path) -> Result<Arc<CacheDirectories>, String> {
     fs::create_dir_all(cache_root).map_err(|e| io_error("cannot create cache", cache_root, e))?;
     let root = fs::canonicalize(cache_root)
         .map_err(|e| io_error("cannot resolve cache", cache_root, e))?;
-    let directories = CacheDirectories {
+    let mut directories = CacheDirectories {
         actions: root.join("actions"),
         locks: root.join("locks"),
         work: root.join("work"),
         cas: root.join(CAS),
         root,
+        locks_fd: None,
     };
     for path in [
         &directories.actions,
@@ -8664,6 +8669,12 @@ fn ensure_cache(cache_root: &Path) -> Result<Arc<CacheDirectories>, String> {
     ] {
         ensure_directory(path)?;
     }
+    directories.locks_fd = rustix::fs::open(
+        &directories.locks,
+        rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .ok();
     // This process's work directories are claimed before it creates any;
     // those of processes that are gone go (a killed command's execution
     // roots, stashed ones among them: docs/HARDLINK_STAGING.md).
@@ -9943,6 +9954,7 @@ fn execute_with_remote_inner(
         locks,
         work: work_parent,
         cas,
+        locks_fd,
     } = &*directories;
     let (root, cas): (&Path, &Path) = (root, cas);
     count_check(0, &mut clock);
@@ -9992,15 +10004,21 @@ fn execute_with_remote_inner(
     let lock_path = locks.join(format!("{key}.lock"));
     // Read-only and never created here (the cheapest open): without the
     // file, the locked path below creates it (a collector creates it too).
-    let shared_check = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(&lock_path)
+    let shared_check = locks_fd
+        .as_ref()
+        .and_then(|directory| {
+            rustix::fs::openat(
+                directory,
+                format!("{key}.lock"),
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
             .ok()
-            .filter(|lock| FileExt::try_lock_shared(lock).is_ok())
-    };
+        })
+        .map(File::from)
+        .filter(|lock| FileExt::try_lock_shared(lock).is_ok());
     if let Some(shared_lock) = shared_check {
         let valid = cache_valid(
             &cached,
