@@ -959,9 +959,25 @@ pub(crate) fn read_stamp(cache: &Path) -> Option<Stamp> {
     })
 }
 
-/// When `cache` was created: its birth time, else (a file system without
-/// one) its last change.
+/// When `cache` was created: its birth time (on Linux from `statx` itself:
+/// std's `created()` fails on musl, the static release builds, whose std
+/// reads metadata without statx), else (a file system without one) its
+/// last change.
 fn created(cache: &Path) -> Option<SystemTime> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+        if let Ok(stat) = statx(CWD, cache, AtFlags::empty(), StatxFlags::BTIME)
+            && stat.stx_mask & StatxFlags::BTIME.bits() != 0
+            && let Ok(seconds) = u64::try_from(stat.stx_btime.tv_sec)
+        {
+            return Some(
+                SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(seconds)
+                    + Duration::from_nanos(u64::from(stat.stx_btime.tv_nsec)),
+            );
+        }
+    }
     let metadata = fs::metadata(cache).ok()?;
     metadata.created().or_else(|_| metadata.modified()).ok()
 }
@@ -1603,6 +1619,29 @@ mod tests {
         assert!(in_initial_namespace("Name:\tx\nNSpid:\t4242\n"));
         assert!(!in_initial_namespace("Name:\tx\nNSpid:\t4242\t17\n"));
         assert!(!in_initial_namespace("Name:\tx\n"));
+    }
+
+    /// The cache's birth, not its last change: a new top-level entry must
+    /// not postpone the first collection (std's `created()` fails on musl,
+    /// so this reads statx itself).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cache_is_created_at_its_birth_not_its_last_change() {
+        use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+        let cache = tempfile::tempdir().unwrap();
+        let born = statx(CWD, cache.path(), AtFlags::empty(), StatxFlags::BTIME).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(86400);
+        fs::File::open(cache.path())
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let created = created(cache.path()).unwrap();
+        if born.stx_mask & StatxFlags::BTIME.bits() == 0 {
+            // A file system without birth times: its last change.
+            assert_eq!(created, later);
+        } else {
+            assert!(created < SystemTime::now() + Duration::from_secs(60));
+        }
     }
 
     #[test]

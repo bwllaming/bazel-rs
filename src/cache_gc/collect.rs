@@ -86,6 +86,9 @@ pub struct Report {
     pub budget: Option<u64>,
     /// Whether every entry's size is known (else the budget waits).
     pub sized: bool,
+    /// Sizing is unfinished and what it measured so far already exceeds
+    /// this budget (the automatic line says so).
+    pub sizing_over: Option<u64>,
     /// Entries left because an earlier binary held their lock.
     pub busy: u64,
     /// Whether the trash was emptied.
@@ -149,6 +152,16 @@ impl Report {
 
     /// The line an automatic collection prints (None: nothing to say).
     pub fn automatic_line(&self) -> Option<String> {
+        if let Some(budget) = self.sizing_over
+            && self.deleted_entries == 0
+        {
+            return Some(format!(
+                "sizing the cache: {} measured so far, over the budget of {}; \
+                 removal starts once every entry is sized (the next command continues)",
+                super::display_bytes(self.total_bytes),
+                super::display_bytes(budget)
+            ));
+        }
         if self.deleted_entries == 0 && !self.over_ceiling && self.stopped.is_none() {
             return None;
         }
@@ -1600,6 +1613,7 @@ fn collect_at(
         }
     };
     report.budget = budget.filter(|_| sized);
+    report.sizing_over = budget.filter(|budget| !sized && total > *budget);
     report.ceiling = report
         .budget
         .map(|budget| budget.saturating_mul(super::CEILING_FACTOR));
@@ -2664,6 +2678,19 @@ mod tests {
         assert!(fixture.cache().join("gc/pressure").exists());
         let line = report.automatic_line().unwrap();
         assert!(line.contains("over the hard ceiling of"), "{line}");
+        // Sizing unfinished, already over the budget: said so.
+        let sizing = Report {
+            total_bytes: 3 << 30,
+            sizing_over: Some(1 << 30),
+            ..Report::default()
+        };
+        let line = sizing.automatic_line().unwrap();
+        assert!(
+            line.starts_with(
+                "sizing the cache: 3.0 GiB measured so far, over the budget of 1.0 GiB"
+            ),
+            "{line}"
+        );
         // Within the budget again: no pressure, nothing to say.
         let report = fixture.collect(&policy(Budget::Bytes(per_entry * 4), None, None));
         assert_eq!(report.deleted_entries, 0);
