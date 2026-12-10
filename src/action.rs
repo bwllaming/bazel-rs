@@ -4996,6 +4996,21 @@ fn prepare_inner(
             frame(&mut hash, b"symlink");
             frame(&mut hash, target.as_os_str().as_bytes());
             frame(&mut hash, &[u8::from(*require_executable)]);
+            // The published link's text is the target's absolute path: for
+            // a generated target, its producer's entry. Keyed (as runfiles
+            // key their links' origins), so that a producer whose key
+            // changed with identical outputs (early cutoff) gives another
+            // entry, never one that resolves into an older producer entry
+            // this command neither checks nor marks (a collection could
+            // remove that under it, docs/CACHE_GC.md). Source targets keep
+            // their keys (their path is the workspace's).
+            if let Some(root) = root
+                && let Some(origin) = origins.get(target.as_path())
+                && in_actions(root, origin)
+            {
+                frame(&mut hash, b"origin");
+                frame(&mut hash, origin.as_os_str().as_bytes());
+            }
             // The published copy carries the target's complete permission bits.
             if let Some(Staged::File(input)) = inputs.get(target) {
                 frame(&mut hash, &input.mode.to_le_bytes());

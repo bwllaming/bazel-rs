@@ -700,3 +700,72 @@ fn a_collection_that_cannot_run_says_why() {
     assert!(cached(&fixture, "a.txt"));
     drop(earlier);
 }
+
+const LINK_RULE: &str = r#"
+def _impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.symlink(output = out, target_file = ctx.file.src, is_executable = True)
+    return [DefaultInfo(files = depset([out]), executable = out)]
+
+link = rule(_impl, attrs = {"src": attr.label(allow_single_file = True)}, executable = True)
+"#;
+
+/// A symlink output links its target's producer entry by absolute path.
+/// When the producer's key changes but its output does not (early cutoff),
+/// the symlink action gets another key, so its entry links the producer
+/// entry the build checked and marked, never an older one that a
+/// collection may remove: after the older producer entry went, the link
+/// still resolves.
+#[test]
+fn a_symlink_output_never_links_a_producer_entry_the_build_did_not_check() {
+    let fixture = Fixture::new();
+    let root = fixture.workspace("sym");
+    fs::write(root.join("link.bzl"), LINK_RULE).unwrap();
+    let build = |command: &str| {
+        fs::write(
+            root.join("BUILD"),
+            format!(
+                "load(':link.bzl', 'link')\n\
+                 genrule(name = 'script', outs = ['script.sh'], cmd = \"{command}\")\n\
+                 link(name = 'tool', src = ':script')\n"
+            ),
+        )
+        .unwrap();
+        let output = fixture.run(
+            "sym",
+            &["build", "--experimental-builtin-modules=false", "//:tool"],
+            &[],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = stdout(&output);
+        let path = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("//:tool\t"))
+            .unwrap_or_else(|| panic!("no //:tool output in {stdout}"))
+            .to_owned();
+        PathBuf::from(path)
+    };
+    let first = build("printf 'echo hi\\\\n' > $@");
+    let old_target = fs::read_link(&first).unwrap();
+    assert!(old_target.starts_with(fixture.cache().join("actions")));
+    fixture.backdate(90);
+    // Another command, the same output: the producer runs again into a new
+    // entry, and the link follows it.
+    let second = build("printf 'echo hi\\\\n' >$@");
+    let new_target = fs::read_link(&second).unwrap();
+    assert_ne!(old_target, new_target);
+    // The older producer entry (unused for 90 days) goes; the link the
+    // build published still resolves.
+    let output = fixture.gc(&["--experimental_disk_cache_gc_max_age=1d"], &[]);
+    assert!(output.status.success());
+    assert!(
+        fs::symlink_metadata(&old_target).is_err(),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(fs::read_to_string(&second).unwrap(), "echo hi\n");
+}

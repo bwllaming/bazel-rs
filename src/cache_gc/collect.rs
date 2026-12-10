@@ -1314,18 +1314,23 @@ impl Cutoffs {
         blobs: i64::MAX,
     };
 
-    fn of(live: &[(i64, i64)]) -> Self {
+    /// Every mark compared is the file system's clock, every start this
+    /// host's: a few minutes of slack for clocks that differ (a network
+    /// file system).
+    const SLACK: i64 = 300;
+
+    fn of(live: &[super::Live]) -> Self {
         Self {
             entries: live
                 .iter()
-                .map(|(start, resolution)| start.saturating_sub(*resolution))
+                .map(|command| command.start.saturating_sub(command.resolution))
                 .min()
-                .unwrap_or(i64::MAX),
+                .map_or(i64::MAX, |cutoff| cutoff.saturating_sub(Self::SLACK)),
             blobs: live
                 .iter()
-                .map(|(start, _)| *start)
+                .map(|command| command.start)
                 .min()
-                .unwrap_or(i64::MAX),
+                .map_or(i64::MAX, |cutoff| cutoff.saturating_sub(Self::SLACK)),
         }
     }
 
@@ -1425,9 +1430,9 @@ fn collect_at(
     if !shared
         && !dry_run
         && let Ok(admission) = super::open_lock_file(&gc.join(super::ADMISSION))
-        && fs2::FileExt::lock_exclusive(&admission).is_ok()
+        && fs2::FileExt::try_lock_exclusive(&admission).is_ok()
     {
-        super::live_commands(cache, None);
+        super::live_commands(cache, true);
     }
     // What a killed or bounded collection left in the trash goes first (no
     // path names it: also while others use the cache).
@@ -1507,7 +1512,7 @@ fn collect_at(
     // What a concurrent collection may remove, and what the live commands
     // protect now (checked again before every batch).
     let cutoffs = if shared {
-        let live = super::live_commands(cache, None);
+        let live = super::live_commands(cache, false);
         report.concurrent = Some(live.len());
         Cutoffs::of(&live)
     } else {
@@ -1700,17 +1705,16 @@ fn collect_at(
             report.stopped = Some("the admission lock cannot be opened");
             break;
         };
-        if fs2::FileExt::lock_exclusive(&admission).is_err() {
-            report.stopped = Some("the admission lock cannot be taken");
+        // Tried for a second (a command registering holds it shared for a
+        // moment; one stopped meanwhile must not stop this one for long).
+        if !super::poll_lock(&admission, false, None, Duration::from_secs(1)) {
+            report.stopped = Some("the admission lock is busy");
             break;
         }
-        let live = super::live_commands(cache, None);
-        match super::lock_holders(cache) {
-            Some(holders) if holders >= 1 && holders <= live.len() + 1 => {}
-            _ => {
-                report.stopped = Some("a bazel-rs process outside the collection protocol started");
-                break;
-            }
+        let live = super::live_commands(cache, true);
+        if let Err(reason) = super::protocol_holds(cache, &live) {
+            report.stopped = Some(reason);
+            break;
         }
         let cutoffs = Cutoffs::of(&live);
         let batch = Instant::now() + BATCH;
@@ -2474,7 +2478,10 @@ mod tests {
             use std::io::Write as _;
             let live = self.cache().join("gc/live");
             fs::create_dir_all(&live).unwrap();
-            let mut file = File::create(live.join(format!("test-{start}"))).unwrap();
+            // Named by this process's pid, as a registration is: its locks
+            // (the test's) carry that pid.
+            let name = format!("{}-test-{start}", std::process::id());
+            let mut file = File::create(live.join(name)).unwrap();
             file.write_all(format!("bazel-rs live 1\n{start}\n{resolution}\n").as_bytes())
                 .unwrap();
             fs2::FileExt::lock_exclusive(&file).unwrap();
@@ -2701,13 +2708,37 @@ mod tests {
     fn a_concurrent_collection_stops_for_a_lock_holder_outside_the_protocol() {
         let fixture = Fixture::new();
         let old = fixture.action(&id(1), 1000, Some(10 * DAY));
-        // An earlier binary: holds the cache lock, registered nowhere.
-        let earlier = File::open(fixture.cache()).unwrap();
-        fs2::FileExt::lock_shared(&earlier).unwrap();
+        // An earlier binary: another process holding the cache lock,
+        // registered nowhere (one process, killed below).
+        let mut earlier = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl, os, sys, time\n\
+                 fd = os.open(sys.argv[1], os.O_RDONLY)\n\
+                 fcntl.flock(fd, fcntl.LOCK_SH)\n\
+                 time.sleep(60)\n",
+            ])
+            .arg(fixture.cache())
+            .spawn()
+            .unwrap();
+        let ino = fs::metadata(fixture.cache()).unwrap().ino();
+        let waited = Instant::now();
+        while !fs::read_to_string("/proc/locks")
+            .unwrap()
+            .lines()
+            .any(|line| line.contains(&format!(":{ino} ")))
+        {
+            assert!(
+                waited.elapsed() < Duration::from_secs(10),
+                "flock never locked"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let report = fixture.shared(&policy(Budget::Off, Some(5), None));
+        let _ = earlier.kill();
+        let _ = earlier.wait();
         assert!(report.stopped.is_some() && old.exists(), "{report:?}");
         assert!(report.automatic_line().unwrap().contains("stopped: "));
-        drop(earlier);
         fixture.shared(&policy(Budget::Off, Some(5), None));
         assert!(!old.exists());
     }

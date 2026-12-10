@@ -353,7 +353,13 @@ fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File
     let live = gc.join(LIVE);
     fs::create_dir_all(&live).ok()?;
     let admission = open_lock_file(&gc.join(ADMISSION)).ok()?;
-    fs2::FileExt::lock_shared(&admission).ok()?;
+    // A collection holds it exclusively for a batch (50 ms): waited for,
+    // with a note after a second; one stopped while holding it (SIGSTOP)
+    // is given up on after a while: the command runs unregistered, and
+    // concurrent collections stay away while it holds the cache lock.
+    if !poll_lock(&admission, true, Some(cache), REGISTRATION_PATIENCE) {
+        return None;
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos());
@@ -368,7 +374,9 @@ fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File
         .create_new(true)
         .open(&path)
         .ok()?;
-    let registered = fs2::FileExt::try_lock_exclusive(&file).is_ok() && {
+    // Blocking for a moment at most: a collector outside the admission lock
+    // only tries it (and never removes the file then).
+    let registered = poll_lock(&file, false, None, REGISTRATION_PATIENCE) && {
         let resolution = if pressure { 0 } else { NORMAL_RESOLUTION };
         file.write_all(format!("bazel-rs live 1\n{started}\n{resolution}\n").as_bytes())
             .is_ok()
@@ -379,6 +387,48 @@ fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File
         return None;
     }
     Some((path, file))
+}
+
+/// How long a command waits to register before it runs unregistered.
+const REGISTRATION_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Take `file`'s flock (shared or exclusive), trying every 10 ms for at most
+/// `patience`; with `note`, a note names that cache after a second.
+pub(crate) fn poll_lock(
+    file: &File,
+    shared: bool,
+    note: Option<&Path>,
+    patience: Duration,
+) -> bool {
+    let started = std::time::Instant::now();
+    let mut noted = false;
+    loop {
+        let taken = if shared {
+            fs2::FileExt::try_lock_shared(file)
+        } else {
+            fs2::FileExt::try_lock_exclusive(file)
+        };
+        match taken {
+            Ok(()) => return true,
+            Err(error) if would_block(&error) => {}
+            Err(_) => return false,
+        }
+        let waited = started.elapsed();
+        if waited > patience {
+            return false;
+        }
+        if let Some(cache) = note
+            && !noted
+            && waited > Duration::from_secs(1)
+        {
+            noted = true;
+            crate::note!(
+                "bazel-rs: waiting for the garbage collection of {} to admit this command",
+                cache.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// End this command's registration.
@@ -900,69 +950,153 @@ pub(crate) fn write_stamp(
     }
 }
 
-/// The flock holders of `cache` (the directory) in `/proc/locks`, waiters
-/// not counted. None where there is no lock table to read.
-pub(crate) fn lock_holders(cache: &Path) -> Option<usize> {
-    let metadata = fs::metadata(cache).ok()?;
-    let table = fs::read_to_string("/proc/locks").ok()?;
-    Some(count_holders(
-        &table,
-        rustix::fs::major(metadata.dev()),
-        rustix::fs::minor(metadata.dev()),
-        metadata.ino(),
-    ))
+/// One FLOCK line of `/proc/locks` (a holder, not a waiter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LockLine {
+    pid: u32,
+    major: u32,
+    minor: u32,
+    ino: u64,
 }
 
-/// The FLOCK lines of `table` (`/proc/locks`) on device `major:minor`,
-/// inode `ino`: `N: FLOCK  ADVISORY  READ  <pid> <maj>:<min>:<ino> 0 EOF`
-/// (major and minor in hex); blocked waiters (`N: -> FLOCK ...`) excluded.
-fn count_holders(table: &str, major: u32, minor: u32, ino: u64) -> usize {
+/// The FLOCK holders in `table` (`/proc/locks`):
+/// `N: FLOCK  ADVISORY  READ  <pid> <maj>:<min>:<ino> 0 EOF` (major and
+/// minor in hex); blocked waiters (`N: -> FLOCK ...`) excluded. The kernel
+/// lists only the locks whose owner is visible in the reader's PID
+/// namespace (fs/locks.c, locks_show: an owner that translates to pid 0 is
+/// skipped, since Linux 4.9), with the pid as the reader sees it.
+fn flock_lines(table: &str) -> Vec<LockLine> {
     table
         .lines()
-        .filter(|line| {
+        .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.get(1) != Some(&"FLOCK") {
-                return false;
+                return None;
             }
-            let Some(mut id) = fields.get(5).map(|id| id.split(':')) else {
-                return false;
-            };
-            let (Some(a), Some(b), Some(c)) = (id.next(), id.next(), id.next()) else {
-                return false;
-            };
-            u32::from_str_radix(a, 16) == Ok(major)
-                && u32::from_str_radix(b, 16) == Ok(minor)
-                && c.parse::<u64>() == Ok(ino)
+            let pid = fields.get(4)?.parse().ok()?;
+            let mut id = fields.get(5)?.split(':');
+            let major = u32::from_str_radix(id.next()?, 16).ok()?;
+            let minor = u32::from_str_radix(id.next()?, 16).ok()?;
+            let ino = id.next()?.parse().ok()?;
+            Some(LockLine {
+                pid,
+                major,
+                minor,
+                ino,
+            })
         })
-        .count()
+        .collect()
 }
 
-/// The live commands of `cache` other than `own` (a live file name): each
-/// one's (start, resolution); stale registrations (their lock is free: the
-/// process is gone) are removed. An unreadable one counts as started at
-/// the epoch with no resolution (protects everything).
-pub(crate) fn live_commands(cache: &Path, own: Option<&str>) -> Vec<(i64, i64)> {
+/// Whether every process using `cache` takes part in the use protocol, so
+/// that a collection may remove while they run: each holder of the cache
+/// lock is this process or a live command `live` names (by pid), and the
+/// registration lock of each live command is visible (a command in another
+/// PID namespace is not, and neither is its cache lock: refused). The
+/// cache lock's device is read from this process's own line (its st_dev
+/// can differ, a btrfs subvolume). Err: why not.
+pub(crate) fn protocol_holds(cache: &Path, live: &[Live]) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "other bazel-rs processes are using the cache, and collecting at the same time needs /proc/locks";
+    let table = fs::read_to_string("/proc/locks").map_err(|_| UNKNOWN)?;
+    let ino = fs::metadata(cache).map_err(|_| UNKNOWN)?.ino();
+    protocol_holds_in(&flock_lines(&table), std::process::id(), ino, live)
+}
+
+fn protocol_holds_in(
+    lines: &[LockLine],
+    me: u32,
+    ino: u64,
+    live: &[Live],
+) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "other bazel-rs processes are using the cache, and collecting at the same time needs /proc/locks";
+    const OUTSIDE: &str = "a bazel-rs process outside the collection protocol (an earlier version?) is using the cache";
+    const NAMESPACE: &str =
+        "a bazel-rs process of another PID namespace (container) is using the cache";
+    let own = lines
+        .iter()
+        .find(|line| line.pid == me && line.ino == ino)
+        .ok_or(UNKNOWN)?;
+    let device = (own.major, own.minor);
+    let mut pids = HashSet::new();
+    for command in live {
+        let (Some(pid), Some(registration)) = (command.pid, command.ino) else {
+            return Err(NAMESPACE);
+        };
+        if !lines.iter().any(|line| {
+            line.pid == pid && line.ino == registration && (line.major, line.minor) == device
+        }) {
+            return Err(NAMESPACE);
+        }
+        pids.insert(pid);
+    }
+    if lines.iter().any(|line| {
+        line.ino == ino
+            && (line.major, line.minor) == device
+            && line.pid != me
+            && !pids.contains(&line.pid)
+    }) {
+        return Err(OUTSIDE);
+    }
+    Ok(())
+}
+
+/// A live command's registration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Live {
+    /// Its pid (the first part of its name; None: not readable).
+    pub(crate) pid: Option<u32>,
+    /// The registration file's inode, on which its lock is.
+    pub(crate) ino: Option<u64>,
+    pub(crate) start: i64,
+    pub(crate) resolution: i64,
+}
+
+/// The live commands of `cache`. A registration whose lock is free belongs
+/// to a process that is gone — or, outside the admission lock, to one
+/// between creating it and locking it, which has used nothing yet: either
+/// way it is no live command, and it is removed only with
+/// `admitted` (the admission lock held exclusively: no registration is
+/// being written). One that cannot be read counts as started at the epoch
+/// with no resolution (it protects everything).
+pub(crate) fn live_commands(cache: &Path, admitted: bool) -> Vec<Live> {
     let live = directory(cache).join(LIVE);
     let mut commands = Vec::new();
     let Ok(entries) = fs::read_dir(&live) else {
         return commands;
     };
+    let unreadable = |pid| Live {
+        pid,
+        ino: None,
+        start: 0,
+        resolution: i64::MAX / 2,
+    };
+    let gone = |error: &std::io::Error| error.kind() == ErrorKind::NotFound;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if own.is_some_and(|own| name.to_str() == Some(own))
-            || name.to_string_lossy().starts_with('.')
-        {
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
             continue;
         }
+        let pid = name
+            .split('-')
+            .next()
+            .and_then(|pid| pid.parse::<u32>().ok());
         let path = entry.path();
-        let Ok(file) = File::open(&path) else {
-            continue;
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if gone(&error) => continue,
+            Err(_) => {
+                commands.push(unreadable(pid));
+                continue;
+            }
         };
         if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
-            // Its process is gone.
-            let _ = fs::remove_file(&path);
+            if admitted {
+                let _ = fs::remove_file(&path);
+            }
             continue;
         }
+        let ino = file.metadata().ok().map(|metadata| metadata.ino());
         let text = fs::read_to_string(&path).unwrap_or_default();
         let mut lines = text.lines();
         let parsed = (lines.next() == Some("bazel-rs live 1"))
@@ -972,7 +1106,18 @@ pub(crate) fn live_commands(cache: &Path, own: Option<&str>) -> Vec<(i64, i64)> 
                 Some((start, resolution))
             })
             .flatten();
-        commands.push(parsed.unwrap_or((0, i64::MAX / 2)));
+        commands.push(match parsed {
+            Some((start, resolution)) => Live {
+                pid,
+                ino,
+                start,
+                resolution,
+            },
+            None => Live {
+                ino,
+                ..unreadable(pid)
+            },
+        });
     }
     commands
 }
@@ -1104,26 +1249,11 @@ fn collect_at_end(installed: &Installed) {
         if fs2::FileExt::try_lock_exclusive(&collector).is_err() {
             return;
         }
-        match lock_holders(&installed.cache) {
-            Some(holders) if holders >= 1 => {
-                let others = live_commands(&installed.cache, None).len();
-                if holders > others + 1 {
-                    skipped_note(
-                        installed,
-                        explicit_budget,
-                        "a bazel-rs process outside the collection protocol (an earlier version?) is using the cache",
-                    );
-                    return;
-                }
-            }
-            _ => {
-                skipped_note(
-                    installed,
-                    explicit_budget,
-                    "other bazel-rs processes are using the cache, and collecting at the same time needs /proc/locks",
-                );
-                return;
-            }
+        if let Err(reason) =
+            protocol_holds(&installed.cache, &live_commands(&installed.cache, false))
+        {
+            skipped_note(installed, explicit_budget, reason);
+            return;
         }
         let _ = rustix::process::setpriority_process(None, 10);
         collect::collect_shared(&installed.cache, &policy, lock, collector, &own(installed))
@@ -1269,38 +1399,77 @@ mod tests {
     }
 
     #[test]
-    fn proc_locks_lines_count_the_holders_of_one_inode() {
-        let table = "1: FLOCK  ADVISORY  READ  100 00:3f:453069631 0 EOF\n\
-                     2: FLOCK  ADVISORY  READ  101 00:3f:453069631 0 EOF\n\
-                     2: -> FLOCK  ADVISORY  WRITE 102 00:3f:453069631 0 EOF\n\
-                     3: FLOCK  ADVISORY  WRITE 103 00:3f:453069632 0 EOF\n\
-                     4: POSIX  ADVISORY  READ  104 00:3f:453069631 0 EOF\n\
-                     5: FLOCK  ADVISORY  READ  105 fc:00:453069631 0 EOF\n";
-        assert_eq!(count_holders(table, 0, 0x3f, 453_069_631), 2);
-        assert_eq!(count_holders(table, 0xfc, 0, 453_069_631), 1);
-        assert_eq!(count_holders(table, 0, 0x3f, 1), 0);
+    fn every_holder_of_the_cache_lock_must_be_a_live_command() {
+        let table = "1: FLOCK  ADVISORY  READ  100 00:3f:7 0 EOF\n\
+                     2: FLOCK  ADVISORY  READ  101 00:3f:7 0 EOF\n\
+                     2: -> FLOCK  ADVISORY  WRITE 102 00:3f:7 0 EOF\n\
+                     3: FLOCK  ADVISORY  WRITE 101 00:3f:9 0 EOF\n\
+                     4: POSIX  ADVISORY  READ  104 00:3f:7 0 EOF\n\
+                     5: FLOCK  ADVISORY  READ  105 fc:00:7 0 EOF\n";
+        let lines = flock_lines(table);
+        assert_eq!(lines.len(), 4);
+        let live = |pid: u32, ino: u64| Live {
+            pid: Some(pid),
+            ino: Some(ino),
+            start: 0,
+            resolution: 0,
+        };
+        // 100 is this process; 101 is registered (its registration lock on
+        // inode 9 is visible); the waiter and the POSIX lock do not count;
+        // 105's lock is another device's inode 7.
+        assert_eq!(protocol_holds_in(&lines, 100, 7, &[live(101, 9)]), Ok(()));
+        // 101 unregistered: outside the protocol, whatever else is live.
+        assert!(
+            protocol_holds_in(&lines, 100, 7, &[])
+                .unwrap_err()
+                .contains("outside the collection protocol")
+        );
+        // A registration whose own lock is not visible (another PID
+        // namespace) cancels nothing: refused.
+        assert!(
+            protocol_holds_in(&lines, 100, 7, &[live(101, 9), live(300, 11)])
+                .unwrap_err()
+                .contains("another PID namespace")
+        );
+        // Without this process's own line nothing is known.
+        assert!(
+            protocol_holds_in(&lines, 99, 7, &[live(101, 9)])
+                .unwrap_err()
+                .contains("/proc/locks")
+        );
     }
 
     #[test]
-    fn live_commands_are_read_and_stale_ones_removed() {
+    fn live_commands_are_read_and_stale_ones_removed_only_when_admitted() {
         let cache = tempfile::tempdir().unwrap();
         let live = directory(cache.path()).join(LIVE);
         fs::create_dir_all(&live).unwrap();
         let held = File::create(live.join("1-a")).unwrap();
         fs::write(live.join("1-a"), "bazel-rs live 1\n1000\n86400\n").unwrap();
         fs2::FileExt::lock_exclusive(&held).unwrap();
+        let ino = held.metadata().unwrap().ino();
         fs::write(live.join("2-b"), "bazel-rs live 1\n2000\n0\n").unwrap();
-        assert_eq!(live_commands(cache.path(), None), vec![(1000, 86400)]);
+        let first = Live {
+            pid: Some(1),
+            ino: Some(ino),
+            start: 1000,
+            resolution: 86400,
+        };
+        // Not admitted: a free registration is no live command, and stays.
+        assert_eq!(live_commands(cache.path(), false), vec![first.clone()]);
+        assert!(live.join("2-b").exists());
+        assert_eq!(live_commands(cache.path(), true), vec![first.clone()]);
         assert!(!live.join("2-b").exists());
-        assert!(live_commands(cache.path(), Some("1-a")).is_empty());
         // Registration: start, resolution, locked until unregistered.
         let (path, file) = register(cache.path(), 3000, true).unwrap();
-        let mut commands = live_commands(cache.path(), None);
-        commands.sort_unstable();
-        assert_eq!(commands, vec![(1000, 86400), (3000, 0)]);
+        let mut commands = live_commands(cache.path(), true);
+        commands.sort_by_key(|command| command.start);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1].pid, Some(std::process::id()));
+        assert_eq!((commands[1].start, commands[1].resolution), (3000, 0));
         drop(file);
         assert!(path.exists());
-        assert_eq!(live_commands(cache.path(), None), vec![(1000, 86400)]);
+        assert_eq!(live_commands(cache.path(), true), vec![first]);
         assert!(!path.exists());
     }
 
