@@ -103,9 +103,9 @@ on the [releases page](https://github.com/bwllaming/bazel-rs/releases/latest).
 Each release lists checksums and requirements.
 
 ```sh
-# Linux, any distribution (replace 0.5.16 with the latest version):
-stem=bazel-rs-0.5.16-$(uname -m)-unknown-linux-musl
-curl -fLO "https://github.com/bwllaming/bazel-rs/releases/download/v0.5.16/$stem.tar.gz"
+# Linux, any distribution (replace 0.5.17 with the latest version):
+stem=bazel-rs-0.5.17-$(uname -m)-unknown-linux-musl
+curl -fLO "https://github.com/bwllaming/bazel-rs/releases/download/v0.5.17/$stem.tar.gz"
 tar xzf "$stem.tar.gz" && install -m 0755 "$stem/bazel-rs" ~/.local/bin/bazel-rs
 bazel-rs --version
 ```
@@ -115,8 +115,8 @@ bazel-rs --version
 Bazelisk can fetch and pin bazel-rs like a Bazel version:
 
 ```sh
-export USE_BAZEL_VERSION=0.5.16
-export BAZELISK_FORMAT_URL=https://github.com/bwllaming/bazel-rs/releases/download/v0.5.16/bazel-rs-0.5.16-linux-x86_64
+export USE_BAZEL_VERSION=0.5.17
+export BAZELISK_FORMAT_URL=https://github.com/bwllaming/bazel-rs/releases/download/v0.5.17/bazel-rs-0.5.17-linux-x86_64
 export BAZELISK_VERIFY_SHA256=<sha256 of that executable, from SHA256SUMS>
 bazelisk build //...
 ```
