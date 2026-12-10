@@ -6,7 +6,9 @@
 //! never see a partial entry; the state of a deleted worktree is swept; a
 //! collection killed at any removal step leaves a cache every later build
 //! uses correctly; the automatic collection at the end of a command follows
-//! the idle delay.
+//! the idle delay; above the hard ceiling recently used entries go too; a
+//! collection while another command runs removes only what that command
+//! cannot be using, and says so; one that cannot run says why.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 include!("support/verify_env.rs");
 
@@ -36,6 +38,8 @@ genrule(name = "a", outs = ["a.txt"], cmd = "echo alpha > $@")
 genrule(name = "b", outs = ["b.txt"], cmd = "echo beta > $@")
 genrule(name = "c", srcs = ["@gen//:value.txt"], outs = ["c.txt"], cmd = "cat $< > $@; echo gamma >> $@")
 genrule(name = "d", srcs = [":a", ":b"], outs = ["d.txt"], cmd = "cat $(SRCS) > $@")
+genrule(name = "slow", outs = ["slow.txt"], cmd = "sleep 15; echo slow > $@")
+genrule(name = "after", srcs = [":slow", ":a"], outs = ["after.txt"], cmd = "cat $(SRCS) > $@")
 "#;
 
 struct Fixture {
@@ -193,6 +197,8 @@ fn check_outputs(output: &Output) {
             "//:b" => "beta\n",
             "//:c" => "from the repository\ngamma\n",
             "//:d" => "alpha\nbeta\n",
+            "//:slow" => "slow\n",
+            "//:after" => "slow\nalpha\n",
             _ => continue,
         };
         assert_eq!(content, expected, "{label}");
@@ -214,12 +220,39 @@ fn executed(stderr: &str) -> usize {
 
 /// Whether the action cache holds the entry of genrule output `name`.
 fn cached(fixture: &Fixture, name: &str) -> bool {
-    list(&fixture.cache().join("actions")).iter().any(|entry| {
-        entry
-            .join(host_out("outputs/bazel-out/k8-fastbuild/bin"))
-            .join(name)
-            .exists()
-    })
+    entry_of(fixture, name).is_some()
+}
+
+/// The action cache entry of genrule output `name`.
+fn entry_of(fixture: &Fixture, name: &str) -> Option<PathBuf> {
+    list(&fixture.cache().join("actions"))
+        .into_iter()
+        .find(|entry| {
+            entry
+                .join(host_out("outputs/bazel-out/k8-fastbuild/bin"))
+                .join(name)
+                .exists()
+        })
+}
+
+/// The collector's total in a `gc` report (`... of <n> entries, <x> of <total> in`).
+fn reported_total(report: &str) -> u64 {
+    let line = report
+        .lines()
+        .find(|line| line.starts_with("Would delete ") || line.starts_with("Deleted "))
+        .unwrap_or_else(|| panic!("no summary in {report}"));
+    let words: Vec<&str> = line.split(' ').collect();
+    let at = words.iter().position(|word| *word == "in").unwrap();
+    let number: f64 = words[at - 2].parse().unwrap();
+    let unit = match words[at - 1] {
+        "B" => 1.0,
+        "KiB" => 1024.0,
+        "MiB" => 1024.0 * 1024.0,
+        other => panic!("unit {other} in {line}"),
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let bytes = (number * unit) as u64;
+    bytes
 }
 
 fn stdout(output: &Output) -> String {
@@ -234,14 +267,20 @@ fn the_budget_removes_the_least_recently_used_and_builds_execute_them_again() {
     let fixture = Fixture::new();
     fixture.build("ws", &["//:a"], &[]);
     fixture.backdate(3);
+    let old = reported_total(&stdout(&fixture.gc(&["--dry_run"], &[])));
     let warm = fixture.build("ws", &["//:b", "//:c"], &[]);
     assert_eq!(executed(&warm), 2, "{warm}");
+    // What //:b and //:c added (used now): above a budget of three
+    // quarters of it, below the hard ceiling (twice the budget).
+    let recent = reported_total(&stdout(&fixture.gc(&["--dry_run"], &[]))) - old;
+    let budget = format!("--experimental_disk_cache_gc_max_size={}", recent * 3 / 4);
     let before = list(&fixture.cache().join("actions")).len();
-    let output = fixture.gc(&["--experimental_disk_cache_gc_max_size=1"], &[]);
+    let output = fixture.gc(&[&budget], &[]);
     assert!(output.status.success());
     let report = stdout(&output);
     assert!(report.contains("Deleted "), "{report}");
-    assert!(report.contains("size budget  1 B"), "{report}");
+    assert!(report.contains("size budget  "), "{report}");
+    assert!(report.contains("hard ceiling "), "{report}");
     let after = list(&fixture.cache().join("actions")).len();
     assert!(after < before, "{before} -> {after}: {report}");
     assert!(!cached(&fixture, "a.txt"), "{report}");
@@ -261,10 +300,7 @@ fn the_budget_removes_the_least_recently_used_and_builds_execute_them_again() {
     // A dry run reports and removes nothing.
     let after = list(&fixture.cache().join("actions")).len();
     fixture.backdate(3);
-    let output = fixture.gc(
-        &["--dry_run", "--experimental_disk_cache_gc_max_size=1"],
-        &[],
-    );
+    let output = fixture.gc(&["--dry_run", &budget], &[]);
     assert!(stdout(&output).contains("Would delete "));
     assert_eq!(list(&fixture.cache().join("actions")).len(), after);
     assert!(list(&fixture.cache().join("gc/trash")).is_empty());
@@ -500,4 +536,135 @@ fn commands_collect_at_their_end_after_the_idle_delay() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Above the hard ceiling (twice the budget) entries used within the
+/// recent window go too, least recently used first, down to the budget;
+/// the command says so; the next build executes them again.
+#[test]
+fn above_the_hard_ceiling_recently_used_entries_go_too() {
+    let fixture = Fixture::new();
+    let all = ["//:a", "//:b", "//:c", "//:d"];
+    fixture.build("ws", &all, &[]);
+    let stderr = fixture.build(
+        "ws",
+        &all,
+        &[
+            "--experimental_disk_cache_gc_idle_delay=0",
+            "--experimental_disk_cache_gc_max_size=1",
+        ],
+    );
+    assert!(
+        stderr.contains("bazel-rs: cache garbage collection: deleted "),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("(budget 1 B, over the hard ceiling of 2 B)"),
+        "{stderr}"
+    );
+    assert!(list(&fixture.cache().join("actions")).is_empty());
+    assert!(fixture.cache().join("gc/pressure").exists());
+    let again = fixture.build("ws", &all, &[]);
+    assert_eq!(executed(&again), 4, "{again}");
+}
+
+/// A collection at the end of a command while another command runs (the
+/// exclusive lock is busy) removes what that command cannot be using and
+/// says so: the running build, which hit //:a's entry before and stages
+/// //:a's output from it after the collection, succeeds; trees wait for an
+/// exclusive collection.
+#[test]
+fn a_collection_while_another_command_runs_keeps_what_it_uses() {
+    let fixture = Fixture::new();
+    fixture.build("ws", &["//:a", "//:b", "//:c", "//:d"], &[]);
+    fixture.backdate(90);
+    let manifest = entry_of(&fixture, "a.txt").unwrap().join("manifest.json");
+    let marked = || {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(&manifest).is_ok_and(|metadata| metadata.atime() > now() - DAY)
+    };
+    assert!(!marked());
+    let mut running = fixture
+        .command(
+            "ws",
+            &["build", "--experimental-builtin-modules=false", "//:after"],
+            &[],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its hit of //:a marked the entry.
+    let waited = std::time::Instant::now();
+    while !marked() {
+        assert!(running.try_wait().unwrap().is_none(), "the build ended early");
+        assert!(waited.elapsed().as_secs() < 60, "//:a was never marked");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let stderr = fixture.build(
+        "ws",
+        &["//:b"],
+        &[
+            "--experimental_disk_cache_gc_idle_delay=0",
+            "--experimental_disk_cache_gc_max_age=1d",
+        ],
+    );
+    assert!(
+        stderr.contains("; while 1 other command used the cache"),
+        "{stderr}"
+    );
+    assert!(cached(&fixture, "a.txt") && cached(&fixture, "b.txt"), "{stderr}");
+    assert!(!cached(&fixture, "c.txt") && !cached(&fixture, "d.txt"), "{stderr}");
+    assert_eq!(
+        list(&fixture.cache().join("repositories/direct/trees"))
+            .iter()
+            .filter(|path| !path.is_symlink())
+            .count(),
+        1
+    );
+    assert!(running.try_wait().unwrap().is_none(), "the build ended early");
+    let output = running.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    check_outputs(&output);
+}
+
+/// A due collection that cannot run because a process outside the
+/// collection protocol (an earlier binary: the cache lock held shared,
+/// registered nowhere) uses the cache says so while the cache is known to
+/// be over its budget.
+#[test]
+fn a_collection_that_cannot_run_says_why() {
+    let fixture = Fixture::new();
+    fixture.build(
+        "ws",
+        &["//:a"],
+        &[
+            "--experimental_disk_cache_gc_idle_delay=0",
+            "--experimental_disk_cache_gc_max_size=10G",
+        ],
+    );
+    let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();
+    assert!(stamp.contains("\ntotal ") && stamp.contains("\nbudget 10737418240\n"));
+    let earlier = fs::File::open(fixture.cache()).unwrap();
+    fs2::FileExt::lock_shared(&earlier).unwrap();
+    let stderr = fixture.build(
+        "ws",
+        &["//:b"],
+        &[
+            "--experimental_disk_cache_gc_idle_delay=0",
+            "--experimental_disk_cache_gc_max_size=1",
+        ],
+    );
+    let expected = format!(
+        "bazel-rs: cache garbage collection of {} skipped: a bazel-rs process outside the collection protocol (an earlier version?) is using the cache (last measured ",
+        fixture.cache().display()
+    );
+    assert!(stderr.contains(&expected), "{stderr}");
+    assert!(stderr.contains(", budget 1 B)"), "{stderr}");
+    assert!(cached(&fixture, "a.txt"));
+    drop(earlier);
 }

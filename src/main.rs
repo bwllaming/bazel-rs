@@ -2036,6 +2036,17 @@ fn gc_command(
             bazel_rs::cache_gc::display_bytes(budget)
         );
     }
+    if let Some(ceiling) = report.ceiling {
+        println!(
+            "  hard ceiling {}{}",
+            bazel_rs::cache_gc::display_bytes(ceiling),
+            if report.over_ceiling {
+                " (exceeded: recently used entries went too)"
+            } else {
+                ""
+            }
+        );
+    }
     println!("{}", capitalized(&report.summary()));
     println!("  ({})", report.phase_summary());
     Ok(())
