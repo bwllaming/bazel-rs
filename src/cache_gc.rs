@@ -936,7 +936,8 @@ pub(crate) fn live_commands(cache: &Path, own: Option<&str>) -> Vec<(i64, i64)> 
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if own.is_some_and(|own| name.to_str() == Some(own)) || name.to_string_lossy().starts_with('.')
+        if own.is_some_and(|own| name.to_str() == Some(own))
+            || name.to_string_lossy().starts_with('.')
         {
             continue;
         }

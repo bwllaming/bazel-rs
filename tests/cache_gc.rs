@@ -548,6 +548,9 @@ fn above_the_hard_ceiling_recently_used_entries_go_too() {
     let fixture = Fixture::new();
     let all = ["//:a", "//:b", "//:c", "//:d"];
     fixture.build("ws", &all, &[]);
+    // Marks have the resolution of a second: what changed in the second a
+    // command started counts as its own.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     // The collection at the end of a build keeps what that build used.
     let stderr = fixture.build(
         "ws",
@@ -575,7 +578,10 @@ fn above_the_hard_ceiling_recently_used_entries_go_too() {
         report.contains("hard ceiling 2 B (exceeded: recently used entries went too)"),
         "{report}"
     );
-    assert!(list(&fixture.cache().join("actions")).is_empty(), "{report}");
+    assert!(
+        list(&fixture.cache().join("actions")).is_empty(),
+        "{report}"
+    );
     let again = fixture.build("ws", &all, &[]);
     assert_eq!(executed(&again), 4, "{again}");
 }
@@ -609,7 +615,10 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
     // Its hit of //:a marked the entry.
     let waited = std::time::Instant::now();
     while !marked() {
-        assert!(running.try_wait().unwrap().is_none(), "the build ended early");
+        assert!(
+            running.try_wait().unwrap().is_none(),
+            "the build ended early"
+        );
         assert!(waited.elapsed().as_secs() < 60, "//:a was never marked");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -625,8 +634,14 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
         stderr.contains("; while 1 other command used the cache"),
         "{stderr}"
     );
-    assert!(cached(&fixture, "a.txt") && cached(&fixture, "b.txt"), "{stderr}");
-    assert!(!cached(&fixture, "c.txt") && !cached(&fixture, "d.txt"), "{stderr}");
+    assert!(
+        cached(&fixture, "a.txt") && cached(&fixture, "b.txt"),
+        "{stderr}"
+    );
+    assert!(
+        !cached(&fixture, "c.txt") && !cached(&fixture, "d.txt"),
+        "{stderr}"
+    );
     assert_eq!(
         list(&fixture.cache().join("repositories/direct/trees"))
             .iter()
@@ -634,7 +649,10 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
             .count(),
         1
     );
-    assert!(running.try_wait().unwrap().is_none(), "the build ended early");
+    assert!(
+        running.try_wait().unwrap().is_none(),
+        "the build ended early"
+    );
     let output = running.wait_with_output().unwrap();
     assert!(
         output.status.success(),

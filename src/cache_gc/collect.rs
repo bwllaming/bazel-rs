@@ -1178,9 +1178,7 @@ fn orphaned_checkout(checkout: &Path) -> Option<PathBuf> {
     }
     let gitdir = checkout.join(gitdir);
     let common = gitdir.parent()?.parent()?.to_path_buf();
-    let missing = |path: &Path| {
-        matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
-    };
+    let missing = |path: &Path| matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound);
     (missing(&gitdir) && missing(&common)).then_some(common)
 }
 
@@ -1217,7 +1215,14 @@ impl Access {
 /// the cache could not be locked; then only a dry run is honest, and the
 /// collection runs anyway as one). Released before the trash is emptied.
 pub fn collect(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>) -> Report {
-    collect_at(cache, policy, mode, Access::Exclusive(lock), None, now_secs())
+    collect_at(
+        cache,
+        policy,
+        mode,
+        Access::Exclusive(lock),
+        None,
+        now_secs(),
+    )
 }
 
 /// What the command that collects at its end used: never removed by that
@@ -1236,7 +1241,8 @@ impl Own {
     fn protects(&self, item: &Item) -> bool {
         match item.kind {
             Kind::Action | Kind::Test => {
-                item.mark >= self.start || key_prefix(&item.name).is_some_and(|key| self.keys.contains(&key))
+                item.mark >= self.start
+                    || key_prefix(&item.name).is_some_and(|key| self.keys.contains(&key))
             }
             Kind::Blob | Kind::Download => item.mark >= self.start,
             Kind::Tree(_) => false,
@@ -1401,8 +1407,8 @@ fn collect_at(
 ) -> Report {
     let started = Instant::now();
     let shared = access.shared();
-    let dry_run =
-        matches!(mode, Mode::Explicit { dry_run: true }) || matches!(access, Access::Exclusive(None));
+    let dry_run = matches!(mode, Mode::Explicit { dry_run: true })
+        || matches!(access, Access::Exclusive(None));
     let automatic = mode == Mode::Automatic;
     let gc = super::directory(cache);
     let _ = fs::create_dir_all(&gc);
@@ -1691,8 +1697,7 @@ fn collect_at(
         match super::lock_holders(cache) {
             Some(holders) if holders >= 1 && holders <= live.len() + 1 => {}
             _ => {
-                report.stopped =
-                    Some("a bazel-rs process outside the collection protocol started");
+                report.stopped = Some("a bazel-rs process outside the collection protocol started");
                 break;
             }
         }
@@ -1758,7 +1763,13 @@ fn collect_at(
             })
             .collect();
         if shared {
-            records.extend(record_unlinked_blobs(cache, &items, &victims, &orphans, &left_orphans));
+            records.extend(record_unlinked_blobs(
+                cache,
+                &items,
+                &victims,
+                &orphans,
+                &left_orphans,
+            ));
         } else {
             let freed = collect_unlinked_blobs(
                 cache,
@@ -2517,11 +2528,7 @@ mod tests {
         );
         let per_entry = dry.total_bytes / 6;
         // Six entries above a ceiling of five: down to two and a half.
-        let report = fixture.collect(&policy(
-            Budget::Bytes(per_entry * 5 / 2),
-            None,
-            None,
-        ));
+        let report = fixture.collect(&policy(Budget::Bytes(per_entry * 5 / 2), None, None));
         assert!(report.over_ceiling, "{report:?}");
         assert_eq!(report.ceiling, Some(per_entry * 5 / 2 * 2));
         assert_eq!(report.deleted_entries, 4, "{report:?}");
@@ -2537,7 +2544,10 @@ mod tests {
         assert!(!fixture.cache().join("gc/pressure").exists());
         assert_eq!(report.automatic_line(), None);
         let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();
-        assert!(stamp.contains(&format!("budget {}\n", per_entry * 4)), "{stamp}");
+        assert!(
+            stamp.contains(&format!("budget {}\n", per_entry * 4)),
+            "{stamp}"
+        );
     }
 
     #[test]
@@ -2570,13 +2580,19 @@ mod tests {
         let live = fixture.live(now - 3600, 0);
         let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
         assert_eq!(report.concurrent, Some(1));
-        assert!(report.over_ceiling && report.stopped.is_none(), "{report:?}");
+        assert!(
+            report.over_ceiling && report.stopped.is_none(),
+            "{report:?}"
+        );
         assert!(!old.exists() && !before.exists(), "{report:?}");
         assert!(in_use.exists() && checking.exists() && tree.exists());
         assert!(!unlinked.exists() && linked.exists());
         assert_eq!(report.busy, 1);
         let line = report.automatic_line().unwrap();
-        assert!(line.contains("while 1 other command used the cache"), "{line}");
+        assert!(
+            line.contains("while 1 other command used the cache"),
+            "{line}"
+        );
         // The command ended (its registration is stale now) and the hit is
         // done: they go too.
         drop(live);
@@ -2591,6 +2607,31 @@ mod tests {
         assert!(fixture.cache().join("gc/orphans").exists());
         let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
         assert!(fs::symlink_metadata(&linked).is_err(), "{report:?}");
+    }
+
+    #[test]
+    fn the_collecting_command_keeps_what_it_used_above_the_ceiling() {
+        let fixture = Fixture::new();
+        let hit = fixture.action(&id(1), 1000, Some(3 * 3600));
+        let published = fixture.action(&id(2), 1000, Some(60));
+        let other = fixture.action(&id(3), 1000, Some(2 * 3600));
+        let directory = super::super::directory(fixture.cache());
+        fs::create_dir_all(&directory).unwrap();
+        let lock = File::create(directory.join("lock")).unwrap();
+        let own = Own {
+            start: fixture.now - 600,
+            keys: [key_prefix(&id(1)).unwrap()].into_iter().collect(),
+        };
+        let report = collect_at(
+            fixture.cache(),
+            &policy(Budget::Bytes(1), None, None),
+            Mode::Automatic,
+            Access::Exclusive(Some(lock)),
+            Some(&own),
+            fixture.now,
+        );
+        assert!(report.over_ceiling, "{report:?}");
+        assert!(hit.exists() && published.exists() && !other.exists());
     }
 
     #[test]
