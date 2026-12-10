@@ -341,7 +341,7 @@ command relies on until it ends, per category:
 |---|---|---|
 | action entry `actions/<key>` | every entry it hit or published: `ActionResult` names outputs below the entry, consumers stage from there (hardlinks into the CAS, `actions.symlink` chains, tree artifacts and runfiles by path), `bazel-bin` links them | a hit marks the manifest (below) before it validates, under the entry lock shared; a publication's manifest is new; the collector takes the entry lock exclusively, re-reads the mark, renames |
 | test result `tests/<key>` | the cached result's logs are read and linked later in the command | the hit holds the test lock (already); it marks `status.json` before it uses the entry |
-| CAS blob `cas/<sha>-<mode>` | a staged input is a hardlink of the blob: it survives the blob's unlink; staging between ensuring and linking re-ensures a vanished blob (`link_ensured`); a staged input replaced by the process is re-checked through the blob | only blobs no entry or sandbox links (`st_nlink == 1`) go; their mark is their ctime (every link and unlink moves it), compared with the start of the oldest running command; the few paths that validate a blob and use it later re-ensure it when it vanished (tree links, distinct copies, remote outputs, embedded inputs) |
+| CAS blob `cas/<sha>-<mode>` | a staged input is a hardlink of the blob: it survives the blob's unlink; staging between ensuring and linking re-ensures a vanished blob (`link_ensured`); a staged input replaced by the process is re-checked through the blob | only blobs no entry or sandbox links (`st_nlink == 1`) go; their mark is their ctime (every link and unlink moves it), compared with the start of the oldest running command; the paths that validate a blob and use it later ensure it again when it vanished (a tree output's materialized links, distinct copies, a remote output stored again); a blob used by its path (an embedded input such as genrule's setup script) is marked once per command (`note_blob_used`) |
 | repository tree | materialized trees and the links into them from running actions' execution roots (removing a tree under a running action breaks it) | **only under the exclusive lock** (no command runs), as before |
 | download | read and linked by a running fetch | only under the exclusive lock |
 | worktree state of a live worktree | the output base | never collected |
@@ -365,8 +365,9 @@ command relies on until it ends, per category:
   entry a live command `C` used at `t ≥ start(C)` shows a last use
   `≥ t − resolution(C) ≥ start(C) − resolution(C)`.
 * **Hits under the entry lock.** The lock-free first cache check of an
-  action now holds `locks/<key>.lock` shared (try only; when it is held
-  exclusively the check takes the existing locked path). Marking and
+  action now holds `locks/<key>.lock` shared (opened read-only, never
+  created there; try only: when it is held exclusively or missing, the
+  check takes the existing locked path, which creates it). Marking and
   validating are thereby atomic with respect to a collector that holds the
   lock exclusively while it re-reads the mark and renames the entry.
 
@@ -418,6 +419,8 @@ running command of this version relies on.
    so the cutoff of a batch covers every command that can have used `E`.
    Entries `C` reaches through others (symlink outputs, runfiles) are
    entries of actions in `C`'s graph, each checked or executed by `C`.
+   The command that collects at its end keeps what it used itself (its
+   start, and the keys it hit while marks were coarse).
 3. *Test result.* As 2, with the test lock, which hits already hold
    exclusively.
 4. *Blob `B`.* A blob any sandbox or entry links has `st_nlink > 1` and is
@@ -446,12 +449,16 @@ An automatic collection prints one line when it removed something, applied
 the ceiling, or could not run although due:
 
 ```
-bazel-rs: cache garbage collection: deleted 41210 of 98304 entries, reclaimed 71.3 GiB of 139.8 GiB in 2.41 s (budget 64.0 GiB, over the hard ceiling of 128.0 GiB; while 3 other commands used the cache)
+bazel-rs: cache garbage collection: deleted 41210 of 98304 entries, reclaimed 71.3 GiB of 139.8 GiB in 2.41 s (budget 64.0 GiB, over the hard ceiling of 128.0 GiB); while 3 other commands used the cache
 bazel-rs: cache garbage collection of /c skipped: a bazel-rs process outside the collection protocol (an earlier version?) is using the cache (last measured 139.8 GiB, budget 64.0 GiB)
 ```
 
 A collection that removed nothing and found nothing wrong stays silent (a
-CI log shows the line whenever the cache was trimmed or could not be).
+CI log shows the line whenever the cache was trimmed or could not be); one
+whose bounded time ran out adds `; stopped: time is up (the next command
+continues)`. The skipped line is printed only while the cache is known to
+be over its budget (the stamp's `total` against the budget; unknown counts
+as over).
 `bazel-rs gc` prints the ceiling under the budget. The stamp records the
 last measured size and budget (`total`, `budget` lines before `pending`,
 which earlier binaries read at the end).

@@ -1751,16 +1751,19 @@ fn collect_at(
         // scan saw their last use. Exclusive: removed now by it; concurrent:
         // their ctime just moved, so they are recorded and judged once every
         // command live now has ended.
+        // Records of blobs still there as recorded.
+        let present: HashMap<(u64, u64), i64> = items
+            .iter()
+            .filter(|item| {
+                item.kind == Kind::Blob
+                    && recorded.contains_key(&item.inode)
+                    && !removed_names.contains(&(Kind::Blob, item.name.clone()))
+            })
+            .map(|item| (item.inode, item.ctime))
+            .collect();
         let mut records: Orphans = recorded
             .into_iter()
-            .filter(|(inode, (ctime, _))| {
-                items.iter().any(|item| {
-                    item.kind == Kind::Blob
-                        && item.inode == *inode
-                        && item.ctime == *ctime
-                        && !removed_names.contains(&(Kind::Blob, item.name.clone()))
-                })
-            })
+            .filter(|(inode, (ctime, _))| present.get(inode) == Some(ctime))
             .collect();
         if shared {
             records.extend(record_unlinked_blobs(
