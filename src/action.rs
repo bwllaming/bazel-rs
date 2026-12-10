@@ -13843,7 +13843,10 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         fs::write(&stamps, b"BZRSTSTP corrupt").unwrap();
         let walks = tree_walks();
         assert!(execute(&fixture.cache(), &producer).unwrap().cache_hit);
-        assert_eq!(tree_walks(), walks + 2);
+        assert_eq!(
+            tree_walks(),
+            walks + if cfg!(target_os = "linux") { 2 } else { 1 }
+        );
         let walks = tree_walks();
         assert!(execute(&fixture.cache(), &producer).unwrap().cache_hit);
         assert_eq!(tree_walks(), walks);
