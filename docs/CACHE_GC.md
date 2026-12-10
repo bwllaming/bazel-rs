@@ -58,8 +58,9 @@ a repository cache at once, shared by every worktree of a repository
   for a cache never collected, the cache directory's birth time) is at least
   the idle delay old, or the last one left work: the command drops its shared lock, takes the
   exclusive one **without waiting** — only when no other bazel-rs process
-  uses the cache — lowers its priority (`nice` +10) and collects in bounded
-  time. The idle delay is `--experimental_disk_cache_gc_idle_delay` or
+  uses the cache; otherwise it collects concurrently where that is safe
+  (below, "Busy shared caches") — lowers its priority (`nice` +10) and
+  collects in bounded time. The idle delay is `--experimental_disk_cache_gc_idle_delay` or
   `--repo_contents_cache_gc_idle_delay` (the smaller when both are given),
   **default 1 hour** (genuine: 5 minutes of server idleness; a command-end
   collection costs 0.5–1 s on a 26 GB cache, so not after every command).
@@ -198,8 +199,11 @@ archives, `builtins/locks`.
 
 ### Safety
 
-* **Concurrent processes.** A collection removes only under the exclusive
-  lock: no bazel-rs process of this or a later version is using the cache.
+* **Concurrent processes.** A collection removes trees, downloads and
+  temporaries only under the exclusive lock: no bazel-rs process of this or
+  a later version is using the cache. Action entries, test results, blobs
+  and dead worktree state also go concurrently, under the use protocol
+  ("Busy shared caches" below).
   Earlier binaries take no such lock: before removing an entry the collector
   tries its own lock without waiting (`locks/<key>.lock`, test locks,
   publication locks `direct/locks/<id>`, `locks/<id>`, `git/locks/<id>`, slot
@@ -265,6 +269,212 @@ actions were linked the same day — ctime cannot be set back — so they wait
 for their own last use to age), kept every oauth2token entry and tree: the
 next oauth2token build had 692 hits, 0 executed; `//src/ts/...` re-executed
 its 24,861 actions with the same outputs.
+
+## Busy shared caches: hard ceiling, collection under contention, reporting
+
+**Report (bwllaming/code CI, 0.5.16).** One self-hosted runner host grew
+`/runner/data01/cache/bazel-rs/ci-cache` by ~380 GB in a day, 180 GB of it
+`actions/`. CI passes `--cache-dir=$HOME/.cache/bazel-rs/ci-cache`
+(`bin/bazel`); runners `ci03-01`..`04` are several runner instances of one
+host sharing that directory, their jobs overlap, and `affected` keeps its
+worktrees (and their per-worktree state) in the same cache. Three design
+causes:
+
+1. The size budget (10–64 GiB) is **soft**: nothing used within the recent
+   window (one day) is removed, and a busy runner's one-day working set is
+   far above 64 GiB.
+2. Automatic collection needs the cache lock **exclusively, without
+   waiting** — no other bazel-rs process may be using the cache at the
+   moment a command ends. On a host with four overlapping runners that
+   moment rarely comes, and at most one attempt per idle delay is made.
+3. It prints nothing unless it removed something, so a CI log never shows
+   that it was skipped or why the cache is large.
+
+### The hard ceiling
+
+The **hard ceiling** is twice the size budget (`2 × 64 GiB = 128 GiB` on a
+big disk, 20 GiB at the 10 GiB floor; with an explicit
+`--experimental_disk_cache_gc_max_size=S`, `2S`; `0` switches both off).
+When the cache, after the age limits and the soft budget, is still above
+the ceiling, the collection removes least recently used entries **inside
+the recent window too**, down to the budget, except what a running command
+is using (below). Why `2 ×` rather than `budget + N GiB`:
+
+* it scales with the budget, which already scales with the disk: at the
+  automatic budget (10 % of free space plus the cache) the ceiling is 20 %,
+  leaving 80 % of the disk to everything else;
+* it keeps the soft budget's promise for every working set up to twice the
+  budget (a monorepo whose daily set is 80 GiB keeps all of it on a big
+  disk, as before); only a cache growing far beyond (CI history, many
+  branches) is cut;
+* a fixed `N` is either negligible at 64 GiB or large at the floor (`N =
+  32` makes a 10 GiB budget's ceiling 42 GiB, 40 % of a 100 GB disk).
+
+Trimming to the budget rather than to the ceiling gives hysteresis: a cache
+growing 16 GB/h (the report's rate) crosses the ceiling every ~4 hours, not
+at every collection. Within the window the order is least recently used by
+the marks below, ties broken as before (actions, tests, downloads, trees,
+blobs). Kept trees still keep the trees their bytes name.
+
+**Pressure.** A collection that finds the cache above the budget after the
+soft pass (the window holds more than the budget) writes `gc/pressure`;
+one whose soft pass reaches the budget removes it. A command that starts
+while it exists records its uses at **command resolution** (below), so the
+ceiling's least-recently-used order and its protection of running commands
+are exact to the command, not to the day.
+
+### What a running command uses
+
+Cache misses are acceptable; a running build that fails is not. What a
+command relies on until it ends, per category:
+
+| category | used by a running command | protection |
+|---|---|---|
+| action entry `actions/<key>` | every entry it hit or published: `ActionResult` names outputs below the entry, consumers stage from there (hardlinks into the CAS, `actions.symlink` chains, tree artifacts and runfiles by path), `bazel-bin` links them | a hit marks the manifest (below) before it validates, under the entry lock shared; a publication's manifest is new; the collector takes the entry lock exclusively, re-reads the mark, renames |
+| test result `tests/<key>` | the cached result's logs are read and linked later in the command | the hit holds the test lock (already); it marks `status.json` before it uses the entry |
+| CAS blob `cas/<sha>-<mode>` | a staged input is a hardlink of the blob: it survives the blob's unlink; staging between ensuring and linking re-ensures a vanished blob (`link_ensured`); a staged input replaced by the process is re-checked through the blob | only blobs no entry or sandbox links (`st_nlink == 1`) go; their mark is their ctime (every link and unlink moves it), compared with the start of the oldest running command; the few paths that validate a blob and use it later re-ensure it when it vanished (tree links, distinct copies, remote outputs, embedded inputs) |
+| repository tree | materialized trees and the links into them from running actions' execution roots (removing a tree under a running action breaks it) | **only under the exclusive lock** (no command runs), as before |
+| download | read and linked by a running fetch | only under the exclusive lock |
+| worktree state of a live worktree | the output base | never collected |
+| state of a deleted worktree, orphaned `affected` worktree | nobody — unless a checkout appears again at its path | its own lock is tried without waiting (`<state>/lock`, `<checkout>.lock`) and the workspace is checked to be still gone right before; the lock files themselves stay |
+| temporaries, dangling pointers and slots, sibling names | — | only under the exclusive lock, as before |
+
+### The use protocol
+
+* **Live commands.** Every command registers before it takes the cache
+  lock: under `gc/admission` shared it creates `gc/live/<pid>-<n>` holding
+  `bazel-rs live 1`, its start time and its **resolution**, and keeps that
+  file locked exclusively until it exits (the kernel releases the lock of a
+  killed process; a collector removes a live file whose lock it gets). The
+  resolution is a day (the coarsest recent window) — or 0 when
+  `gc/pressure` existed at its start.
+* **Marks.** A hit marks its entry *before* it relies on it: when the
+  manifest's (status's) last use is older than `now − recent` (resolution
+  0: older than the command's start), its access time is set at once
+  (formerly at the end of the command; the number of writes is the same:
+  once per window per entry, or once per command under pressure). So an
+  entry a live command `C` used at `t ≥ start(C)` shows a last use
+  `≥ t − resolution(C) ≥ start(C) − resolution(C)`.
+* **Hits under the entry lock.** The lock-free first cache check of an
+  action now holds `locks/<key>.lock` shared (try only; when it is held
+  exclusively the check takes the existing locked path). Marking and
+  validating are thereby atomic with respect to a collector that holds the
+  lock exclusively while it re-reads the mark and renames the entry.
+
+### Collection while other commands run
+
+At the end of a command whose collection is due, the collector first tries
+the cache lock exclusively (unchanged: every category, plus the ceiling).
+If that fails it collects **concurrently** when it can prove every user of
+the cache takes part in the protocol: it keeps the lock shared, takes
+`gc/collector` exclusively (one concurrent collector at a time), and removes
+in batches of at most 50 ms, each under `gc/admission` held exclusively (a
+command starting meanwhile waits that long before it registers), after
+
+* listing the live commands: an action or test result goes only when its
+  mark is older than `min(start − resolution)` of the live commands other
+  than itself; a blob only when its ctime is older than `min(start)`;
+* counting the holders of the cache lock in `/proc/locks` (flocks on the
+  cache directory's device and inode): when there are more than the live
+  commands plus itself, a process outside the protocol (an earlier binary)
+  uses the cache and the collection stops. No `/proc/locks` (macOS), or no
+  line for its own lock (another file system's lock table), is the same:
+  no concurrent collection.
+
+Concurrent collections remove action entries, test results and unlinked
+blobs (the bulk of a CI cache), and the state of deleted worktrees and
+orphaned `affected` worktrees under their own locks; trees, downloads and
+temporaries wait for an exclusive collection or `bazel-rs gc`. The trash is
+emptied too: what it holds no path names any more. Blobs freed by emptying
+the trash moved their ctime just now; they are recorded in `gc/orphans`
+(device, inode, ctime, the last use the scan saw) and the first collection
+after every command live at that moment has ended judges them by that last
+use, as an exclusive collection does at once.
+
+### Soundness
+
+Claim: no collection removes an action entry, test result or blob that a
+running command of this version relies on.
+
+1. *Exclusive collection.* No command holds the cache lock; a command
+   waiting for it has used nothing yet (it registers, then waits). As
+   before.
+2. *Concurrent collection, action entry `E`, live command `C`.* If `C`
+   published `E`, its manifest's mtime is `≥ start(C)`. If `C` hit `E`,
+   it marked it under the shared entry lock before validating: either that
+   happened before the collector took the lock exclusively (the collector
+   re-reads a mark `≥ start(C) − resolution(C)` and keeps `E`), or after the
+   rename (the check misses and re-executes: a cache miss). `C` registered
+   before it used anything, and cannot register during a batch (admission),
+   so the cutoff of a batch covers every command that can have used `E`.
+   Entries `C` reaches through others (symlink outputs, runfiles) are
+   entries of actions in `C`'s graph, each checked or executed by `C`.
+3. *Test result.* As 2, with the test lock, which hits already hold
+   exclusively.
+4. *Blob `B`.* A blob any sandbox or entry links has `st_nlink > 1` and is
+   never removed (and a link made after the check survives the unlink).
+   One `C` linked or unlinked since its start has a ctime `≥ start(C)`.
+   One `C` merely validated and is about to link is re-ensured when it
+   vanished.
+5. *Processes outside the protocol.* The `/proc/locks` count is taken at
+   every batch: an earlier binary starting during a batch can be missed for
+   at most that batch (≤ 50 ms), and it removes nothing it reads before
+   being counted, since its first cache check follows its startup by far
+   more (analysis). Concurrent collection is off wherever the count cannot
+   be taken.
+
+Not protected (as before, now also within the window under the ceiling):
+programs started by `run` or from `bazel-bin` after their command ended (a
+long-running server whose runfiles link into an entry), and `bazel-bin`'s
+symlinked outputs (tree artifacts, runfiles) of a workspace whose entries
+went — the next build of those targets republishes them. A cache shared by
+several users cannot set marks on the others' files (`utimensat` needs the
+owner or write access); it is not supported.
+
+### Reporting
+
+An automatic collection prints one line when it removed something, applied
+the ceiling, or could not run although due:
+
+```
+bazel-rs: cache garbage collection: deleted 41210 of 98304 entries, reclaimed 71.3 GiB of 139.8 GiB in 2.41 s (budget 64.0 GiB, over the hard ceiling of 128.0 GiB; while 3 other commands used the cache)
+bazel-rs: cache garbage collection of /c skipped: a bazel-rs process outside the collection protocol (an earlier version?) is using the cache (last measured 139.8 GiB, budget 64.0 GiB)
+```
+
+A collection that removed nothing and found nothing wrong stays silent (a
+CI log shows the line whenever the cache was trimmed or could not be).
+`bazel-rs gc` prints the ceiling under the budget. The stamp records the
+last measured size and budget (`total`, `budget` lines before `pending`,
+which earlier binaries read at the end).
+
+### `affected` worktrees and ephemeral checkouts
+
+`affected` keeps `<cache>/affected-worktrees/<id>/checkout` (and
+`checkout-head`), `<id>` a hash of the repository's git directory. A CI
+runner whose checkout lives in a fresh directory per job makes a new one
+per job, each a full checkout with its own per-worktree state. A checkout
+whose `.git` file names a git directory that no longer exists is orphaned:
+it goes (under `<checkout>.lock`, tried without waiting), and its state
+follows as the state of a deleted worktree (its record names a path that
+is gone whose parent is still there). The state of a deleted worktree is
+now removed under its output base lock `<state>/lock` (tried without
+waiting), all but that lock file, so that a command that opened the lock
+of a checkout re-created at the same path meanwhile still shares one lock
+inode with the next; the empty directory and its lock go in an exclusive
+collection.
+
+### Until this ships: CI settings
+
+* `--experimental_disk_cache_gc_max_age=1d` (rc file, `common:ci`): age
+  limits ignore the window and, more importantly, shrink it (a quarter of
+  the shortest age limit: 6 hours), so the soft budget can remove what was
+  not used for 6 hours; with several runners, collections still need the
+  exclusive moment.
+* A periodic `bazel-rs --cache-dir=<cache> gc
+  --experimental_disk_cache_gc_max_age=1d` (cron or a scheduled job on each
+  host, e.g. hourly): it waits until no command uses the cache (on a host
+  that is never idle it can wait long: a waiting exclusive flock does not
+  hold back new shared ones), then collects without time bounds.
 
 ## Limits
 
