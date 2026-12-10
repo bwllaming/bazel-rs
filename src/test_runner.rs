@@ -1314,8 +1314,9 @@ impl Runner<'_> {
                 .chain(&status.failed_logs)
                 .all(|log| entry.join(log).is_file())
         {
-            // The result's last use (docs/CACHE_GC.md).
-            crate::cache_gc::note_used_path(&status_path);
+            // The result's last use (docs/CACHE_GC.md), marked before the
+            // result is relied on, under the test's lock.
+            crate::cache_gc::note_test_used(&status_path);
             if !indexed {
                 // This workspace's last key is now this one (best effort: a
                 // failed write only costs the same lookup next time).

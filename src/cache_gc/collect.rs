@@ -1,11 +1,15 @@
 //! One collection of a cache (docs/CACHE_GC.md): scan, decide, remove.
 //!
-//! Runs only under the exclusive cache lock (crate::cache_gc): no other
-//! bazel-rs process of this or a later version uses the cache meanwhile.
-//! Earlier binaries take no such lock; the per-entry locks they do take
-//! (action, test, repository publication and slot locks) are tried without
-//! waiting before an entry goes, and temporaries are only removed a day
-//! after their last change.
+//! Runs under the exclusive cache lock (crate::cache_gc): no other bazel-rs
+//! process of this or a later version uses the cache meanwhile. Earlier
+//! binaries take no such lock; the per-entry locks they do take (action,
+//! test, repository publication and slot locks) are tried without waiting
+//! before an entry goes, and temporaries are only removed a day after their
+//! last change. Or concurrently ([`collect_shared`]): the cache lock shared,
+//! other commands running; then only action entries, test results and
+//! unlinked blobs that no live command can be using go (the use protocol of
+//! docs/CACHE_GC.md), and the state of deleted worktrees under its own
+//! lock.
 //!
 //! Crash safety: an entry leaves the cache by one rename into the trash
 //! (`<cache>/gc/trash`), or, for a unit of several paths, by removing the
@@ -36,6 +40,12 @@ const AUTOMATIC_SIZING: Duration = Duration::from_secs(1);
 /// Automatic collections empty the trash for at most this long (half of it
 /// before removing, all of it after).
 const AUTOMATIC_TRASH: Duration = Duration::from_secs(1);
+/// Automatic collections remove for at most this long (what is left waits
+/// for the next command).
+const AUTOMATIC_REMOVAL: Duration = Duration::from_secs(2);
+/// A concurrent collection removes in batches of at most this long, each
+/// under the admission lock (a command starting meanwhile waits).
+const BATCH: Duration = Duration::from_millis(50);
 /// `O_NOATIME`: the collector's reads never make an entry look used.
 const NOATIME: i32 = 0o1_000_000;
 
@@ -78,6 +88,16 @@ pub struct Report {
     pub busy: u64,
     /// Whether the trash was emptied.
     pub trash_emptied: bool,
+    /// The hard ceiling (twice the budget) and whether the cache was above
+    /// it after the soft pass (then the window was no protection).
+    pub ceiling: Option<u64>,
+    pub over_ceiling: bool,
+    /// What the cache holds after the collection (its trash emptied).
+    pub remaining: u64,
+    /// A concurrent collection: the other live commands when it started.
+    pub concurrent: Option<usize>,
+    /// Why removing stopped early.
+    pub stopped: Option<&'static str>,
     pub dry_run: bool,
     pub elapsed: Duration,
     /// Wall time by phase (`gc` prints it; automatic collections under
@@ -120,6 +140,40 @@ impl Report {
                 String::new()
             }
         )
+    }
+
+    /// The line an automatic collection prints (None: nothing to say).
+    pub fn automatic_line(&self) -> Option<String> {
+        if self.deleted_entries == 0 && !self.over_ceiling && self.stopped.is_none() {
+            return None;
+        }
+        let mut detail = Vec::new();
+        if let Some(budget) = self.budget {
+            detail.push(format!("budget {}", super::display_bytes(budget)));
+        }
+        if self.over_ceiling
+            && let Some(ceiling) = self.ceiling
+        {
+            detail.push(format!(
+                "over the hard ceiling of {}",
+                super::display_bytes(ceiling)
+            ));
+        }
+        let mut line = self.summary();
+        if !detail.is_empty() {
+            line.push_str(&format!(" ({})", detail.join(", ")));
+        }
+        match self.concurrent {
+            Some(1) => line.push_str("; while 1 other command used the cache"),
+            Some(others) => {
+                line.push_str(&format!("; while {others} other commands used the cache"));
+            }
+            None => {}
+        }
+        if let Some(reason) = self.stopped {
+            line.push_str(&format!("; stopped: {reason}"));
+        }
+        Some(line)
     }
 
     fn count(&mut self, category: &'static str, bytes: u64) {
@@ -220,6 +274,11 @@ struct Item {
     links: u64,
     /// Blobs: (device, inode).
     inode: (u64, u64),
+    /// What a live command's use moves: entries' last use as scanned; blobs'
+    /// ctime (and atime, mtime), also when `last_use` is a removed entry's.
+    mark: i64,
+    /// Blobs: the ctime when scanned (ns).
+    ctime: i64,
 }
 
 /// Something removed whatever the policy: an abandoned temporary, a dangling
@@ -237,6 +296,22 @@ struct Sweep {
     /// it is still dangling and stale right before (a concurrent spawn may
     /// have bound it again since the scan).
     sibling_name: bool,
+    /// The state of a deleted worktree, an orphaned `affected` worktree:
+    /// removed under this lock and while that path is still gone.
+    guard: Option<Guard>,
+}
+
+#[derive(Clone, Debug)]
+struct Guard {
+    /// Tried exclusively without waiting (created when missing), never
+    /// removed while the guarded directory holds anything else.
+    lock: PathBuf,
+    /// Must still not exist right before the removal.
+    gone: PathBuf,
+    /// The lock is inside the directory (a state's output base lock): the
+    /// directory is emptied but for it; the rest goes in an exclusive
+    /// collection.
+    inside: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -306,6 +381,13 @@ fn mtime_ns(metadata: &fs::Metadata) -> i64 {
         .mtime()
         .saturating_mul(1_000_000_000)
         .saturating_add(metadata.mtime_nsec())
+}
+
+fn ctime_ns(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .ctime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(metadata.ctime_nsec())
 }
 
 fn now_secs() -> i64 {
@@ -500,6 +582,7 @@ impl Context<'_> {
                     slot: None,
                     also: None,
                     sibling_name: false,
+                    guard: None,
                 });
             }
         }
@@ -595,6 +678,7 @@ fn scan(context: &Context<'_>) -> Scan {
                         slot: None,
                         also: None,
                         sibling_name: true,
+                        guard: None,
                     });
                 }
             }
@@ -622,6 +706,7 @@ fn scan(context: &Context<'_>) -> Scan {
                         slot: None,
                         also: None,
                         sibling_name: false,
+                        guard: None,
                     });
                 }
             }
@@ -654,6 +739,7 @@ fn scan(context: &Context<'_>) -> Scan {
                             slot: None,
                             also: None,
                             sibling_name: false,
+                            guard: None,
                         });
                 }
                 return;
@@ -719,6 +805,8 @@ fn scan(context: &Context<'_>) -> Scan {
                 refs,
                 links: 0,
                 inode: (0, 0),
+                mark: last,
+                ctime: 0,
             });
     });
     let mut items = items
@@ -759,6 +847,8 @@ fn scan(context: &Context<'_>) -> Scan {
                     refs: Vec::new(),
                     links: metadata.nlink(),
                     inode: (metadata.dev(), metadata.ino()),
+                    mark: last_use(&metadata).max(metadata.ctime()),
+                    ctime: ctime_ns(&metadata),
                 });
         }
     });
@@ -787,6 +877,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     slot: None,
                     also: None,
                     sibling_name: false,
+                    guard: None,
                 });
             }
         }
@@ -851,6 +942,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 slot: None,
                 also: None,
                 sibling_name: false,
+                guard: None,
             }),
             _ => {}
         }
@@ -881,6 +973,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     slot: None,
                     also: None,
                     sibling_name: false,
+                    guard: None,
                 });
             }
             continue;
@@ -917,6 +1010,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     slot: Some(name),
                     also: None,
                     sibling_name: false,
+                    guard: None,
                 }),
             }
         } else if file_type.is_dir() {
@@ -963,6 +1057,7 @@ fn scan(context: &Context<'_>) -> Scan {
                             slot: Some(name),
                             also: None,
                             sibling_name: false,
+                            guard: None,
                         });
                     }
                 }
@@ -989,6 +1084,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 slot: None,
                 also: None,
                 sibling_name: false,
+                guard: None,
             });
             continue;
         }
@@ -1010,13 +1106,47 @@ fn scan(context: &Context<'_>) -> Scan {
         let old = fs::symlink_metadata(&record)
             .is_ok_and(|metadata| context.max_age_passed(last_use(&metadata)));
         if parent_there || old {
+            let state = states.join(&name);
             sweeps.push(Sweep {
-                path: states.join(&name),
+                guard: Some(Guard {
+                    lock: state.join(crate::output_base::LOCK_NAME),
+                    gone: workspace,
+                    inside: true,
+                }),
+                path: state,
                 category: "worktrees",
                 slot: None,
                 also: Some(record),
                 sibling_name: false,
             });
+        }
+    }
+    // Orphaned `affected` worktrees: `affected-worktrees/<id>/checkout`
+    // (and `checkout-head`) whose repository is gone (its `.git` file names
+    // a git directory that no longer exists). Their state follows as the
+    // state of a deleted worktree.
+    let affected = cache.join("affected-worktrees");
+    for (id, file_type) in list(&affected) {
+        if !file_type.is_some_and(|file_type| file_type.is_dir()) {
+            continue;
+        }
+        let directory = affected.join(&id);
+        for name in ["checkout", "checkout-head"] {
+            let checkout = directory.join(name);
+            if let Some(common) = orphaned_checkout(&checkout) {
+                sweeps.push(Sweep {
+                    path: checkout,
+                    category: "worktrees",
+                    slot: None,
+                    also: None,
+                    sibling_name: false,
+                    guard: Some(Guard {
+                        lock: directory.join("checkout.lock"),
+                        gone: common,
+                        inside: false,
+                    }),
+                });
+            }
         }
     }
     // A state directory without a record (written by binaries before the
@@ -1032,6 +1162,28 @@ fn scan(context: &Context<'_>) -> Scan {
     }
 }
 
+/// The git directory of linked worktree `checkout` when it is gone (the
+/// worktree is an orphan): its `.git` file reads `gitdir: <common>/worktrees/<name>`
+/// and neither that nor `<common>` exists. None when `checkout` is no such
+/// worktree, or its repository still exists.
+fn orphaned_checkout(checkout: &Path) -> Option<PathBuf> {
+    let metadata = fs::symlink_metadata(checkout.join(".git")).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(checkout.join(".git")).ok()?;
+    let gitdir = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if gitdir.is_empty() {
+        return None;
+    }
+    let gitdir = checkout.join(gitdir);
+    let common = gitdir.parent()?.parent()?.to_path_buf();
+    let missing = |path: &Path| {
+        matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+    };
+    (missing(&gitdir) && missing(&common)).then_some(common)
+}
+
 impl Context<'_> {
     /// Whether a state last used at `last` is older than the general age
     /// limit (60 days when there is none).
@@ -1045,11 +1197,130 @@ fn seconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
+/// How a collection holds the cache.
+pub enum Access {
+    /// The cache lock exclusively (None: the cache could not be locked;
+    /// then only a dry run is honest, and the collection runs as one).
+    Exclusive(Option<File>),
+    /// The cache lock shared and `gc/collector` exclusively: other commands
+    /// use the cache ([`collect_shared`]).
+    Shared { lock: File, collector: File },
+}
+
+impl Access {
+    fn shared(&self) -> bool {
+        matches!(self, Self::Shared { .. })
+    }
+}
+
 /// Collect `cache` under `policy`. `lock` is the exclusive cache lock (None:
 /// the cache could not be locked; then only a dry run is honest, and the
 /// collection runs anyway as one). Released before the trash is emptied.
 pub fn collect(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>) -> Report {
-    collect_at(cache, policy, mode, lock, now_secs())
+    collect_at(cache, policy, mode, Access::Exclusive(lock), now_secs())
+}
+
+/// An automatic collection while other commands use `cache` (`lock`: the
+/// cache lock held shared; `collector`: `gc/collector` held exclusively).
+/// Only what no live command can be using goes: action entries and test
+/// results whose mark is older than every live command's start minus its
+/// resolution, unlinked blobs whose ctime is older than every live
+/// command's start, and the state of deleted worktrees under its own lock
+/// (docs/CACHE_GC.md, the use protocol).
+pub fn collect_shared(cache: &Path, policy: &Policy, lock: File, collector: File) -> Report {
+    collect_at(
+        cache,
+        policy,
+        Mode::Automatic,
+        Access::Shared { lock, collector },
+        now_secs(),
+    )
+}
+
+/// The marks below which no live command can be using an entry (action,
+/// test) or a blob.
+#[derive(Clone, Copy, Debug)]
+struct Cutoffs {
+    entries: i64,
+    blobs: i64,
+    commands: usize,
+}
+
+impl Cutoffs {
+    const NONE: Self = Self {
+        entries: i64::MAX,
+        blobs: i64::MAX,
+        commands: 0,
+    };
+
+    fn of(live: &[(i64, i64)]) -> Self {
+        Self {
+            entries: live
+                .iter()
+                .map(|(start, resolution)| start.saturating_sub(*resolution))
+                .min()
+                .unwrap_or(i64::MAX),
+            blobs: live
+                .iter()
+                .map(|(start, _)| *start)
+                .min()
+                .unwrap_or(i64::MAX),
+            commands: live.len(),
+        }
+    }
+
+    /// Whether a live command may be using `item` by its scanned mark.
+    fn protects(&self, item: &Item) -> bool {
+        match item.kind {
+            Kind::Blob => item.mark >= self.blobs,
+            _ => item.mark >= self.entries,
+        }
+    }
+}
+
+/// The kinds a concurrent collection removes.
+fn concurrent_kind(kind: Kind) -> bool {
+    matches!(kind, Kind::Action | Kind::Test | Kind::Blob)
+}
+
+/// The orphan records (`gc/orphans`): (device, inode) -> (ctime ns, the
+/// last use the scan saw before the blob's entry went).
+type Orphans = HashMap<(u64, u64), (i64, i64)>;
+
+fn read_orphans(path: &Path) -> Orphans {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Orphans::new();
+    };
+    let mut lines = text.lines();
+    if lines.next() != Some("bazel-rs gc orphans 1") {
+        return Orphans::new();
+    }
+    lines
+        .filter_map(|line| {
+            let mut fields = line.split(' ').map(str::parse::<i64>);
+            let mut next = || fields.next()?.ok();
+            let (dev, ino, ctime, last) = (next()?, next()?, next()?, next()?);
+            Some((
+                (u64::try_from(dev).ok()?, u64::try_from(ino).ok()?),
+                (ctime, last),
+            ))
+        })
+        .collect()
+}
+
+fn write_orphans(path: &Path, orphans: &Orphans) {
+    if orphans.is_empty() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let mut text = String::from("bazel-rs gc orphans 1\n");
+    for ((dev, ino), (ctime, last)) in orphans {
+        text.push_str(&format!("{dev} {ino} {ctime} {last}\n"));
+    }
+    let temporary = path.with_file_name(format!(".tmp-orphans-{}", std::process::id()));
+    if fs::write(&temporary, text).is_err() || fs::rename(&temporary, path).is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
 }
 
 /// The crash test hook: `BAZEL_RS_CACHE_GC_ABORT_AFTER=<n>` kills the
@@ -1073,13 +1344,17 @@ fn step() {
 }
 
 /// [`collect`] as if it were `now` (seconds since the epoch).
-fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now: i64) -> Report {
+#[allow(clippy::too_many_lines)]
+fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i64) -> Report {
     let started = Instant::now();
-    let dry_run = matches!(mode, Mode::Explicit { dry_run: true }) || lock.is_none();
+    let shared = access.shared();
+    let dry_run =
+        matches!(mode, Mode::Explicit { dry_run: true }) || matches!(access, Access::Exclusive(None));
     let automatic = mode == Mode::Automatic;
     let gc = super::directory(cache);
     let _ = fs::create_dir_all(&gc);
-    // What a killed or bounded collection left in the trash goes first.
+    // What a killed or bounded collection left in the trash goes first (no
+    // path names it: also while others use the cache).
     let left_orphans = if dry_run {
         HashSet::new()
     } else {
@@ -1117,12 +1392,22 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
         mutable,
         index,
     } = scan;
-    // Blobs that only entries an earlier collection removed linked: their
-    // last use went with those entries (emptying the trash just changed
-    // their ctime).
+    // Blobs whose last other link was an entry an earlier collection
+    // removed: their last use went with those entries (emptying the trash
+    // just changed their ctime). Left in the trash: unused; recorded by a
+    // concurrent collection: the use its scan saw.
+    let orphans_path = gc.join(super::ORPHANS);
+    let recorded = read_orphans(&orphans_path);
     for item in &mut items {
-        if item.kind == Kind::Blob && item.links == 1 && left_orphans.contains(&item.inode) {
+        if item.kind != Kind::Blob || item.links != 1 {
+            continue;
+        }
+        if left_orphans.contains(&item.inode) {
             item.last_use = 0;
+        } else if let Some((ctime, last)) = recorded.get(&item.inode)
+            && *ctime == item.ctime
+        {
+            item.last_use = *last;
         }
     }
     // Sizes: the trees' units include their mutable slots.
@@ -1143,6 +1428,18 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
         report.count(item.kind.category(), unit_size(item).unwrap_or(0));
     }
     let total: u64 = items.iter().filter_map(&unit_size).sum();
+    // What a concurrent collection may remove, and what the live commands
+    // protect now (checked again before every batch).
+    let cutoffs = if shared {
+        report.concurrent = Some(super::live_commands(cache, None).len());
+        Cutoffs::of(&super::live_commands(cache, None))
+    } else {
+        Cutoffs::NONE
+    };
+    let removable = |item: &Item| -> bool {
+        !(item.kind == Kind::Blob && item.links > 1)
+            && (!shared || (concurrent_kind(item.kind) && !cutoffs.protects(item)))
+    };
     // Decide.
     let recent_cutoff = now.saturating_sub(seconds(policy.recent));
     let age_cutoff = |kind: Kind| -> Option<i64> {
@@ -1157,22 +1454,21 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
         .map(|item| {
             // Blobs an entry still links are never removed (that frees
             // nothing).
-            if item.kind == Kind::Blob && item.links > 1 {
-                return false;
-            }
-            age_cutoff(item.kind).is_some_and(|cutoff| item.last_use < cutoff)
+            removable(item) && age_cutoff(item.kind).is_some_and(|cutoff| item.last_use < cutoff)
         })
         .collect();
     // Unreferenced direct trees (superseded publications: no pointer, slot
     // or marker names them) unused for the recent window.
-    for (index, item) in items.iter().enumerate() {
-        if item.kind == Kind::Tree(TreeKind::Direct)
-            && !pointers.contains_key(&item.name)
-            && !links.contains_key(&item.name)
-            && !mutable.contains_key(&item.name)
-            && item.last_use < recent_cutoff
-        {
-            victims[index] = true;
+    if !shared {
+        for (index, item) in items.iter().enumerate() {
+            if item.kind == Kind::Tree(TreeKind::Direct)
+                && !pointers.contains_key(&item.name)
+                && !links.contains_key(&item.name)
+                && !mutable.contains_key(&item.name)
+                && item.last_use < recent_cutoff
+            {
+                victims[index] = true;
+            }
         }
     }
     // The size budget, least recently used first.
@@ -1187,25 +1483,46 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
         }
     };
     report.budget = budget.filter(|_| sized);
+    report.ceiling = report
+        .budget
+        .map(|budget| budget.saturating_mul(super::CEILING_FACTOR));
     let mut remaining: u64 = items
         .iter()
         .zip(&victims)
         .filter(|(_, victim)| !**victim)
         .filter_map(|(item, _)| unit_size(item))
         .sum();
-    if let Some(budget) = report.budget
-        && remaining > budget
-    {
+    let lru = |victims: &[bool], within_window: bool| -> Vec<usize> {
         let mut order: Vec<usize> = (0..items.len())
             .filter(|&index| {
                 let item = &items[index];
-                !victims[index]
-                    && item.last_use < recent_cutoff
-                    && !(item.kind == Kind::Blob && item.links > 1)
+                !victims[index] && (within_window || item.last_use < recent_cutoff) && removable(item)
             })
             .collect();
         order.sort_by_key(|&index| (items[index].last_use, items[index].kind));
-        for index in order {
+        order
+    };
+    if let Some(budget) = report.budget
+        && remaining > budget
+    {
+        for index in lru(&victims, false) {
+            if remaining <= budget {
+                break;
+            }
+            victims[index] = true;
+            remaining = remaining.saturating_sub(unit_size(&items[index]).unwrap_or(0));
+        }
+    }
+    // The window holds more than the budget: commands mark at command
+    // resolution until a soft pass reaches the budget again.
+    let pressure = report.budget.is_some_and(|budget| remaining > budget);
+    // The hard ceiling: least recently used first within the window too,
+    // down to the budget, never what a live command may be using.
+    if let (Some(budget), Some(ceiling)) = (report.budget, report.ceiling)
+        && remaining > ceiling
+    {
+        report.over_ceiling = true;
+        for index in lru(&victims, true) {
             if remaining <= budget {
                 break;
             }
@@ -1232,19 +1549,28 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
                 && victims[target]
             {
                 victims[target] = false;
+                remaining = remaining.saturating_add(unit_size(&items[target]).unwrap_or(0));
                 pending.push(target);
             }
         }
     }
     lap(&mut report, "decide");
     // Remove.
+    let removal_deadline = automatic.then(|| Instant::now() + AUTOMATIC_REMOVAL);
     let mut removed_names: HashSet<(Kind, String)> = HashSet::new();
     let busy = AtomicU64::new(0);
     let trash = Trash::new(&gc);
     for sweep in &sweeps {
+        // A concurrent collection removes no temporaries, pointers or slots.
+        if shared && sweep.guard.is_none() && sweep.category != "worktrees" {
+            continue;
+        }
+        if shared && sweep.guard.as_ref().is_some_and(|guard| guard.inside) && emptied(sweep) {
+            continue;
+        }
         let bytes = disk_size(&sweep.path, None).unwrap_or(0);
         report.count(sweep.category, bytes);
-        if dry_run || remove_sweep(&context, sweep, &trash) {
+        if dry_run || remove_sweep(&context, sweep, &trash, shared) {
             report.deleted(sweep.category, bytes);
         }
     }
@@ -1252,17 +1578,70 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
     // unlinked.
     let mut order: Vec<usize> = (0..items.len()).filter(|&index| victims[index]).collect();
     order.sort_by_key(|&index| items[index].kind == Kind::Blob);
-    for index in order {
-        let item = &items[index];
-        let removed =
-            dry_run || remove_item(&context, item, &trash, &pointers, &links, &mutable, &busy);
-        if removed {
-            report.deleted(item.kind.category(), unit_size(item).unwrap_or(0));
-            if !dry_run {
-                removed_names.insert((item.kind, item.name.clone()));
+    let mut removed_any = |report: &mut Report, item: &Item| {
+        report.deleted(item.kind.category(), unit_size(item).unwrap_or(0));
+        if !dry_run {
+            removed_names.insert((item.kind, item.name.clone()));
+        }
+    };
+    let mut position = 0;
+    let mut kept = 0u64;
+    while position < order.len() {
+        if removal_deadline.is_some_and(|deadline| Instant::now() > deadline) {
+            report.stopped = Some("time is up (the next command continues)");
+            break;
+        }
+        if dry_run {
+            removed_any(&mut report, &items[order[position]]);
+            position += 1;
+            continue;
+        }
+        if !shared {
+            let item = &items[order[position]];
+            if remove_item(&context, item, &trash, &pointers, &links, &mutable, &busy) {
+                removed_any(&mut report, item);
+            } else {
+                kept += unit_size(item).unwrap_or(0);
+            }
+            position += 1;
+            continue;
+        }
+        // A batch under the admission lock: no command registers meanwhile,
+        // so the live commands listed now are all that can use an entry.
+        let Ok(admission) = super::open_lock_file(&gc.join(super::ADMISSION)) else {
+            report.stopped = Some("the admission lock cannot be opened");
+            break;
+        };
+        if fs2::FileExt::lock_exclusive(&admission).is_err() {
+            report.stopped = Some("the admission lock cannot be taken");
+            break;
+        }
+        let live = super::live_commands(cache, None);
+        match super::lock_holders(cache) {
+            Some(holders) if holders >= 1 && holders <= live.len() + 1 => {}
+            _ => {
+                report.stopped =
+                    Some("a bazel-rs process outside the collection protocol started");
+                break;
             }
         }
+        let cutoffs = Cutoffs::of(&live);
+        let batch = Instant::now() + BATCH;
+        while position < order.len() && Instant::now() < batch {
+            let item = &items[order[position]];
+            if remove_concurrently(&context, item, &trash, cutoffs, &busy) {
+                removed_any(&mut report, item);
+            } else {
+                kept += unit_size(item).unwrap_or(0);
+            }
+            position += 1;
+        }
+        drop(admission);
     }
+    for item in order[position..].iter().map(|&index| &items[index]) {
+        kept += unit_size(item).unwrap_or(0);
+    }
+    remaining = remaining.saturating_add(kept);
     report.busy = busy.load(Ordering::Relaxed);
     // The index of what stays (a dry run records the sizes it measured).
     {
@@ -1285,7 +1664,7 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
     }
     lap(&mut report, "remove");
     // The cache is consistent: the lock goes, then the trash.
-    drop(lock);
+    drop(access);
     if !dry_run {
         let (emptied, orphans) = empty_trash(
             &trash.root,
@@ -1293,44 +1672,90 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>, now
         );
         report.trash_emptied = emptied;
         // Blobs that only the removed entries linked are unlinked now; the
-        // scan saw their last use.
-        let freed = collect_unlinked_blobs(
+        // scan saw their last use. Exclusive: removed now by it; concurrent:
+        // their ctime just moved, so they are recorded and judged once every
+        // command live now has ended.
+        let mut records: Orphans = recorded
+            .into_iter()
+            .filter(|(inode, (ctime, _))| {
+                items.iter().any(|item| {
+                    item.kind == Kind::Blob
+                        && item.inode == *inode
+                        && item.ctime == *ctime
+                        && !removed_names.contains(&(Kind::Blob, item.name.clone()))
+                })
+            })
+            .collect();
+        if shared {
+            records.extend(record_unlinked_blobs(cache, &items, &victims, &orphans, &left_orphans));
+        } else {
+            let freed = collect_unlinked_blobs(
+                cache,
+                &items,
+                &victims,
+                &orphans,
+                Unlinked {
+                    remaining,
+                    budget: report.budget,
+                    recent_cutoff,
+                    age_cutoff: age_cutoff(Kind::Blob),
+                    ceiling: report.over_ceiling,
+                },
+            );
+            for (bytes, unit) in freed {
+                report.deleted("cas", bytes);
+                remaining = remaining.saturating_sub(unit);
+            }
+        }
+        write_orphans(&orphans_path, &records);
+        let pressure_path = gc.join(super::PRESSURE);
+        if sized {
+            if pressure {
+                let _ = fs::write(&pressure_path, b"");
+            } else {
+                let _ = fs::remove_file(&pressure_path);
+            }
+        }
+        report.remaining = remaining;
+        super::write_stamp(
             cache,
-            &items,
-            &victims,
-            &orphans,
+            !sized || !emptied || report.stopped.is_some(),
             remaining,
             report.budget,
-            recent_cutoff,
-            age_cutoff(Kind::Blob),
         );
-        for bytes in freed {
-            report.deleted("cas", bytes);
-        }
-        super::write_stamp(cache, !sized || !emptied);
         lap(&mut report, "trash after");
+    } else {
+        report.remaining = remaining;
     }
     report.elapsed = started.elapsed();
     report
 }
 
+/// What [`collect_unlinked_blobs`] decides by.
+struct Unlinked {
+    /// What the cache holds without the removed entries.
+    remaining: u64,
+    budget: Option<u64>,
+    recent_cutoff: i64,
+    age_cutoff: Option<i64>,
+    /// Above the hard ceiling: the window is no protection.
+    ceiling: bool,
+}
+
 /// After the trash was emptied: the blobs that only the removed entries
 /// linked (`orphans`: what emptying the trash left with one link), removed
 /// by the age limit and the budget like every entry, by the use the scan
-/// saw. Returns the bytes of each removed.
-#[allow(clippy::too_many_arguments)]
+/// saw. Returns the bytes of each removed and the share the scan counted.
 fn collect_unlinked_blobs(
     cache: &Path,
     items: &[Item],
     victims: &[bool],
     orphans: &HashSet<(u64, u64)>,
-    mut remaining: u64,
-    budget: Option<u64>,
-    recent_cutoff: i64,
-    age_cutoff: Option<i64>,
-) -> Vec<u64> {
+    limits: Unlinked,
+) -> Vec<(u64, u64)> {
     let cas = cache.join("cas");
-    let mut candidates: Vec<(i64, u64, PathBuf)> = items
+    let mut remaining = limits.remaining;
+    let mut candidates: Vec<(i64, u64, u64, PathBuf)> = items
         .iter()
         .zip(victims)
         .filter(|(item, victim)| {
@@ -1344,24 +1769,130 @@ fn collect_unlinked_blobs(
                 remaining = remaining
                     .saturating_sub(item.size.unwrap_or(0))
                     .saturating_add(share(&metadata));
-                (item.last_use, share(&metadata), path)
+                (item.last_use, share(&metadata), share(&metadata), path)
             })
         })
         .collect();
     candidates.sort();
     let mut freed = Vec::new();
-    for (last, bytes, path) in candidates {
-        let expired = age_cutoff.is_some_and(|cutoff| last < cutoff);
-        let over = budget.is_some_and(|budget| remaining > budget) && last < recent_cutoff;
+    for (last, bytes, unit, path) in candidates {
+        let expired = limits.age_cutoff.is_some_and(|cutoff| last < cutoff);
+        let over = limits.budget.is_some_and(|budget| remaining > budget)
+            && (limits.ceiling || last < limits.recent_cutoff);
         if (expired || over) && {
             step();
             fs::remove_file(&path).is_ok()
         } {
             remaining = remaining.saturating_sub(bytes);
-            freed.push(bytes);
+            freed.push((bytes, unit));
         }
     }
     freed
+}
+
+/// After a concurrent collection emptied the trash: the blobs it left
+/// unlinked, with the use the scan saw (left in the trash by an earlier
+/// collection: unused), for a later collection ([`Orphans`]).
+fn record_unlinked_blobs(
+    cache: &Path,
+    items: &[Item],
+    victims: &[bool],
+    orphans: &HashSet<(u64, u64)>,
+    left: &HashSet<(u64, u64)>,
+) -> Orphans {
+    let cas = cache.join("cas");
+    let mut records = Orphans::new();
+    for (item, victim) in items.iter().zip(victims) {
+        if item.kind != Kind::Blob
+            || *victim
+            || !(orphans.contains(&item.inode) || left.contains(&item.inode))
+        {
+            continue;
+        }
+        if let Ok(metadata) = fs::symlink_metadata(cas.join(&item.name))
+            && metadata.is_file()
+            && metadata.nlink() == 1
+            && (metadata.dev(), metadata.ino()) == item.inode
+        {
+            let last = if left.contains(&item.inode) {
+                0
+            } else {
+                item.last_use
+            };
+            records.insert(item.inode, (ctime_ns(&metadata), last));
+        }
+    }
+    records
+}
+
+/// Whether a deleted worktree's state was emptied already (only its lock
+/// left): a concurrent collection has nothing more to do there.
+fn emptied(sweep: &Sweep) -> bool {
+    fs::read_dir(&sweep.path).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .all(|entry| entry.file_name() == crate::output_base::LOCK_NAME)
+    })
+}
+
+/// Remove `item` while other commands use the cache: only when no live
+/// command can be using it by `cutoffs`, checked again under the entry's
+/// lock (actions, tests: a hit marks under that lock before it validates)
+/// or right before the unlink (blobs: a link or unlink moves the ctime).
+fn remove_concurrently(
+    context: &Context<'_>,
+    item: &Item,
+    trash: &Trash,
+    cutoffs: Cutoffs,
+    busy: &AtomicU64,
+) -> bool {
+    let cache = context.cache;
+    let Some(anchor) = &item.anchor else {
+        return false;
+    };
+    let unchanged = |metadata: &fs::Metadata| {
+        metadata.ino() == anchor.ino && mtime_ns(metadata) == anchor.mtime
+    };
+    let entry = |lock: PathBuf, directory: PathBuf| -> bool {
+        // Created when missing: a hit opens (creates) it too.
+        let Ok(file) = super::open_lock_file(&lock) else {
+            return false;
+        };
+        if fs2::FileExt::try_lock_exclusive(&file).is_err() {
+            busy.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&anchor.path) else {
+            return false;
+        };
+        unchanged(&metadata) && last_use(&metadata) < cutoffs.entries && trash.take(&directory)
+    };
+    match item.kind {
+        Kind::Action => entry(
+            cache.join("locks").join(format!("{}.lock", item.name)),
+            cache.join("actions").join(&item.name),
+        ),
+        Kind::Test => entry(
+            cache
+                .join("tests")
+                .join("locks")
+                .join(format!("{}.lock", item.name)),
+            cache.join("tests").join(&item.name),
+        ),
+        Kind::Blob => {
+            let path = cache.join("cas").join(&item.name);
+            fs::symlink_metadata(&path).is_ok_and(|metadata| {
+                metadata.is_file()
+                    && metadata.nlink() == 1
+                    && unchanged(&metadata)
+                    && last_use(&metadata).max(metadata.ctime()) < cutoffs.blobs
+            }) && {
+                step();
+                fs::remove_file(&path).is_ok()
+            }
+        }
+        Kind::Download | Kind::Tree(_) => false,
+    }
 }
 
 /// `<cache>/gc/trash`: what a collection removes is renamed here first.
@@ -1477,7 +2008,10 @@ fn empty_trash(trash: &Path, deadline: Option<Instant>) -> (bool, HashSet<(u64, 
     )
 }
 
-fn remove_sweep(context: &Context<'_>, sweep: &Sweep, trash: &Trash) -> bool {
+fn remove_sweep(context: &Context<'_>, sweep: &Sweep, trash: &Trash, shared: bool) -> bool {
+    if let Some(guard) = &sweep.guard {
+        return remove_guarded(sweep, guard, trash, shared);
+    }
     // Still abandoned (nothing changed it since the scan)?
     let _guard = match &sweep.slot {
         Some(name) if !name.starts_with('#') => {
@@ -1507,6 +2041,57 @@ fn remove_sweep(context: &Context<'_>, sweep: &Sweep, trash: &Trash) -> bool {
     };
     if removed && let Some(also) = &sweep.also {
         let _ = fs::remove_file(also);
+    }
+    removed
+}
+
+/// Remove the state of a deleted worktree or an orphaned `affected`
+/// worktree: under its lock (tried without waiting) and while the path that
+/// is gone is still gone. A state's lock is inside it: the state is emptied
+/// but for its lock, so that a command that opened that lock meanwhile (a
+/// checkout re-created at the same path) still shares its inode with the
+/// next one; only an exclusive collection removes the lock and the
+/// directory, and the record.
+fn remove_guarded(sweep: &Sweep, guard: &Guard, trash: &Trash, shared: bool) -> bool {
+    let Ok(lock) = super::open_lock_file(&guard.lock) else {
+        return false;
+    };
+    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        return false;
+    }
+    if !matches!(fs::symlink_metadata(&guard.gone), Err(error) if error.kind() == ErrorKind::NotFound)
+    {
+        return false;
+    }
+    if !guard.inside {
+        let removed = trash.take(&sweep.path);
+        if removed && let Some(also) = &sweep.also {
+            let _ = fs::remove_file(also);
+        }
+        return removed;
+    }
+    let mut removed = false;
+    let mut complete = true;
+    for (name, _) in list(&sweep.path) {
+        if name == crate::output_base::LOCK_NAME {
+            continue;
+        }
+        if trash.take(&sweep.path.join(&name)) {
+            removed = true;
+        } else {
+            complete = false;
+        }
+    }
+    if !shared && complete {
+        // No bazel-rs process uses the cache: the directory and its lock go
+        // too (a process between opening the lock and taking it is the one
+        // race left; it then holds a lock nobody else can find).
+        step();
+        let _ = fs::remove_file(&guard.lock);
+        removed |= fs::remove_dir(&sweep.path).is_ok();
+        if let Some(also) = &sweep.also {
+            let _ = fs::remove_file(also);
+        }
     }
     removed
 }
@@ -1767,7 +2352,13 @@ mod tests {
             let directory = super::super::directory(self.cache());
             fs::create_dir_all(&directory).unwrap();
             let lock = File::create(directory.join("lock")).unwrap();
-            collect_at(self.cache(), policy, mode, Some(lock), self.now)
+            collect_at(
+                self.cache(),
+                policy,
+                mode,
+                Access::Exclusive(Some(lock)),
+                self.now,
+            )
         }
     }
 

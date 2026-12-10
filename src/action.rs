@@ -2783,8 +2783,17 @@ fn materialize(cas: &Path, root: &Path, path: &Path) -> Result<(), String> {
     ensure_directory(parent)?;
     let replacement = temporary(parent, "remote");
     if hard_link(&blob, &replacement).is_err() {
-        copy_verified(&blob, &replacement, digest_of_hex(&file.hash)?)?;
-        set_mode(&replacement, OUTPUT_MODE)?;
+        // The blob vanished since it was stored (a concurrent collection
+        // removes unlinked blobs): stored once more.
+        let blob = if fs::symlink_metadata(&blob).is_err() {
+            store_bytes(cas, &bytes, 0o111)?
+        } else {
+            blob
+        };
+        if hard_link(&blob, &replacement).is_err() {
+            copy_verified(&blob, &replacement, digest_of_hex(&file.hash)?)?;
+            set_mode(&replacement, OUTPUT_MODE)?;
+        }
     }
     fs::rename(&replacement, path).map_err(|e| io_error("cannot publish", path, e))?;
     crate::remote_outputs::materialized(path, exec.as_deref());
@@ -6189,7 +6198,20 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
         return Ok(copy);
     }
     let candidate = temporary(cas, &input.digest.hex());
-    let state = copy_candidate(&blob, &candidate, input)?;
+    let state = match copy_candidate(&blob, &candidate, input) {
+        Ok(state) => state,
+        // The blob vanished since it was ensured (a concurrent collection
+        // removes unlinked blobs, docs/CACHE_GC.md): ensured once more.
+        Err(_) if fs::symlink_metadata(&blob).is_err() => {
+            let _ = fs::remove_file(&candidate);
+            let blob = ensure_blob(cas, input, root)?;
+            copy_candidate(&blob, &candidate, input)?
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&candidate);
+            return Err(error);
+        }
+    };
     if store_candidate(&candidate, &copy, || blob_valid(&copy, input))? {
         remember_created(&copy, &state, input.digest);
     }
@@ -7413,7 +7435,10 @@ fn publish_tree(
     fs::rename(source, target).map_err(|e| io_error("cannot publish tree", target, e))?;
     count_link(true);
     if !tree.links.is_empty() {
-        materialize_links(target, &tree, &linked)?;
+        materialize_links(target, &tree, &linked, &|name| {
+            let input = tree.files.get(name).ok_or("no such tree file")?;
+            ensure_blob(cas, input, root)
+        })?;
     }
     for (name, input) in &tree.files {
         if through_link(&tree.links, name) {
@@ -7492,10 +7517,13 @@ fn read_output_tree(
 /// link leads to are made writable first (an action can leave one
 /// read-only; [`publish_tree`] makes every directory OUTPUT_MODE
 /// afterwards); nothing is changed through a link.
+/// `ensure` gives the blob of a linked file again when the one read before
+/// vanished (a concurrent collection removes unlinked blobs).
 fn materialize_links(
     target: &Path,
     tree: &Tree,
     linked: &[(PathBuf, PathBuf, u32)],
+    ensure: &dyn Fn(&Path) -> Result<PathBuf, String>,
 ) -> Result<(), String> {
     set_mode(target, 0o755)?;
     for directory in &tree.directories {
@@ -7523,7 +7551,14 @@ fn materialize_links(
         }
     }
     for (name, blob, mode) in linked {
-        link_or_copy(blob, &target.join(name), *mode)?;
+        let destination = target.join(name);
+        match link_or_copy_detail(blob, &destination, *mode) {
+            Ok(()) => {}
+            Err(LinkFailure::BlobMissing(_)) => {
+                link_or_copy(&ensure(name)?, &destination, *mode)?;
+            }
+            Err(LinkFailure::Other(error)) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -9108,6 +9143,9 @@ fn store_bytes(cas: &Path, bytes: &[u8], executable: u32) -> Result<PathBuf, Str
     };
     let blob = blob_path(cas, &input);
     if blob_valid(&blob, &input)? {
+        // Its path is used as an input from now on: marked, so that a
+        // concurrent collection keeps it (docs/CACHE_GC.md).
+        crate::cache_gc::note_blob_used(&blob);
         return Ok(blob);
     }
     let candidate = temporary(cas, &input.digest.hex());
@@ -9930,12 +9968,18 @@ fn execute_with_remote_inner(
                 .collect(),
         }
     };
-    // A valid entry needs no lock: entries are published by an atomic
-    // rename and only ever removed, so a check that finds every output
-    // valid found one complete entry (a check racing a removal fails and
-    // takes the lock below). The lock serializes checking and executing one
-    // key across processes; it never protected an entry after its check.
-    // Stamps to record (crate::action::tree_stamps) are written under it.
+    // A valid entry needs no exclusive lock: entries are published by an
+    // atomic rename and only ever removed, so a check that finds every
+    // output valid found one complete entry (a check racing a removal fails
+    // and takes the lock below). The exclusive lock serializes checking and
+    // executing one key across processes; stamps to record
+    // (crate::action::tree_stamps) are written under it. This first check
+    // holds the lock shared (tried only: when someone holds it exclusively,
+    // the locked path below waits): the check marks the entry used before
+    // it validates it (crate::cache_gc::note_used), atomically with respect
+    // to a concurrent collection, which removes an entry only under the
+    // lock held exclusively and only while its mark shows no live command
+    // used it (docs/CACHE_GC.md, the use protocol).
     // Build without the Bytes: which outputs may stay remote-only
     // (crate::remote_outputs, by declaration index).
     let stay_remote = |name: &Path| -> bool {
@@ -9945,24 +9989,31 @@ fn execute_with_remote_inner(
             .position(|output| output == name)
             .is_some_and(|index| output_may_stay_remote(action, index, name))
     };
-    if let Some((listings, false)) = cache_valid(
-        &cached,
-        key,
-        outputs,
-        (&action.extra.tree_outputs, &action.extra.symlink_outputs),
-        root,
-        false,
-        &stay_remote,
-    ) {
-        count_check(3, &mut clock);
-        CHECKS[4].fetch_add(1, Ordering::Relaxed);
-        return Ok(result(listings, true, false));
+    let lock_path = locks.join(format!("{key}.lock"));
+    let shared_check = open_lock(&lock_path)
+        .ok()
+        .filter(|lock| FileExt::try_lock_shared(lock).is_ok());
+    if let Some(shared_lock) = shared_check {
+        let valid = cache_valid(
+            &cached,
+            key,
+            outputs,
+            (&action.extra.tree_outputs, &action.extra.symlink_outputs),
+            root,
+            false,
+            &stay_remote,
+        );
+        drop(shared_lock);
+        if let Some((listings, false)) = valid {
+            count_check(3, &mut clock);
+            CHECKS[4].fetch_add(1, Ordering::Relaxed);
+            return Ok(result(listings, true, false));
+        }
     }
     count_check(3, &mut clock);
     // Released after the lock (declared before it): the descriptors this
     // action holds from here on fit the open-file limit (crate::fd_budget).
     let _slot = crate::fd_budget::action_slot();
-    let lock_path = locks.join(format!("{key}.lock"));
     let lock = match open_lock(&lock_path) {
         // The cache was removed since this process ensured its directories
         // (only tests do that): create them again.

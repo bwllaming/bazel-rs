@@ -22,7 +22,15 @@
 //!   without waiting — only when no other bazel-rs process uses the cache —
 //!   and collects (crate::cache_gc::collect), in bounded time;
 //! * hits record when an entry was last used ([`note_used`],
-//!   [`note_tree_used`]), at most once per [`Policy::recent`] per entry;
+//!   [`note_tree_used`]), at most once per [`Policy::recent`] per entry (once
+//!   per command while the cache is under pressure), action and test marks
+//!   at once, before the entry is relied on;
+//! * every command registers as live (`gc/live/<pid>-<n>`, its start and
+//!   resolution) before it takes the lock, so that a collection can run
+//!   while others use the cache: when the exclusive lock is busy, action
+//!   entries, test results and unlinked blobs that no live command can be
+//!   using are removed concurrently (collect::collect_shared);
+//! * above the hard ceiling (twice the budget) the window is no protection;
 //! * `bazel-rs gc` collects now and reports what it freed.
 
 pub mod collect;
@@ -46,6 +54,22 @@ pub const TRASH: &str = "trash";
 pub const USED: &str = "used";
 /// Workspace records (`<state name>`: the canonical workspace path).
 pub const WORKSPACES: &str = "worktrees";
+/// Live commands: `<pid>-<n>`, each locked exclusively by its command
+/// (`bazel-rs live 1`, its start, its resolution in seconds).
+pub const LIVE: &str = "live";
+/// Held shared while a command registers, exclusively while a concurrent
+/// collection removes a batch: the live commands do not change meanwhile.
+pub const ADMISSION: &str = "admission";
+/// Held exclusively by the one concurrent collection.
+pub const COLLECTOR: &str = "collector";
+/// Present while the window holds more than the budget: commands mark
+/// every entry they use once per command (resolution 0).
+pub const PRESSURE: &str = "pressure";
+/// Blobs a concurrent collection's trash emptying left unlinked, with the
+/// last use the scan saw before.
+pub const ORPHANS: &str = "orphans";
+/// The hard ceiling is this many times the size budget.
+pub const CEILING_FACTOR: u64 = 2;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The default `--experimental_disk_cache_gc_max_age` (genuine: 0, off).
@@ -249,6 +273,12 @@ struct Installed {
     trees: Mutex<HashSet<PathBuf>>,
     /// [`Policy::recent`] in seconds (before the options are known: a day).
     recent: std::sync::atomic::AtomicU64,
+    /// When the command registered (seconds since the epoch).
+    started: i64,
+    /// Whether `gc/pressure` existed then: marks at command resolution.
+    pressure: bool,
+    /// The live registration (its path and the locked file).
+    live: Mutex<Option<(PathBuf, File)>>,
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
@@ -293,12 +323,88 @@ fn shared(cache: &Path, file: File) -> Option<File> {
     fs2::FileExt::lock_shared(&file).ok().map(|()| file)
 }
 
-/// Make `cache` this process's cache: take its lock shared (waiting, with a
-/// note, while a collection runs) and hold it until the process exits.
-/// Called once by the CLI when it knows its cache. A cache that does not
-/// exist yet is used without the lock.
+/// Open (creating) the lock file `path`.
+pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// The resolution of a command's marks when the cache is not under
+/// pressure: the coarsest recent window (a command's own window is at most
+/// that, so its marks are at least that fine).
+const NORMAL_RESOLUTION: i64 = 24 * 60 * 60;
+
+/// Register this command as live (`gc/live/<pid>-<n>`, locked until the
+/// process exits): its start and resolution, written under `gc/admission`
+/// shared so that a concurrent collection's batch never sees it half
+/// written or misses it. None when the cache cannot be written (then a
+/// concurrent collection sees an unregistered user of the lock and stays
+/// away).
+fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let gc = directory(cache);
+    let live = gc.join(LIVE);
+    fs::create_dir_all(&live).ok()?;
+    let admission = open_lock_file(&gc.join(ADMISSION)).ok()?;
+    fs2::FileExt::lock_shared(&admission).ok()?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let name = format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let path = live.join(name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()?;
+    let registered = fs2::FileExt::try_lock_exclusive(&file).is_ok() && {
+        let resolution = if pressure { 0 } else { NORMAL_RESOLUTION };
+        file.write_all(format!("bazel-rs live 1\n{started}\n{resolution}\n").as_bytes())
+            .is_ok()
+    };
+    drop(admission);
+    if !registered {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    Some((path, file))
+}
+
+/// End this command's registration.
+fn unregister(installed: &Installed) {
+    if let Some((path, file)) = installed
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        let _ = fs::remove_file(&path);
+        drop(file);
+    }
+}
+
+/// Make `cache` this process's cache: register as live, take its lock
+/// shared (waiting, with a note, while a collection runs) and hold it until
+/// the process exits. Called once by the CLI when it knows its cache. A
+/// cache that does not exist yet is used without the lock.
 pub fn install(cache: &Path) {
     let canonical = fs::canonicalize(cache).unwrap_or_else(|_| cache.to_path_buf());
+    let started = now_secs();
+    let exists = cache.is_dir();
+    let pressure = exists && directory(cache).join(PRESSURE).exists();
+    let live = if exists {
+        register(cache, started, pressure)
+    } else {
+        None
+    };
     let lock = open_lock(cache).ok().and_then(|file| shared(cache, file));
     let _ = INSTALLED.set(Installed {
         cache: cache.to_path_buf(),
@@ -309,6 +415,9 @@ pub fn install(cache: &Path) {
         files: Mutex::new(Vec::new()),
         trees: Mutex::new(HashSet::new()),
         recent: std::sync::atomic::AtomicU64::new(DAY.as_secs()),
+        started,
+        pressure,
+        live: Mutex::new(live),
     });
 }
 
@@ -339,22 +448,68 @@ fn recent_secs(installed: &Installed) -> i64 {
     i64::try_from(installed.recent.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(i64::MAX)
 }
 
-/// A hit read `path` (an action's manifest), whose `metadata` it has: its
-/// access time is set at the end of the command when it is older than the
-/// recent window. Cheap: one comparison unless the time is old.
+/// The last use below which a hit marks its entry: the recent window, or
+/// under pressure the command's start.
+fn mark_threshold(installed: &Installed) -> i64 {
+    if installed.pressure {
+        installed.started
+    } else {
+        now_secs().saturating_sub(recent_secs(installed))
+    }
+}
+
+/// A hit read `path` (an action's manifest), whose `metadata` it has, and
+/// is about to rely on its entry: its access time is set now when it is
+/// older than the recent window (under pressure: than the command's start),
+/// so that a concurrent collection keeps the entry (docs/CACHE_GC.md, the
+/// use protocol). Cheap: one comparison unless the time is old.
 pub fn note_used(path: &Path, metadata: &fs::Metadata) {
     let Some(installed) = INSTALLED.get() else {
         return;
     };
     let last = metadata.atime().max(metadata.mtime());
-    if last >= now_secs().saturating_sub(recent_secs(installed)) {
+    if last >= mark_threshold(installed) {
         return;
     }
-    installed
-        .files
+    let _ = touch(path, false);
+}
+
+/// This command uses the store blob `path` by its path (an embedded input,
+/// a stored remote output): its access time is set once per command when
+/// its last use or change is older than the command's start, so that a
+/// concurrent collection, which removes an unlinked blob only while its
+/// ctime is older than every live command's start, keeps it.
+pub fn note_blob_used(path: &Path) {
+    static MARKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let Some(installed) = INSTALLED.get() else {
+        return;
+    };
+    if !MARKED
+        .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((path.to_path_buf(), true));
+        .insert(path.to_path_buf())
+    {
+        return;
+    }
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.atime().max(metadata.mtime()).max(metadata.ctime()) < installed.started
+    {
+        let _ = touch(path, false);
+    }
+}
+
+/// A test hit is about to rely on its result, whose status is `path`
+/// ([`note_used`] for test results; the caller holds the test's lock).
+pub fn note_test_used(path: &Path) {
+    let Some(installed) = INSTALLED.get() else {
+        return;
+    };
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.atime().max(metadata.mtime()) < mark_threshold(installed)
+    {
+        let _ = touch(path, false);
+    }
 }
 
 /// A hit used `path` (a test result's status, a download): its access time
@@ -653,12 +808,31 @@ fn write_workspace_record(installed: &Installed) {
     let _ = write();
 }
 
-/// The stamp of the last collection: its time and whether work remains.
-fn read_stamp(cache: &Path) -> Option<(SystemTime, bool)> {
+/// The stamp of the last collection.
+struct Stamp {
+    time: SystemTime,
+    /// Whether work remains.
+    pending: bool,
+    /// What the cache held after it, and the budget it applied.
+    total: Option<u64>,
+    budget: Option<u64>,
+}
+
+fn read_stamp(cache: &Path) -> Option<Stamp> {
     let path = directory(cache).join(STAMP);
     let metadata = fs::metadata(&path).ok()?;
-    let pending = fs::read(&path).is_ok_and(|bytes| bytes.ends_with(b"pending\n"));
-    Some((metadata.modified().ok()?, pending))
+    let bytes = fs::read(&path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' ')?.parse().ok())
+    };
+    Some(Stamp {
+        time: metadata.modified().ok()?,
+        pending: bytes.ends_with(b"pending\n"),
+        total: value("total"),
+        budget: value("budget"),
+    })
 }
 
 /// When `cache` was created: its birth time, else (a file system without
@@ -668,35 +842,151 @@ fn created(cache: &Path) -> Option<SystemTime> {
     metadata.created().or_else(|_| metadata.modified()).ok()
 }
 
-/// Write the stamp of a collection that ended now.
-pub(crate) fn write_stamp(cache: &Path, pending: bool) {
+/// Write the stamp of a collection that ended now: what the cache holds
+/// and the budget (`total`, `budget` lines; earlier binaries only read the
+/// last line, `pending` when work remains).
+pub(crate) fn write_stamp(cache: &Path, pending: bool, total: u64, budget: Option<u64>) {
     let directory = directory(cache);
     let temporary = directory.join(format!(".tmp-stamp-{}", std::process::id()));
-    let text = if pending {
-        "bazel-rs cache gc 1\npending\n"
-    } else {
-        "bazel-rs cache gc 1\n"
-    };
+    let mut text = format!("bazel-rs cache gc 1\ntotal {total}\n");
+    if let Some(budget) = budget {
+        text.push_str(&format!("budget {budget}\n"));
+    }
+    if pending {
+        text.push_str("pending\n");
+    }
     if fs::write(&temporary, text).is_ok() && fs::rename(&temporary, directory.join(STAMP)).is_err()
     {
         let _ = fs::remove_file(&temporary);
     }
 }
 
+/// The flock holders of `cache` (the directory) in `/proc/locks`, waiters
+/// not counted. None where there is no lock table to read.
+pub(crate) fn lock_holders(cache: &Path) -> Option<usize> {
+    let metadata = fs::metadata(cache).ok()?;
+    let table = fs::read_to_string("/proc/locks").ok()?;
+    Some(count_holders(
+        &table,
+        rustix::fs::major(metadata.dev()),
+        rustix::fs::minor(metadata.dev()),
+        metadata.ino(),
+    ))
+}
+
+/// The FLOCK lines of `table` (`/proc/locks`) on device `major:minor`,
+/// inode `ino`: `N: FLOCK  ADVISORY  READ  <pid> <maj>:<min>:<ino> 0 EOF`
+/// (major and minor in hex); blocked waiters (`N: -> FLOCK ...`) excluded.
+fn count_holders(table: &str, major: u32, minor: u32, ino: u64) -> usize {
+    table
+        .lines()
+        .filter(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.get(1) != Some(&"FLOCK") {
+                return false;
+            }
+            let Some(mut id) = fields.get(5).map(|id| id.split(':')) else {
+                return false;
+            };
+            let (Some(a), Some(b), Some(c)) = (id.next(), id.next(), id.next()) else {
+                return false;
+            };
+            u32::from_str_radix(a, 16) == Ok(major)
+                && u32::from_str_radix(b, 16) == Ok(minor)
+                && c.parse::<u64>() == Ok(ino)
+        })
+        .count()
+}
+
+/// The live commands of `cache` other than `own` (a live file name): each
+/// one's (start, resolution); stale registrations (their lock is free: the
+/// process is gone) are removed. An unreadable one counts as started at
+/// the epoch with no resolution (protects everything).
+pub(crate) fn live_commands(cache: &Path, own: Option<&str>) -> Vec<(i64, i64)> {
+    let live = directory(cache).join(LIVE);
+    let mut commands = Vec::new();
+    let Ok(entries) = fs::read_dir(&live) else {
+        return commands;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if own.is_some_and(|own| name.to_str() == Some(own)) || name.to_string_lossy().starts_with('.')
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
+            // Its process is gone.
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let mut lines = text.lines();
+        let parsed = (lines.next() == Some("bazel-rs live 1"))
+            .then(|| {
+                let start = lines.next()?.parse::<i64>().ok()?;
+                let resolution = lines.next()?.parse::<i64>().ok()?;
+                Some((start, resolution))
+            })
+            .flatten();
+        commands.push(parsed.unwrap_or((0, i64::MAX / 2)));
+    }
+    commands
+}
+
 /// The end of a command: record the last uses noted, then — when the command
 /// set its options, automatic collection is on and the last collection is
 /// at least the idle delay old (or left work) — collect without waiting for
-/// anyone, in bounded time. `collect` false (a `run` about to exec its
-/// target) only records.
+/// anyone, in bounded time: under the exclusive lock when no other bazel-rs
+/// process uses the cache, else concurrently where that is safe. `collect`
+/// false (a `run` about to exec its target) only records.
 pub fn finish(collect: bool) {
     let Some(installed) = INSTALLED.get() else {
         return;
     };
     write_workspace_record(installed);
     flush(installed);
-    if !collect || automatic_disabled() {
+    if collect && !automatic_disabled() {
+        collect_at_end(installed);
+    }
+    unregister(installed);
+}
+
+/// Why a due automatic collection did not run.
+fn skipped_note(installed: &Installed, budget: Option<u64>, reason: &str) {
+    let stamp = read_stamp(&installed.cache);
+    let measured = stamp.as_ref().and_then(|stamp| stamp.total);
+    let budget = budget.or(stamp.as_ref().and_then(|stamp| stamp.budget));
+    // Quiet while the cache is known to be within its budget.
+    let over = match (measured, budget) {
+        (Some(total), Some(budget)) => total > budget,
+        _ => true,
+    };
+    if !over && std::env::var_os("BAZEL_RS_CACHE_GC_TIMING").is_none() {
         return;
     }
+    let mut detail = Vec::new();
+    if let Some(total) = measured {
+        detail.push(format!("last measured {}", display_bytes(total)));
+    }
+    if let Some(budget) = budget {
+        detail.push(format!("budget {}", display_bytes(budget)));
+    }
+    crate::note!(
+        "bazel-rs: cache garbage collection of {} skipped: {reason}{}",
+        installed.cache.display(),
+        if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", detail.join(", "))
+        }
+    );
+}
+
+fn collect_at_end(installed: &Installed) {
     let Some(options) = installed
         .options
         .lock()
@@ -709,7 +999,7 @@ pub fn finish(collect: bool) {
     // The last collection; a cache never collected counts from its
     // creation (a new cache is not collected at once).
     let (last, pending) = match read_stamp(&installed.cache) {
-        Some(stamp) => stamp,
+        Some(stamp) => (stamp.time, stamp.pending),
         None => match created(&installed.cache) {
             Some(created) => (created, false),
             None => return,
@@ -733,22 +1023,65 @@ pub fn finish(collect: bool) {
         return;
     }
     drop(held);
+    // This command uses nothing any more: it is no live command of the
+    // collection.
+    unregister(installed);
     let Ok(lock) = open_lock(&installed.cache) else {
         return;
     };
-    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
-        return;
-    }
-    // Background priority for what remains of this process.
-    let _ = rustix::process::setpriority_process(None, 10);
-    let report = collect::collect(
-        &installed.cache,
-        &policy,
-        collect::Mode::Automatic,
-        Some(lock),
-    );
-    if report.deleted_entries > 0 {
-        crate::note!("bazel-rs: cache garbage collection: {}", report.summary());
+    let explicit_budget = match policy.budget {
+        Budget::Bytes(bytes) => Some(bytes),
+        _ => None,
+    };
+    let report = if fs2::FileExt::try_lock_exclusive(&lock).is_ok() {
+        // Background priority for what remains of this process.
+        let _ = rustix::process::setpriority_process(None, 10);
+        collect::collect(
+            &installed.cache,
+            &policy,
+            collect::Mode::Automatic,
+            Some(lock),
+        )
+    } else {
+        // Others use the cache. Shared again (a collection or `gc` holding
+        // it exclusively: nothing to do now), then concurrently, when every
+        // user takes part in the protocol and no other concurrent
+        // collection runs.
+        if fs2::FileExt::try_lock_shared(&lock).is_err() {
+            return;
+        }
+        let Ok(collector) = open_lock_file(&directory(&installed.cache).join(COLLECTOR)) else {
+            return;
+        };
+        if fs2::FileExt::try_lock_exclusive(&collector).is_err() {
+            return;
+        }
+        match lock_holders(&installed.cache) {
+            Some(holders) if holders >= 1 => {
+                let others = live_commands(&installed.cache, None).len();
+                if holders > others + 1 {
+                    skipped_note(
+                        installed,
+                        explicit_budget,
+                        "a bazel-rs process outside the collection protocol (an earlier version?) is using the cache",
+                    );
+                    return;
+                }
+            }
+            _ => {
+                skipped_note(
+                    installed,
+                    explicit_budget,
+                    "other bazel-rs processes are using the cache, and collecting at the same time needs /proc/locks",
+                );
+                return;
+            }
+        }
+        let _ = rustix::process::setpriority_process(None, 10);
+        collect::collect_shared(&installed.cache, &policy, lock, collector)
+    };
+    if let Some(line) = report.automatic_line() {
+        crate::note!("bazel-rs: cache garbage collection: {line}");
     }
     if std::env::var_os("BAZEL_RS_CACHE_GC_TIMING").is_some() {
         crate::note!(
