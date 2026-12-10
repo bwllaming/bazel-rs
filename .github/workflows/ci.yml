@@ -84,6 +84,49 @@ jobs:
           python3 -m unittest discover -s tests -p test_self_build.py
           python3 -m unittest discover -s tests -p test_host_parity.py
 
+  musl-smoke:
+    # The static musl build is what users download (bazelisk's
+    # linux-x86_64 asset). A behaviour difference between musl and glibc
+    # (0.5.16: statx birth times vs std's metadata) passes every glibc test;
+    # release.py's dry run builds the musl release and runs its smoke test
+    # (a query and two builds). The dry run exits non-zero when its version
+    # is already tagged, so the step checks the smoke result in its log.
+    name: musl release build and smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add x86_64-unknown-linux-musl
+          rustc --version
+
+      - name: Cache zig
+        uses: actions/cache@v4
+        with:
+          path: .direnv/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-zig.sh') }}
+
+      - name: zig (C compiler of the musl build)
+        run: scripts/setup-zig.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-musl-smoke
+          cache-on-failure: true
+
+      - name: Build the musl release and smoke-test it
+        run: |
+          set -o pipefail
+          python3 scripts/release.py --dry-run --target x86_64-unknown-linux-musl \
+            --work-dir "$RUNNER_TEMP/release" 2>&1 | tee "$RUNNER_TEMP/musl.log" || true
+          ! grep -q "release.py: command failed" "$RUNNER_TEMP/musl.log"
+          grep -q "smoke test: query and two builds" "$RUNNER_TEMP/musl.log"
+
   macos:
     name: macOS arm64 build, unit and hermetic integration tests, smoke
     # docs/MACOS.md: the native aarch64-apple-darwin build on GitHub's arm64
