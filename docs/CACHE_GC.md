@@ -318,8 +318,13 @@ growing 16 GB/h (the report's rate) crosses the ceiling every ~4 hours, not
 at every collection. An automatic collection removes for at most a second:
 a trim it leaves unfinished is marked in the stamp (`trimming`) and the
 next collections go on down to the budget, also once the cache is below
-the ceiling (`trimming on from above the hard ceiling of …`). Within the window the order is least recently used by
-the marks below, ties broken as before (actions, tests, downloads, blobs).
+the ceiling (`trimming on from above the hard ceiling of …`). Within the
+window the order is least recently used by the marks below, ties broken as
+before (actions, tests, downloads, blobs). Removing an entry counts as
+freeing its size plus the other half of every output file it shares with
+one CAS blob (`st_nlink == 2`: the blob nothing links then, removed after
+the trash is emptied; the index records that part), so the budget is not
+missed by removing twice as much as needed.
 **Repository trees are never taken within the window**: they are the
 toolchains and sources of what was just built, which programs and tools
 use through `bazel-bin` and `external/` links, and they are few (one per
@@ -357,9 +362,21 @@ command relies on until it ends, per category:
   lock: under `gc/admission` shared it creates `gc/live/<pid>-<n>` holding
   `bazel-rs live 1`, its start time and its **resolution**, and keeps that
   file locked exclusively until it exits (the kernel releases the lock of a
-  killed process; a collector removes a live file whose lock it gets). The
-  resolution is a day (the coarsest recent window) — or 0 when
-  `gc/pressure` existed at its start.
+  killed process). The resolution is a day (the coarsest recent window) —
+  or 0 when `gc/pressure` existed at its start. A registration whose lock
+  a collector gets is no live command — its process is gone, or (outside
+  the admission lock) it is between creating the file and locking it and
+  has used nothing yet — and is removed only under the admission lock held
+  exclusively (never one being written; the registrant waits for its own
+  lock rather than trying it once). One that cannot be read protects
+  everything. A command waits for the admission lock for at most 10 s
+  (note after 1 s): a collector stopped while holding it (SIGSTOP) makes it
+  run unregistered, which stops every concurrent collection while it runs
+  (below). A command that makes the cache itself (it did not exist at
+  start) registers and takes the lock the moment it creates it (the
+  repository store before a recording window, or the action store:
+  `cache_gc::adopt`), so another command's collection never takes what it
+  makes.
 * **Marks.** A hit marks its entry *before* it relies on it: when the
   manifest's (status's) last use is older than `now − recent` (resolution
   0: older than the command's start), its access time is set at once
@@ -372,7 +389,18 @@ command relies on until it ends, per category:
   created there; try only: when it is held exclusively or missing, the
   check takes the existing locked path, which creates it). Marking and
   validating are thereby atomic with respect to a collector that holds the
-  lock exclusively while it re-reads the mark and renames the entry.
+  lock exclusively while it re-reads the mark and renames the entry. Linux
+  only (elsewhere there is no concurrent collection).
+* **Symlink outputs key their producer.** An `actions.symlink` output's
+  link text is its target's absolute path — for a generated target, the
+  producer's entry (`actions/<key>/outputs/...`). The symlink action's key
+  frames that path (as runfiles transforms key their links' origins), so a
+  hit's link names the producer entry the same command checked and marked.
+  Before, a producer whose key changed with identical outputs (early
+  cutoff) left the symlink entry's key unchanged: its hit resolved into the
+  older producer entry, which no command checked or marked, and a
+  collection could remove it under a running test or `run` (an
+  `sh_binary`'s executable is such a link). Source targets keep their keys.
 
 ### Collection while other commands run
 
@@ -386,13 +414,21 @@ command starting meanwhile waits that long before it registers), after
 
 * listing the live commands: an action or test result goes only when its
   mark is older than `min(start − resolution)` of the live commands other
-  than itself; a blob only when its ctime is older than `min(start)`;
-* counting the holders of the cache lock in `/proc/locks` (flocks on the
-  cache directory's device and inode): when there are more than the live
-  commands plus itself, a process outside the protocol (an earlier binary)
-  uses the cache and the collection stops. No `/proc/locks` (macOS), or no
-  line for its own lock (another file system's lock table), is the same:
-  no concurrent collection.
+  than itself, a blob only when its ctime is older than `min(start)`, each
+  minus 5 minutes of slack (marks carry the file system's clock, starts
+  this host's);
+* checking the holders of the cache lock in `/proc/locks` by pid: every
+  FLOCK holder of the cache directory's inode — on the device of its own
+  line there (a btrfs subvolume's `st_dev` differs from the lock table's)
+  — must be itself or a live command (a registration's name starts with
+  its pid), and every live command's own registration lock must be
+  visible. The kernel lists only the locks whose owner is visible in the
+  reader's PID namespace (fs/locks.c `locks_show`, since Linux 4.9): a
+  command in another container is refused for that reason, not cancelled
+  against an unseen holder, as comparing counts would. A holder outside
+  the protocol (an earlier binary) stops the collection. No `/proc/locks`
+  (macOS), or no line for its own lock, is the same: no concurrent
+  collection.
 
 Concurrent collections remove action entries, test results and unlinked
 blobs (the bulk of a CI cache), and the state of deleted worktrees and
@@ -420,8 +456,10 @@ running command of this version relies on.
    rename (the check misses and re-executes: a cache miss). `C` registered
    before it used anything, and cannot register during a batch (admission),
    so the cutoff of a batch covers every command that can have used `E`.
-   Entries `C` reaches through others (symlink outputs, runfiles) are
-   entries of actions in `C`'s graph, each checked or executed by `C`.
+   Entries `C` reaches through others are named by keys: runfiles
+   transforms and symlink actions frame the absolute paths their links
+   name (the producers' entries), so the entries their hits link are the
+   ones `C` checked or executed in its graph.
    The command that collects at its end keeps what it used itself (its
    start, and the keys it hit while marks were coarse).
 3. *Test result.* As 2, with the test lock, which hits already hold
@@ -430,13 +468,17 @@ running command of this version relies on.
    never removed (and a link made after the check survives the unlink).
    One `C` linked or unlinked since its start has a ctime `≥ start(C)`.
    One `C` merely validated and is about to link is re-ensured when it
-   vanished.
-5. *Processes outside the protocol.* The `/proc/locks` count is taken at
+   vanished; one `C` keeps using by its path (an embedded input, a tree
+   output's link target) was marked before it was validated, and an
+   embedded input's blob is stored again from its bytes if it vanished.
+5. *Processes outside the protocol.* The `/proc/locks` check is made at
    every batch: an earlier binary starting during a batch can be missed for
    at most that batch (≤ 50 ms), and it removes nothing it reads before
-   being counted, since its first cache check follows its startup by far
-   more (analysis). Concurrent collection is off wherever the count cannot
-   be taken.
+   being seen, since its first cache check follows its startup by far
+   more (analysis). Concurrent collection is off wherever the check cannot
+   be made. Not detectable: an earlier binary in another PID namespace
+   while no command of this version runs there (its lock is not listed) —
+   do not share a cache across containers with earlier binaries.
 
 Not protected (as before, now also within the window under the ceiling):
 programs started by `run` or from `bazel-bin` after their command ended (a

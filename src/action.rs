@@ -6126,6 +6126,17 @@ fn ensure_blob_hashed(
     if blob_valid(&blob, input)? {
         return Ok(blob);
     }
+    // A compiled-in input whose blob vanished: stored again.
+    let embedded = embedded_blobs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&input.path)
+        .copied();
+    if let Some(bytes) = embedded
+        && input.path == blob
+    {
+        return store_bytes(cas, bytes, input.executable);
+    }
     // Workers of one process that need the same new blob create it once
     // (the others wait, then find it valid) instead of copying in parallel.
     static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
@@ -7512,11 +7523,11 @@ fn read_output_tree(
     let mut linked = Vec::new();
     for (name, input) in &tree.files {
         if through_link(&tree.links, name) {
-            linked.push((
-                name.clone(),
-                ensure_blob(cas, input, root)?,
-                blob_mode(input),
-            ));
+            let blob = ensure_blob(cas, input, root)?;
+            // Linked into the published tree only later: marked, so that
+            // a concurrent collection keeps it (docs/CACHE_GC.md).
+            crate::cache_gc::note_blob_used(&blob);
+            linked.push((name.clone(), blob, blob_mode(input)));
         }
     }
     Ok(ReadTree {
@@ -9171,10 +9182,11 @@ fn store_bytes(cas: &Path, bytes: &[u8], executable: u32) -> Result<PathBuf, Str
         mode: 0o444 | executable,
     };
     let blob = blob_path(cas, &input);
+    // Its path is used as an input from now on: marked before it is
+    // validated, so that a concurrent collection keeps what was validated
+    // (docs/CACHE_GC.md).
+    crate::cache_gc::note_blob_used(&blob);
     if blob_valid(&blob, &input)? {
-        // Its path is used as an input from now on: marked, so that a
-        // concurrent collection keeps it (docs/CACHE_GC.md).
-        crate::cache_gc::note_blob_used(&blob);
         return Ok(blob);
     }
     let candidate = temporary(cas, &input.digest.hex());
@@ -9237,9 +9249,21 @@ fn with_embedded_inputs(action: &Action, cas: &Path) -> Result<Action, String> {
     let mut action = action.clone();
     for (destination, bytes) in std::mem::take(&mut action.embedded_inputs) {
         let blob = store_bytes(cas, bytes, 0o111)?;
+        embedded_blobs()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(blob.clone(), bytes);
         action.inputs.push((blob.into(), destination.into()));
     }
     Ok(action)
+}
+
+/// The blobs of compiled-in inputs with their bytes: such an input's path is
+/// its blob, so one that vanished is stored again from them
+/// ([`ensure_blob_hashed`]).
+fn embedded_blobs() -> &'static Mutex<HashMap<PathBuf, &'static [u8]>> {
+    static BLOBS: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock::new();
+    BLOBS.get_or_init(Mutex::default)
 }
 
 /// The REAPI action of a prepared process action
@@ -10022,8 +10046,10 @@ fn execute_with_remote_inner(
     let lock_path = locks.join(format!("{key}.lock"));
     // Read-only and never created here (the cheapest open): without the
     // file, the locked path below creates it (a collector creates it too).
+    // Only Linux has concurrent collections (they need /proc/locks).
     let shared_check = locks_fd
         .as_ref()
+        .filter(|_| cfg!(target_os = "linux"))
         .and_then(|directory| {
             rustix::fs::openat(
                 directory,
