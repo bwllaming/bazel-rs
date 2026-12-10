@@ -493,11 +493,11 @@ running command of this version relies on.
    at most that batch (≤ 50 ms), and it removes nothing it reads before
    being seen, since its first cache check follows its startup by far
    more (analysis). Concurrent collection is off wherever the check cannot
-   be made. Not detectable: a process in another PID namespace (another
-   container with its own `/proc`) whose lock is not listed while some
-   other user of the cache is visible — an earlier binary there, or a
-   command of this version whose registration names a pid of its own
-   namespace that happens to be a visible pid here. Keep every user of a
+   be made. Not detectable: an earlier binary in another PID namespace
+   (another container with its own `/proc`), whose lock is not listed,
+   while some other user of the cache is visible (a command of this
+   version there is seen by its registration, whose lock is not listed:
+   refused). Keep every user of a
    shared cache in one PID namespace (CI runner containers sharing a host
    directory: one container, or `BAZEL_RS_CACHE_GC=off` plus a periodic
    `bazel-rs gc` on the host).
