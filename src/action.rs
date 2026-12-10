@@ -8666,6 +8666,9 @@ fn ensure_cache(cache_root: &Path) -> Result<Arc<CacheDirectories>, String> {
         return Ok(directories);
     }
     fs::create_dir_all(cache_root).map_err(|e| io_error("cannot create cache", cache_root, e))?;
+    // A cache made just now is this command's: registered and locked
+    // (crate::cache_gc::adopt).
+    crate::cache_gc::adopt();
     let root = fs::canonicalize(cache_root)
         .map_err(|e| io_error("cannot resolve cache", cache_root, e))?;
     let mut directories = CacheDirectories {

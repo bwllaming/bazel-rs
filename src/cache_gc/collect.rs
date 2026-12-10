@@ -51,7 +51,7 @@ const NOATIME: i32 = 0o1_000_000;
 
 const INDEX: &str = "index";
 const INDEX_MAGIC: &[u8; 8] = b"BZRSGCIX";
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 
 /// How a collection runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +287,9 @@ struct Item {
     mark: i64,
     /// Blobs: the ctime when scanned (ns).
     ctime: i64,
+    /// Entries: what removing them frees besides their size (the CAS
+    /// links of their outputs, [`disk_usage`]).
+    linked: u64,
 }
 
 /// Something removed whatever the policy: an abandoned temporary, a dangling
@@ -330,6 +333,8 @@ struct IndexRecord {
     mtime: i64,
     size: u64,
     refs: Vec<String>,
+    /// Entries: [`disk_usage`]'s linked part.
+    linked: u64,
 }
 
 #[derive(Default)]
@@ -431,12 +436,27 @@ fn list(directory: &Path) -> Vec<(String, Option<fs::FileType>)> {
 /// component per lookup: absolute-path lookups serialize on overlay file
 /// systems, crate::dir_stamps). None when `deadline` passed first.
 fn disk_size(path: &Path, deadline: Option<Instant>) -> Option<u64> {
+    disk_usage(path, deadline).map(|(size, _)| size)
+}
+
+/// [`disk_size`], and what removing `path` frees besides: the other link's
+/// share of every file with two links (an action output's other link is
+/// its CAS blob, which nothing links then and which goes too).
+fn disk_usage(path: &Path, deadline: Option<Instant>) -> Option<(u64, u64)> {
     let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Some(0);
+        return Some((0, 0));
+    };
+    let other = |metadata: &fs::Metadata| {
+        if metadata.is_file() && metadata.nlink() == 2 {
+            metadata.blocks().saturating_mul(512) - share(metadata)
+        } else {
+            0
+        }
     };
     let mut total = share(&metadata);
+    let mut linked = other(&metadata);
     if !metadata.is_dir() {
-        return Some(total);
+        return Some((total, linked));
     }
     let mut pending = vec![path.to_path_buf()];
     let mut seen = 0u32;
@@ -456,12 +476,13 @@ fn disk_size(path: &Path, deadline: Option<Instant>) -> Option<u64> {
                 continue;
             };
             total += share(&metadata);
+            linked += other(&metadata);
             if metadata.is_dir() {
                 pending.push(entry.path());
             }
         }
     }
-    Some(total)
+    Some((total, linked))
 }
 
 /// Read `path` without changing its access time.
@@ -761,17 +782,18 @@ fn scan(context: &Context<'_>) -> Scan {
             last = last.max(last_use(&stamp));
         }
         let anchor = Anchor::of(anchor.clone(), &anchor_metadata);
-        let (size, refs) = if *kind == Kind::Download {
-            (Some(share(&anchor_metadata)), Vec::new())
+        let (size, refs, linked) = if *kind == Kind::Download {
+            (Some(share(&anchor_metadata)), Vec::new(), 0)
         } else if let Some(record) = context
             .index
             .get(kind.code(), name, anchor.ino, anchor.mtime)
         {
-            (Some(record.size), record.refs.clone())
+            (Some(record.size), record.refs.clone(), record.linked)
         } else if deadline.is_some_and(|deadline| Instant::now() > deadline) {
-            (None, Vec::new())
+            (None, Vec::new(), 0)
         } else {
-            let size = disk_size(directory, deadline).map(|size| {
+            let usage = disk_usage(directory, deadline);
+            let size = usage.map(|(size, _)| {
                 if matches!(kind, Kind::Tree(TreeKind::Registry | TreeKind::Builtin)) {
                     // The manifest beside the tree is part of it.
                     size + share(&anchor_metadata)
@@ -779,12 +801,17 @@ fn scan(context: &Context<'_>) -> Scan {
                     size
                 }
             });
+            // Only entries' outputs are linked into the CAS.
+            let linked = match kind {
+                Kind::Action | Kind::Test => usage.map_or(0, |(_, linked)| linked),
+                _ => 0,
+            };
             let refs = if *kind == Kind::Tree(TreeKind::Direct) && size.is_some() {
                 manifest_refs(&anchor.path)
             } else {
                 Vec::new()
             };
-            (size, refs)
+            (size, refs, linked)
         };
         if let Some(size) = size
             && *kind != Kind::Download
@@ -799,6 +826,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     mtime: anchor.mtime,
                     size,
                     refs: refs.clone(),
+                    linked,
                 });
         }
         items
@@ -815,6 +843,7 @@ fn scan(context: &Context<'_>) -> Scan {
                 inode: (0, 0),
                 mark: last,
                 ctime: 0,
+                linked,
             });
     });
     let mut items = items
@@ -857,6 +886,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     inode: (metadata.dev(), metadata.ino()),
                     mark: last_use(&metadata).max(metadata.ctime()),
                     ctime: ctime_ns(&metadata),
+                    linked: 0,
                 });
         }
     });
@@ -940,6 +970,7 @@ fn scan(context: &Context<'_>) -> Scan {
                     mtime,
                     size: 0,
                     refs: vec![identity.clone()],
+                    linked: 0,
                 });
                 pointers.entry(identity).or_default().push(path);
             }
@@ -1045,6 +1076,7 @@ fn scan(context: &Context<'_>) -> Scan {
                                 mtime,
                                 size,
                                 refs: Vec::new(),
+                                linked: 0,
                             });
                             Some(size)
                         })
@@ -1575,6 +1607,17 @@ fn collect_at(
         .filter(|(_, victim)| !**victim)
         .filter_map(|(item, _)| unit_size(item))
         .sum();
+    // Removing an entry also frees the CAS links of its outputs (the blobs
+    // nothing links then go after the trash is emptied): what the budget
+    // counts as freed, so that it does not remove twice what it needs.
+    let freeable = |item: &Item| unit_size(item).unwrap_or(0) + item.linked;
+    let mut linked_removed: u64 = items
+        .iter()
+        .zip(&victims)
+        .filter(|(_, victim)| **victim)
+        .map(|(item, _)| item.linked)
+        .sum();
+    remaining = remaining.saturating_sub(linked_removed);
     // Within the window (the ceiling) trees stay: removing the toolchains
     // and sources of what was just built breaks the programs and tools
     // that use them through `bazel-bin` and `external/` links, and they
@@ -1600,7 +1643,8 @@ fn collect_at(
                 break;
             }
             victims[index] = true;
-            remaining = remaining.saturating_sub(unit_size(&items[index]).unwrap_or(0));
+            remaining = remaining.saturating_sub(freeable(&items[index]));
+            linked_removed += items[index].linked;
         }
     }
     // The window holds more than the budget: commands mark at command
@@ -1620,7 +1664,8 @@ fn collect_at(
                 break;
             }
             victims[index] = true;
-            remaining = remaining.saturating_sub(unit_size(&items[index]).unwrap_or(0));
+            remaining = remaining.saturating_sub(freeable(&items[index]));
+            linked_removed += items[index].linked;
         }
     }
     // Kept direct trees keep the trees their bytes name.
@@ -1679,6 +1724,7 @@ fn collect_at(
     };
     let mut position = 0;
     let mut kept = 0u64;
+    let mut kept_linked = 0u64;
     while position < order.len() {
         if removal_deadline.is_some_and(|deadline| Instant::now() > deadline) {
             report.stopped = Some("time is up (the next command continues)");
@@ -1695,6 +1741,7 @@ fn collect_at(
                 removed_any(&mut report, item);
             } else {
                 kept += unit_size(item).unwrap_or(0);
+                kept_linked += item.linked;
             }
             position += 1;
             continue;
@@ -1724,6 +1771,7 @@ fn collect_at(
                 removed_any(&mut report, item);
             } else {
                 kept += unit_size(item).unwrap_or(0);
+                kept_linked += item.linked;
             }
             position += 1;
         }
@@ -1731,8 +1779,13 @@ fn collect_at(
     }
     for item in order[position..].iter().map(|&index| &items[index]) {
         kept += unit_size(item).unwrap_or(0);
+        kept_linked += item.linked;
     }
-    remaining = remaining.saturating_add(kept);
+    remaining = remaining.saturating_add(kept + kept_linked);
+    linked_removed = linked_removed.saturating_sub(kept_linked);
+    // What the cache holds now: the removed entries' blobs still there,
+    // each at the share counted for it.
+    remaining = remaining.saturating_add(linked_removed);
     report.busy = busy.load(Ordering::Relaxed);
     // The index of what stays (a dry run records the sizes it measured).
     {
@@ -1789,7 +1842,7 @@ fn collect_at(
                 &left_orphans,
             ));
         } else {
-            let freed = collect_unlinked_blobs(
+            let (freed, left) = collect_unlinked_blobs(
                 cache,
                 &items,
                 &victims,
@@ -1803,10 +1856,10 @@ fn collect_at(
                     deadline: trash_deadline,
                 },
             );
-            for (bytes, unit) in freed {
+            for bytes in freed {
                 report.deleted("cas", bytes);
-                remaining = remaining.saturating_sub(unit);
             }
+            remaining = left;
             // What the bound left: judged by the next collection by the
             // same last use.
             records.extend(record_unlinked_blobs(
@@ -1859,17 +1912,17 @@ struct Unlinked {
 /// After the trash was emptied: the blobs that only the removed entries
 /// linked (`orphans`: what emptying the trash left with one link), removed
 /// by the age limit and the budget like every entry, by the use the scan
-/// saw. Returns the bytes of each removed and the share the scan counted.
+/// saw. Returns the bytes of each removed and what the cache holds then.
 fn collect_unlinked_blobs(
     cache: &Path,
     items: &[Item],
     victims: &[bool],
     orphans: &HashSet<(u64, u64)>,
     limits: Unlinked,
-) -> Vec<(u64, u64)> {
+) -> (Vec<u64>, u64) {
     let cas = cache.join("cas");
     let mut remaining = limits.remaining;
-    let mut candidates: Vec<(i64, u64, u64, PathBuf)> = items
+    let mut candidates: Vec<(i64, u64, PathBuf)> = items
         .iter()
         .zip(victims)
         .filter(|(item, victim)| {
@@ -1883,13 +1936,13 @@ fn collect_unlinked_blobs(
                 remaining = remaining
                     .saturating_sub(item.size.unwrap_or(0))
                     .saturating_add(share(&metadata));
-                (item.last_use, share(&metadata), share(&metadata), path)
+                (item.last_use, share(&metadata), path)
             })
         })
         .collect();
     candidates.sort();
     let mut freed = Vec::new();
-    for (last, bytes, unit, path) in candidates {
+    for (last, bytes, path) in candidates {
         if limits
             .deadline
             .is_some_and(|deadline| Instant::now() > deadline)
@@ -1904,10 +1957,10 @@ fn collect_unlinked_blobs(
             fs::remove_file(&path).is_ok()
         } {
             remaining = remaining.saturating_sub(bytes);
-            freed.push((bytes, unit));
+            freed.push(bytes);
         }
     }
-    freed
+    (freed, remaining)
 }
 
 /// After a concurrent collection emptied the trash: the blobs it left
@@ -2589,6 +2642,44 @@ mod tests {
             stamp.contains(&format!("budget {}\n", per_entry * 4)),
             "{stamp}"
         );
+    }
+
+    #[test]
+    fn the_budget_counts_the_cas_links_an_entry_frees() {
+        let fixture = Fixture::new();
+        let cas = fixture.cache().join("cas");
+        fs::create_dir_all(&cas).unwrap();
+        // Six entries in the window, each output linked into the CAS.
+        let entries: Vec<PathBuf> = (0..6)
+            .map(|n| {
+                let entry = fixture.action(&id(n), 256 << 10, Some(3600 - 500 * i64::from(n)));
+                fs::hard_link(
+                    entry.join("outputs/out"),
+                    cas.join(format!("{}-555", id(n))),
+                )
+                .unwrap();
+                entry
+            })
+            .collect();
+        let dry = fixture.run(
+            &policy(Budget::Off, None, None),
+            Mode::Explicit { dry_run: true },
+        );
+        // Above the ceiling (0.8 of the cache): removing the four least
+        // recently used (with their blobs) reaches 0.4 of it, three would
+        // not.
+        let report = fixture.collect(&policy(Budget::Bytes(dry.total_bytes * 2 / 5), None, None));
+        assert!(report.over_ceiling, "{report:?}");
+        assert!(
+            entries[..4].iter().all(|entry| !entry.exists()),
+            "{report:?}"
+        );
+        assert!(
+            entries[4..].iter().all(|entry| entry.exists()),
+            "{report:?}"
+        );
+        assert_eq!(report.categories["cas"].deleted, 4, "{report:?}");
+        assert!(report.remaining <= dry.total_bytes * 2 / 5, "{report:?}");
     }
 
     #[test]

@@ -282,6 +282,9 @@ struct Installed {
     /// The action and test keys this command hit while its marks are
     /// coarse (not under pressure): its collection keeps them.
     own: Mutex<HashSet<u64>>,
+    /// Registered and locked (the cache existed at [`install`], or the
+    /// command made it since, [`adopt`]).
+    adopted: std::sync::atomic::AtomicBool,
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
@@ -472,7 +475,38 @@ pub fn install(cache: &Path) {
         pressure,
         live: Mutex::new(live),
         own: Mutex::new(HashSet::new()),
+        adopted: std::sync::atomic::AtomicBool::new(exists),
     });
+}
+
+/// The command made its cache after [`install`] (its first write: the
+/// repository store before a recording window, the action store): it
+/// registers and takes the cache lock now, so that no other command's
+/// collection takes what it makes (docs/CACHE_GC.md). Cheap once done.
+pub fn adopt() {
+    let Some(installed) = INSTALLED.get() else {
+        return;
+    };
+    if installed.adopted.load(std::sync::atomic::Ordering::Acquire)
+        || !installed.cache.is_dir()
+        || installed
+            .adopted
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
+    let live = register(&installed.cache, installed.started, false);
+    *installed
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = live;
+    let lock = open_lock(&installed.cache)
+        .ok()
+        .and_then(|file| shared(&installed.cache, file));
+    *installed
+        .lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
 }
 
 /// The options of this command: automatic collection follows them at its

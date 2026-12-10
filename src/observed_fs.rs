@@ -2746,6 +2746,9 @@ pub fn open_window() -> bool {
         // Not an observation: what the window's observations find in place.
         let _ = fs::create_dir_all(directory);
     }
+    // A cache made just now is this command's: registered and locked
+    // (crate::cache_gc::adopt).
+    crate::cache_gc::adopt();
     if RECORDER
         .set(Recorder {
             global: true,
