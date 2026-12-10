@@ -267,13 +267,12 @@ fn the_budget_removes_the_least_recently_used_and_builds_execute_them_again() {
     let fixture = Fixture::new();
     fixture.build("ws", &["//:a"], &[]);
     fixture.backdate(3);
-    let old = reported_total(&stdout(&fixture.gc(&["--dry_run"], &[])));
     let warm = fixture.build("ws", &["//:b", "//:c"], &[]);
     assert_eq!(executed(&warm), 2, "{warm}");
-    // What //:b and //:c added (used now): above a budget of three
-    // quarters of it, below the hard ceiling (twice the budget).
-    let recent = reported_total(&stdout(&fixture.gc(&["--dry_run"], &[]))) - old;
-    let budget = format!("--experimental_disk_cache_gc_max_size={}", recent * 3 / 4);
+    // A budget of 60 % of the cache: what was used now (all but //:a's
+    // entry) is above it, but below the hard ceiling (twice the budget).
+    let total = reported_total(&stdout(&fixture.gc(&["--dry_run"], &[])));
+    let budget = format!("--experimental_disk_cache_gc_max_size={}", total * 3 / 5);
     let before = list(&fixture.cache().join("actions")).len();
     let output = fixture.gc(&[&budget], &[]);
     assert!(output.status.success());
@@ -307,9 +306,12 @@ fn the_budget_removes_the_least_recently_used_and_builds_execute_them_again() {
 }
 
 /// Builds of the same and of other targets and collections that remove
-/// everything they may, all at once: every build succeeds with the right
-/// outputs (a collection waits until no build uses the cache; a build
-/// waits while a collection removes).
+/// everything they may by age, all at once: every build succeeds with the
+/// right outputs (an explicit collection waits until no build uses the
+/// cache; an automatic one at the end of a build runs concurrently and
+/// keeps what the running builds use; a build waits while a collection
+/// removes a batch). No size budget: the hard ceiling would remove what a
+/// build that has ended printed, before this test reads it.
 #[test]
 fn builds_and_collections_at_the_same_time_never_fail() {
     let fixture = Fixture::new();
@@ -331,7 +333,7 @@ fn builds_and_collections_at_the_same_time_never_fail() {
                         targets,
                         &[
                             "--experimental_disk_cache_gc_idle_delay=0",
-                            "--experimental_disk_cache_gc_max_size=1",
+                            "--experimental_disk_cache_gc_max_size=0",
                             "--experimental_disk_cache_gc_max_age=1m",
                             "--repo_contents_cache_gc_max_age=1m",
                         ],
@@ -343,7 +345,7 @@ fn builds_and_collections_at_the_same_time_never_fail() {
                 handles.push(scope.spawn(move || {
                     let output = fixture.gc(
                         &[
-                            "--experimental_disk_cache_gc_max_size=1",
+                            "--experimental_disk_cache_gc_max_size=0",
                             "--experimental_disk_cache_gc_max_age=1m",
                             "--repo_contents_cache_gc_max_age=1m",
                         ],
@@ -546,9 +548,10 @@ fn above_the_hard_ceiling_recently_used_entries_go_too() {
     let fixture = Fixture::new();
     let all = ["//:a", "//:b", "//:c", "//:d"];
     fixture.build("ws", &all, &[]);
+    // The collection at the end of a build keeps what that build used.
     let stderr = fixture.build(
         "ws",
-        &all,
+        &["//:a", "//:b"],
         &[
             "--experimental_disk_cache_gc_idle_delay=0",
             "--experimental_disk_cache_gc_max_size=1",
@@ -562,8 +565,17 @@ fn above_the_hard_ceiling_recently_used_entries_go_too() {
         stderr.contains("(budget 1 B, over the hard ceiling of 2 B)"),
         "{stderr}"
     );
-    assert!(list(&fixture.cache().join("actions")).is_empty());
+    assert!(cached(&fixture, "a.txt") && cached(&fixture, "b.txt"));
+    assert!(!cached(&fixture, "c.txt") && !cached(&fixture, "d.txt"));
     assert!(fixture.cache().join("gc/pressure").exists());
+    // Then everything (but trees) goes.
+    let output = fixture.gc(&["--experimental_disk_cache_gc_max_size=1"], &[]);
+    let report = stdout(&output);
+    assert!(
+        report.contains("hard ceiling 2 B (exceeded: recently used entries went too)"),
+        "{report}"
+    );
+    assert!(list(&fixture.cache().join("actions")).is_empty(), "{report}");
     let again = fixture.build("ws", &all, &[]);
     assert_eq!(executed(&again), 4, "{again}");
 }
@@ -639,6 +651,8 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
 #[test]
 fn a_collection_that_cannot_run_says_why() {
     let fixture = Fixture::new();
+    // The first command makes the cache (and never collects it).
+    fixture.build("ws", &["//:a"], &[]);
     fixture.build(
         "ws",
         &["//:a"],

@@ -117,17 +117,20 @@ whose working set exceeds the budget keeps its working set.
 
 ### Last use
 
-Recorded on hits, at most once per recent window per entry, never by a
-write per file per run (`cache_gc::note_used`, `note_tree_used`, flushed at
-the end of the command on up to 8 threads):
+Recorded on hits, at most once per recent window per entry (once per
+command while the cache is under pressure, below), never by a write per
+file per run. Action and test marks are set at once, before the entry is
+relied on (`cache_gc::note_used`, `note_test_used`: the use protocol
+below); tree stamps and downloads at the end of the command on up to 8
+threads (`note_tree_used`, `note_used_path`):
 
 | entry | last use | recorded by |
 |---|---|---|
-| action entry `actions/<key>` | atime/mtime of `manifest.json` | every cache check reads the manifest (`read_manifest` has its stat: one comparison); the access time is set when older than the window (`utimensat`, mtime untouched; relatime does the same on a read) |
-| test result `tests/<key>` | atime/mtime of `status.json` | a cached result |
+| action entry `actions/<key>` | atime/mtime of `manifest.json` | every cache check reads the manifest (`read_manifest` has its stat: one comparison); the access time is set when older than the window (`utimensat`, mtime untouched; relatime does the same on a read), at once, under the entry lock held shared |
+| test result `tests/<key>` | atime/mtime of `status.json` | a cached result, at once, under the test lock |
 | download `repositories/downloads/<alg>/<hex>` | atime/mtime | a cache hit (genuine `DownloadCache.get` touches it) |
 | repository tree (direct, registry, Git, builtin) | mtime of `gc/used/<kind>-<identity>` (an empty stamp) and of its manifest | every materialization or reuse (`observed_fs::repository_tree`, links crossing into it, local trees, executions that kept an equal tree) and every tree an analysis-snapshot hit names or replays |
-| CAS blob `cas/<sha256>-<mode>[.<n>]` | ctime (and atime/mtime) | staging hardlinks it, which changes its ctime |
+| CAS blob `cas/<sha256>-<mode>[.<n>]` | ctime (and atime/mtime) | staging hardlinks it, which changes its ctime; a blob used by its path (an embedded input, a stored remote output) gets its access time set once per command |
 | worktree state | atime of `gc/worktrees/<state name>` | every command of that workspace |
 
 Tree stamps live outside the trees: a tree's root, manifest and directories
@@ -313,8 +316,14 @@ is using (below). Why `2 ×` rather than `budget + N GiB`:
 Trimming to the budget rather than to the ceiling gives hysteresis: a cache
 growing 16 GB/h (the report's rate) crosses the ceiling every ~4 hours, not
 at every collection. Within the window the order is least recently used by
-the marks below, ties broken as before (actions, tests, downloads, trees,
-blobs). Kept trees still keep the trees their bytes name.
+the marks below, ties broken as before (actions, tests, downloads, blobs).
+**Repository trees are never taken within the window**: they are the
+toolchains and sources of what was just built, which programs and tools
+use through `bazel-bin` and `external/` links, and they are few (one per
+repository version). The collection at the end of a command keeps what
+that command used — the outputs its user reads next: entries it published
+or (under pressure) hit have a mark after its start; the keys it hit while
+marks are coarse are kept in memory (8 bytes each) for its collection.
 
 **Pressure.** A collection that finds the cache above the budget after the
 soft pass (the window holds more than the budget) writes `gc/pressure`;
@@ -478,8 +487,13 @@ collection.
 
 ## Limits
 
-* Earlier binaries ignore the lock (above).
-* Last use has the resolution of the recent window (a day by default).
+* Earlier binaries ignore the lock (above); concurrent collection stays
+  away while one holds it, and is off without `/proc/locks` (macOS).
+* Last use has the resolution of the recent window (a day by default),
+  that of a command under pressure.
+* Concurrent collections remove no trees, downloads or temporaries; a host
+  whose cache is never idle relies on `bazel-rs gc` for those (or on the
+  ceiling's exclusive moments).
 * A mutable slot (gazelle's `go_repository_cache` GOPATH) goes with the tree
   its marker names; another version of that repository that accepts the
   slot makes it again from its own tree.

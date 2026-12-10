@@ -279,6 +279,9 @@ struct Installed {
     pressure: bool,
     /// The live registration (its path and the locked file).
     live: Mutex<Option<(PathBuf, File)>>,
+    /// The action and test keys this command hit while its marks are
+    /// coarse (not under pressure): its collection keeps them.
+    own: Mutex<HashSet<u64>>,
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
@@ -418,6 +421,7 @@ pub fn install(cache: &Path) {
         started,
         pressure,
         live: Mutex::new(live),
+        own: Mutex::new(HashSet::new()),
     });
 }
 
@@ -458,6 +462,26 @@ fn mark_threshold(installed: &Installed) -> i64 {
     }
 }
 
+/// This command used the entry whose manifest or status is `path`: kept by
+/// its own collection. Under pressure its mark says so already.
+fn note_own(installed: &Installed, path: &Path) {
+    if installed.pressure {
+        return;
+    }
+    if let Some(key) = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .and_then(collect::key_prefix)
+    {
+        installed
+            .own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key);
+    }
+}
+
 /// A hit read `path` (an action's manifest), whose `metadata` it has, and
 /// is about to rely on its entry: its access time is set now when it is
 /// older than the recent window (under pressure: than the command's start),
@@ -467,6 +491,7 @@ pub fn note_used(path: &Path, metadata: &fs::Metadata) {
     let Some(installed) = INSTALLED.get() else {
         return;
     };
+    note_own(installed, path);
     let last = metadata.atime().max(metadata.mtime());
     if last >= mark_threshold(installed) {
         return;
@@ -505,6 +530,7 @@ pub fn note_test_used(path: &Path) {
     let Some(installed) = INSTALLED.get() else {
         return;
     };
+    note_own(installed, path);
     if let Ok(metadata) = fs::symlink_metadata(path)
         && metadata.atime().max(metadata.mtime()) < mark_threshold(installed)
     {
@@ -986,6 +1012,19 @@ fn skipped_note(installed: &Installed, budget: Option<u64>, reason: &str) {
     );
 }
 
+/// What this command used, for its collection.
+fn own(installed: &Installed) -> collect::Own {
+    collect::Own {
+        start: installed.started,
+        keys: std::mem::take(
+            &mut *installed
+                .own
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ),
+    }
+}
+
 fn collect_at_end(installed: &Installed) {
     let Some(options) = installed
         .options
@@ -1036,12 +1075,7 @@ fn collect_at_end(installed: &Installed) {
     let report = if fs2::FileExt::try_lock_exclusive(&lock).is_ok() {
         // Background priority for what remains of this process.
         let _ = rustix::process::setpriority_process(None, 10);
-        collect::collect(
-            &installed.cache,
-            &policy,
-            collect::Mode::Automatic,
-            Some(lock),
-        )
+        collect::collect_automatic(&installed.cache, &policy, lock, &own(installed))
     } else {
         // Others use the cache. Shared again (a collection or `gc` holding
         // it exclusively: nothing to do now), then concurrently, when every
@@ -1078,7 +1112,7 @@ fn collect_at_end(installed: &Installed) {
             }
         }
         let _ = rustix::process::setpriority_process(None, 10);
-        collect::collect_shared(&installed.cache, &policy, lock, collector)
+        collect::collect_shared(&installed.cache, &policy, lock, collector, &own(installed))
     };
     if let Some(line) = report.automatic_line() {
         crate::note!("bazel-rs: cache garbage collection: {line}");

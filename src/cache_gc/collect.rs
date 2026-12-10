@@ -1217,7 +1217,49 @@ impl Access {
 /// the cache could not be locked; then only a dry run is honest, and the
 /// collection runs anyway as one). Released before the trash is emptied.
 pub fn collect(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>) -> Report {
-    collect_at(cache, policy, mode, Access::Exclusive(lock), now_secs())
+    collect_at(cache, policy, mode, Access::Exclusive(lock), None, now_secs())
+}
+
+/// What the command that collects at its end used: never removed by that
+/// collection (the build's outputs are what its user reads next).
+#[derive(Clone, Debug, Default)]
+pub struct Own {
+    /// When the command registered: entries it published, blobs it linked
+    /// and, under pressure, entries it hit have a later mark.
+    pub start: i64,
+    /// The action and test keys it hit while marks were coarse (the first
+    /// 16 hex digits).
+    pub keys: HashSet<u64>,
+}
+
+impl Own {
+    fn protects(&self, item: &Item) -> bool {
+        match item.kind {
+            Kind::Action | Kind::Test => {
+                item.mark >= self.start || key_prefix(&item.name).is_some_and(|key| self.keys.contains(&key))
+            }
+            Kind::Blob | Kind::Download => item.mark >= self.start,
+            Kind::Tree(_) => false,
+        }
+    }
+}
+
+/// The first 16 hex digits of an action or test key.
+pub fn key_prefix(key: &str) -> Option<u64> {
+    u64::from_str_radix(key.get(..16)?, 16).ok()
+}
+
+/// The automatic collection at the end of a command under the exclusive
+/// lock: what the command used stays (`own`).
+pub fn collect_automatic(cache: &Path, policy: &Policy, lock: File, own: &Own) -> Report {
+    collect_at(
+        cache,
+        policy,
+        Mode::Automatic,
+        Access::Exclusive(Some(lock)),
+        Some(own),
+        now_secs(),
+    )
 }
 
 /// An automatic collection while other commands use `cache` (`lock`: the
@@ -1227,12 +1269,19 @@ pub fn collect(cache: &Path, policy: &Policy, mode: Mode, lock: Option<File>) ->
 /// resolution, unlinked blobs whose ctime is older than every live
 /// command's start, and the state of deleted worktrees under its own lock
 /// (docs/CACHE_GC.md, the use protocol).
-pub fn collect_shared(cache: &Path, policy: &Policy, lock: File, collector: File) -> Report {
+pub fn collect_shared(
+    cache: &Path,
+    policy: &Policy,
+    lock: File,
+    collector: File,
+    own: &Own,
+) -> Report {
     collect_at(
         cache,
         policy,
         Mode::Automatic,
         Access::Shared { lock, collector },
+        Some(own),
         now_secs(),
     )
 }
@@ -1342,7 +1391,14 @@ fn step() {
 
 /// [`collect`] as if it were `now` (seconds since the epoch).
 #[allow(clippy::too_many_lines)]
-fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i64) -> Report {
+fn collect_at(
+    cache: &Path,
+    policy: &Policy,
+    mode: Mode,
+    access: Access,
+    own: Option<&Own>,
+    now: i64,
+) -> Report {
     let started = Instant::now();
     let shared = access.shared();
     let dry_run =
@@ -1350,6 +1406,15 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i6
     let automatic = mode == Mode::Automatic;
     let gc = super::directory(cache);
     let _ = fs::create_dir_all(&gc);
+    // Registrations of commands that ended without unregistering (under
+    // the admission lock: never one being written).
+    if !shared
+        && !dry_run
+        && let Ok(admission) = super::open_lock_file(&gc.join(super::ADMISSION))
+        && fs2::FileExt::lock_exclusive(&admission).is_ok()
+    {
+        super::live_commands(cache, None);
+    }
     // What a killed or bounded collection left in the trash goes first (no
     // path names it: also while others use the cache).
     let left_orphans = if dry_run {
@@ -1436,6 +1501,7 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i6
     };
     let removable = |item: &Item| -> bool {
         !(item.kind == Kind::Blob && item.links > 1)
+            && !own.is_some_and(|own| own.protects(item))
             && (!shared || (concurrent_kind(item.kind) && !cutoffs.protects(item)))
     };
     // Decide.
@@ -1490,11 +1556,18 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i6
         .filter(|(_, victim)| !**victim)
         .filter_map(|(item, _)| unit_size(item))
         .sum();
+    // Within the window (the ceiling) trees stay: removing the toolchains
+    // and sources of what was just built breaks the programs and tools
+    // that use them through `bazel-bin` and `external/` links, and they
+    // are few.
     let lru = |victims: &[bool], within_window: bool| -> Vec<usize> {
         let mut order: Vec<usize> = (0..items.len())
             .filter(|&index| {
                 let item = &items[index];
-                !victims[index] && (within_window || item.last_use < recent_cutoff) && removable(item)
+                !victims[index]
+                    && (item.last_use < recent_cutoff
+                        || (within_window && !matches!(item.kind, Kind::Tree(_))))
+                    && removable(item)
             })
             .collect();
         order.sort_by_key(|&index| (items[index].last_use, items[index].kind));
@@ -2376,6 +2449,7 @@ mod tests {
                 policy,
                 Mode::Automatic,
                 Access::Shared { lock, collector },
+                None,
                 self.now,
             )
         }
@@ -2389,6 +2463,7 @@ mod tests {
                 policy,
                 mode,
                 Access::Exclusive(Some(lock)),
+                None,
                 self.now,
             )
         }
