@@ -315,7 +315,10 @@ is using (below). Why `2 ×` rather than `budget + N GiB`:
 
 Trimming to the budget rather than to the ceiling gives hysteresis: a cache
 growing 16 GB/h (the report's rate) crosses the ceiling every ~4 hours, not
-at every collection. Within the window the order is least recently used by
+at every collection. An automatic collection removes for at most a second:
+a trim it leaves unfinished is marked in the stamp (`trimming`) and the
+next collections go on down to the budget, also once the cache is below
+the ceiling (`trimming on from above the hard ceiling of …`). Within the window the order is least recently used by
 the marks below, ties broken as before (actions, tests, downloads, blobs).
 **Repository trees are never taken within the window**: they are the
 toolchains and sources of what was just built, which programs and tools

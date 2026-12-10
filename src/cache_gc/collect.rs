@@ -92,6 +92,9 @@ pub struct Report {
     /// it after the soft pass (then the window was no protection).
     pub ceiling: Option<u64>,
     pub over_ceiling: bool,
+    /// The ceiling rule went on from the last collection, whose time ran
+    /// out (the cache is between the budget and the ceiling now).
+    pub trim_continued: bool,
     /// What the cache holds after the collection (its trash emptied).
     pub remaining: u64,
     /// A concurrent collection: the other live commands when it started.
@@ -155,7 +158,12 @@ impl Report {
             && let Some(ceiling) = self.ceiling
         {
             detail.push(format!(
-                "over the hard ceiling of {}",
+                "{} the hard ceiling of {}",
+                if self.trim_continued {
+                    "trimming on from above"
+                } else {
+                    "over"
+                },
                 super::display_bytes(ceiling)
             ));
         }
@@ -1594,11 +1602,14 @@ fn collect_at(
     // resolution until a soft pass reaches the budget again.
     let pressure = report.budget.is_some_and(|budget| remaining > budget);
     // The hard ceiling: least recently used first within the window too,
-    // down to the budget, never what a live command may be using.
+    // down to the budget, never what a live command may be using. A trim
+    // the last collection's time cut short goes on down to the budget.
+    let trimming = super::read_stamp(cache).is_some_and(|stamp| stamp.trimming);
     if let (Some(budget), Some(ceiling)) = (report.budget, report.ceiling)
-        && remaining > ceiling
+        && (remaining > ceiling || (trimming && remaining > budget))
     {
         report.over_ceiling = true;
+        report.trim_continued = remaining <= ceiling;
         for index in lru(&victims, true) {
             if remaining <= budget {
                 break;
@@ -1817,6 +1828,7 @@ fn collect_at(
             !sized || !emptied || report.stopped.is_some(),
             remaining,
             report.budget,
+            report.over_ceiling && report.stopped.is_some(),
         );
         lap(&mut report, "trash after");
     } else {
@@ -2570,6 +2582,35 @@ mod tests {
             stamp.contains(&format!("budget {}\n", per_entry * 4)),
             "{stamp}"
         );
+    }
+
+    #[test]
+    fn a_trim_cut_short_goes_on_down_to_the_budget() {
+        let fixture = Fixture::new();
+        let entries: Vec<PathBuf> = (0..4)
+            .map(|n| fixture.action(&id(n), 64 << 10, Some(3600 - 500 * i64::from(n))))
+            .collect();
+        let dry = fixture.run(
+            &policy(Budget::Off, None, None),
+            Mode::Explicit { dry_run: true },
+        );
+        let budget = Budget::Bytes(dry.total_bytes / 4 * 5 / 2);
+        // Below the ceiling: the window keeps all.
+        let report = fixture.collect(&policy(budget, None, None));
+        assert_eq!(report.deleted_entries, 0, "{report:?}");
+        // The last collection was trimming when its time ran out.
+        super::super::write_stamp(fixture.cache(), true, dry.total_bytes, None, true);
+        let report = fixture.collect(&policy(budget, None, None));
+        assert!(report.over_ceiling && report.trim_continued, "{report:?}");
+        assert_eq!(report.deleted_entries, 2, "{report:?}");
+        assert!(!entries[0].exists() && !entries[1].exists() && entries[3].exists());
+        let line = report.automatic_line().unwrap();
+        assert!(
+            line.contains("trimming on from above the hard ceiling"),
+            "{line}"
+        );
+        let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();
+        assert!(!stamp.contains("trimming"), "{stamp}");
     }
 
     #[test]

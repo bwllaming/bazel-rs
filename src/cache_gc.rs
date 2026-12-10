@@ -835,16 +835,19 @@ fn write_workspace_record(installed: &Installed) {
 }
 
 /// The stamp of the last collection.
-struct Stamp {
+pub(crate) struct Stamp {
     time: SystemTime,
     /// Whether work remains.
     pending: bool,
     /// What the cache held after it, and the budget it applied.
     total: Option<u64>,
     budget: Option<u64>,
+    /// It was trimming the cache from above the hard ceiling down to the
+    /// budget when its time ran out: the next one goes on.
+    pub(crate) trimming: bool,
 }
 
-fn read_stamp(cache: &Path) -> Option<Stamp> {
+pub(crate) fn read_stamp(cache: &Path) -> Option<Stamp> {
     let path = directory(cache).join(STAMP);
     let metadata = fs::metadata(&path).ok()?;
     let bytes = fs::read(&path).unwrap_or_default();
@@ -858,6 +861,7 @@ fn read_stamp(cache: &Path) -> Option<Stamp> {
         pending: bytes.ends_with(b"pending\n"),
         total: value("total"),
         budget: value("budget"),
+        trimming: text.lines().any(|line| line == "trimming"),
     })
 }
 
@@ -871,12 +875,21 @@ fn created(cache: &Path) -> Option<SystemTime> {
 /// Write the stamp of a collection that ended now: what the cache holds
 /// and the budget (`total`, `budget` lines; earlier binaries only read the
 /// last line, `pending` when work remains).
-pub(crate) fn write_stamp(cache: &Path, pending: bool, total: u64, budget: Option<u64>) {
+pub(crate) fn write_stamp(
+    cache: &Path,
+    pending: bool,
+    total: u64,
+    budget: Option<u64>,
+    trimming: bool,
+) {
     let directory = directory(cache);
     let temporary = directory.join(format!(".tmp-stamp-{}", std::process::id()));
     let mut text = format!("bazel-rs cache gc 1\ntotal {total}\n");
     if let Some(budget) = budget {
         text.push_str(&format!("budget {budget}\n"));
+    }
+    if trimming {
+        text.push_str("trimming\n");
     }
     if pending {
         text.push_str("pending\n");
