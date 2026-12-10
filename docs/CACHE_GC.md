@@ -498,8 +498,8 @@ collection.
   its marker names; another version of that repository that accepts the
   slot makes it again from its own tree.
 * An automatic collection that removed much may leave trash for the next
-  command (2 s of deletion per command); the blobs freed then count as
-  unused.
+  command (removal and trash bounded at 1 s each per command); the blobs
+  freed then count as unused.
 * `gc` reports sizes by the collector's accounting, which `du` differs from
   by the uncounted parts (digest memo, snapshots, worktree state, output-tree
   links, lock files).

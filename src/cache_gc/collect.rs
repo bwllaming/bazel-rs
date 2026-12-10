@@ -42,7 +42,7 @@ const AUTOMATIC_SIZING: Duration = Duration::from_secs(1);
 const AUTOMATIC_TRASH: Duration = Duration::from_secs(1);
 /// Automatic collections remove for at most this long (what is left waits
 /// for the next command).
-const AUTOMATIC_REMOVAL: Duration = Duration::from_secs(2);
+const AUTOMATIC_REMOVAL: Duration = Duration::from_secs(1);
 /// A concurrent collection removes in batches of at most this long, each
 /// under the admission lock (a command starting meanwhile waits).
 const BATCH: Duration = Duration::from_millis(50);
@@ -1742,10 +1742,10 @@ fn collect_at(
     // The cache is consistent: the lock goes, then the trash.
     drop(access);
     if !dry_run {
-        let (emptied, orphans) = empty_trash(
-            &trash.root,
-            automatic.then(|| Instant::now() + AUTOMATIC_TRASH),
-        );
+        // Emptying the trash and removing the blobs it unlinked share one
+        // bound.
+        let trash_deadline = automatic.then(|| Instant::now() + AUTOMATIC_TRASH);
+        let (emptied, orphans) = empty_trash(&trash.root, trash_deadline);
         report.trash_emptied = emptied;
         // Blobs that only the removed entries linked are unlinked now; the
         // scan saw their last use. Exclusive: removed now by it; concurrent:
@@ -1782,12 +1782,22 @@ fn collect_at(
                     recent_cutoff,
                     age_cutoff: age_cutoff(Kind::Blob),
                     ceiling: report.over_ceiling,
+                    deadline: trash_deadline,
                 },
             );
             for (bytes, unit) in freed {
                 report.deleted("cas", bytes);
                 remaining = remaining.saturating_sub(unit);
             }
+            // What the bound left: judged by the next collection by the
+            // same last use.
+            records.extend(record_unlinked_blobs(
+                cache,
+                &items,
+                &victims,
+                &orphans,
+                &left_orphans,
+            ));
         }
         write_orphans(&orphans_path, &records);
         let pressure_path = gc.join(super::PRESSURE);
@@ -1822,6 +1832,9 @@ struct Unlinked {
     age_cutoff: Option<i64>,
     /// Above the hard ceiling: the window is no protection.
     ceiling: bool,
+    /// Stop then (what is left is judged again by the next collection,
+    /// as blobs no entry links).
+    deadline: Option<Instant>,
 }
 
 /// After the trash was emptied: the blobs that only the removed entries
@@ -1858,6 +1871,12 @@ fn collect_unlinked_blobs(
     candidates.sort();
     let mut freed = Vec::new();
     for (last, bytes, unit, path) in candidates {
+        if limits
+            .deadline
+            .is_some_and(|deadline| Instant::now() > deadline)
+        {
+            break;
+        }
         let expired = limits.age_cutoff.is_some_and(|cutoff| last < cutoff);
         let over = limits.budget.is_some_and(|budget| remaining > budget)
             && (limits.ceiling || last < limits.recent_cutoff);

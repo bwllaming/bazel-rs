@@ -9990,9 +9990,17 @@ fn execute_with_remote_inner(
             .is_some_and(|index| output_may_stay_remote(action, index, name))
     };
     let lock_path = locks.join(format!("{key}.lock"));
-    let shared_check = open_lock(&lock_path)
-        .ok()
-        .filter(|lock| FileExt::try_lock_shared(lock).is_ok());
+    // Read-only and never created here (the cheapest open): without the
+    // file, the locked path below creates it (a collector creates it too).
+    let shared_check = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&lock_path)
+            .ok()
+            .filter(|lock| FileExt::try_lock_shared(lock).is_ok())
+    };
     if let Some(shared_lock) = shared_check {
         let valid = cache_valid(
             &cached,
