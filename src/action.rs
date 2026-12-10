@@ -13780,8 +13780,12 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert!(hit.cache_hit);
         assert!(stamps.exists());
         // The unlocked check found the stamps missing, the locked one
-        // wrote them: two walks.
-        assert_eq!(tree_walks(), walks + 2);
+        // wrote them: two walks (one elsewhere: only Linux has the
+        // unlocked check, for concurrent collections).
+        assert_eq!(
+            tree_walks(),
+            walks + if cfg!(target_os = "linux") { 2 } else { 1 }
+        );
         let stamped = fs::metadata(&stamps).unwrap().modified().unwrap();
         let root = fs::canonicalize(fixture.cache()).unwrap();
         let walked = read_tree(&tree, Some(&root), TreeRead::Published).unwrap();

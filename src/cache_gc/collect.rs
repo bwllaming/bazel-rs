@@ -2430,8 +2430,11 @@ mod tests {
     }
 
     /// [`Fixture::holder`]'s process.
+    // Only Linux has concurrent collections (they read /proc/locks).
+    #[cfg(target_os = "linux")]
     struct Holder(std::process::Child);
 
+    #[cfg(target_os = "linux")]
     impl Drop for Holder {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -2554,6 +2557,7 @@ mod tests {
         /// Another process using the cache (a command): it holds the cache
         /// lock shared and, with `registration` (start, resolution), is a
         /// live command under its own pid; killed when dropped.
+        #[cfg(target_os = "linux")]
         fn holder(&self, registration: Option<(i64, i64)>) -> Holder {
             use std::io::BufRead as _;
             let mut command = std::process::Command::new("python3");
@@ -2770,6 +2774,7 @@ mod tests {
         assert!(!stamp.contains("trimming"), "{stamp}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_concurrent_collection_keeps_what_live_commands_may_use() {
         let fixture = Fixture::new();
@@ -2855,6 +2860,7 @@ mod tests {
         assert!(hit.exists() && published.exists() && !other.exists());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_concurrent_collection_stops_for_a_lock_holder_outside_the_protocol() {
         let fixture = Fixture::new();

@@ -591,6 +591,8 @@ fn above_the_hard_ceiling_recently_used_entries_go_too() {
 /// says so: the running build, which hit //:a's entry before and stages
 /// //:a's output from it after the collection, succeeds; trees wait for an
 /// exclusive collection.
+/// Linux only: concurrent collections read /proc/locks.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_collection_while_another_command_runs_keeps_what_it_uses() {
     let fixture = Fixture::new();
@@ -666,6 +668,8 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
 /// collection protocol (an earlier binary: the cache lock held shared,
 /// registered nowhere) uses the cache says so while the cache is known to
 /// be over its budget.
+/// Linux only: concurrent collections read /proc/locks.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_collection_that_cannot_run_says_why() {
     let fixture = Fixture::new();
