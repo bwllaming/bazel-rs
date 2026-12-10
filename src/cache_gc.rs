@@ -1221,6 +1221,42 @@ mod tests {
     }
 
     #[test]
+    fn proc_locks_lines_count_the_holders_of_one_inode() {
+        let table = "1: FLOCK  ADVISORY  READ  100 00:3f:453069631 0 EOF\n\
+                     2: FLOCK  ADVISORY  READ  101 00:3f:453069631 0 EOF\n\
+                     2: -> FLOCK  ADVISORY  WRITE 102 00:3f:453069631 0 EOF\n\
+                     3: FLOCK  ADVISORY  WRITE 103 00:3f:453069632 0 EOF\n\
+                     4: POSIX  ADVISORY  READ  104 00:3f:453069631 0 EOF\n\
+                     5: FLOCK  ADVISORY  READ  105 fc:00:453069631 0 EOF\n";
+        assert_eq!(count_holders(table, 0, 0x3f, 453_069_631), 2);
+        assert_eq!(count_holders(table, 0xfc, 0, 453_069_631), 1);
+        assert_eq!(count_holders(table, 0, 0x3f, 1), 0);
+    }
+
+    #[test]
+    fn live_commands_are_read_and_stale_ones_removed() {
+        let cache = tempfile::tempdir().unwrap();
+        let live = directory(cache.path()).join(LIVE);
+        fs::create_dir_all(&live).unwrap();
+        let held = File::create(live.join("1-a")).unwrap();
+        fs::write(live.join("1-a"), "bazel-rs live 1\n1000\n86400\n").unwrap();
+        fs2::FileExt::lock_exclusive(&held).unwrap();
+        fs::write(live.join("2-b"), "bazel-rs live 1\n2000\n0\n").unwrap();
+        assert_eq!(live_commands(cache.path(), None), vec![(1000, 86400)]);
+        assert!(!live.join("2-b").exists());
+        assert!(live_commands(cache.path(), Some("1-a")).is_empty());
+        // Registration: start, resolution, locked until unregistered.
+        let (path, file) = register(cache.path(), 3000, true).unwrap();
+        let mut commands = live_commands(cache.path(), None);
+        commands.sort_unstable();
+        assert_eq!(commands, vec![(1000, 86400), (3000, 0)]);
+        drop(file);
+        assert!(path.exists());
+        assert_eq!(live_commands(cache.path(), None), vec![(1000, 86400)]);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn display_bytes_reads_like_bazel() {
         assert_eq!(display_bytes(0), "0 B");
         assert_eq!(display_bytes(1536), "1.5 KiB");

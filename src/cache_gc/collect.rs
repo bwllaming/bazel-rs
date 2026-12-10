@@ -1243,14 +1243,12 @@ pub fn collect_shared(cache: &Path, policy: &Policy, lock: File, collector: File
 struct Cutoffs {
     entries: i64,
     blobs: i64,
-    commands: usize,
 }
 
 impl Cutoffs {
     const NONE: Self = Self {
         entries: i64::MAX,
         blobs: i64::MAX,
-        commands: 0,
     };
 
     fn of(live: &[(i64, i64)]) -> Self {
@@ -1265,7 +1263,6 @@ impl Cutoffs {
                 .map(|(start, _)| *start)
                 .min()
                 .unwrap_or(i64::MAX),
-            commands: live.len(),
         }
     }
 
@@ -1431,8 +1428,9 @@ fn collect_at(cache: &Path, policy: &Policy, mode: Mode, access: Access, now: i6
     // What a concurrent collection may remove, and what the live commands
     // protect now (checked again before every batch).
     let cutoffs = if shared {
-        report.concurrent = Some(super::live_commands(cache, None).len());
-        Cutoffs::of(&super::live_commands(cache, None))
+        let live = super::live_commands(cache, None);
+        report.concurrent = Some(live.len());
+        Cutoffs::of(&live)
     } else {
         Cutoffs::NONE
     };
@@ -1855,7 +1853,11 @@ fn remove_concurrently(
     };
     let entry = |lock: PathBuf, directory: PathBuf| -> bool {
         // Created when missing: a hit opens (creates) it too.
-        let Ok(file) = super::open_lock_file(&lock) else {
+        let opened = super::open_lock_file(&lock).or_else(|_| {
+            fs::create_dir_all(lock.parent().unwrap_or(cache))?;
+            super::open_lock_file(&lock)
+        });
+        let Ok(file) = opened else {
             return false;
         };
         if fs2::FileExt::try_lock_exclusive(&file).is_err() {
@@ -2348,6 +2350,36 @@ mod tests {
             self.run(policy, Mode::Explicit { dry_run: false })
         }
 
+        /// A live command registered with `start` and `resolution`, until
+        /// the file is dropped.
+        fn live(&self, start: i64, resolution: i64) -> File {
+            use std::io::Write as _;
+            let live = self.cache().join("gc/live");
+            fs::create_dir_all(&live).unwrap();
+            let mut file = File::create(live.join(format!("test-{start}"))).unwrap();
+            file.write_all(format!("bazel-rs live 1\n{start}\n{resolution}\n").as_bytes())
+                .unwrap();
+            fs2::FileExt::lock_exclusive(&file).unwrap();
+            file
+        }
+
+        /// An automatic collection while others use the cache.
+        fn shared(&self, policy: &Policy) -> Report {
+            let directory = super::super::directory(self.cache());
+            fs::create_dir_all(&directory).unwrap();
+            let lock = File::open(self.cache()).unwrap();
+            fs2::FileExt::lock_shared(&lock).unwrap();
+            let collector = File::create(directory.join("collector")).unwrap();
+            fs2::FileExt::lock_exclusive(&collector).unwrap();
+            collect_at(
+                self.cache(),
+                policy,
+                Mode::Automatic,
+                Access::Shared { lock, collector },
+                self.now,
+            )
+        }
+
         fn run(&self, policy: &Policy, mode: Mode) -> Report {
             let directory = super::super::directory(self.cache());
             fs::create_dir_all(&directory).unwrap();
@@ -2385,11 +2417,175 @@ mod tests {
         assert!(!entries[0].exists() && !entries[1].exists());
         assert!(entries[2..].iter().all(|entry| entry.exists()));
         assert!(fresh.exists());
-        // Even a budget of one byte leaves what was used recently.
-        fixture.collect(&policy(Budget::Bytes(1), None, None));
+        // A budget below what was used recently leaves that while it fits
+        // the hard ceiling (twice the budget).
+        let report = fixture.collect(&policy(Budget::Bytes(per_entry * 3 / 4), None, None));
         assert!(entries.iter().all(|entry| !entry.exists()));
-        assert!(fresh.exists());
+        assert!(fresh.exists() && !report.over_ceiling, "{report:?}");
+        assert!(fixture.cache().join("gc/pressure").exists());
+        // Above the ceiling the window is no protection.
+        let report = fixture.collect(&policy(Budget::Bytes(per_entry / 4), None, None));
+        assert!(!fresh.exists() && report.over_ceiling, "{report:?}");
         assert!(list(&fixture.cache().join("gc/trash")).is_empty());
+    }
+
+    #[test]
+    fn above_the_hard_ceiling_the_least_recently_used_go_down_to_the_budget() {
+        let fixture = Fixture::new();
+        // All used within the recent window, the oldest first.
+        let entries: Vec<PathBuf> = (0..6)
+            .map(|n| fixture.action(&id(n), 64 << 10, Some(3600 - 500 * i64::from(n))))
+            .collect();
+        let dry = fixture.run(
+            &policy(Budget::Off, None, None),
+            Mode::Explicit { dry_run: true },
+        );
+        let per_entry = dry.total_bytes / 6;
+        // Six entries above a ceiling of five: down to two and a half.
+        let report = fixture.collect(&policy(
+            Budget::Bytes(per_entry * 5 / 2),
+            None,
+            None,
+        ));
+        assert!(report.over_ceiling, "{report:?}");
+        assert_eq!(report.ceiling, Some(per_entry * 5 / 2 * 2));
+        assert_eq!(report.deleted_entries, 4, "{report:?}");
+        assert!(entries[..4].iter().all(|entry| !entry.exists()));
+        assert!(entries[4..].iter().all(|entry| entry.exists()));
+        assert!(report.remaining <= per_entry * 5 / 2, "{report:?}");
+        assert!(fixture.cache().join("gc/pressure").exists());
+        let line = report.automatic_line().unwrap();
+        assert!(line.contains("over the hard ceiling of"), "{line}");
+        // Within the budget again: no pressure, nothing to say.
+        let report = fixture.collect(&policy(Budget::Bytes(per_entry * 4), None, None));
+        assert_eq!(report.deleted_entries, 0);
+        assert!(!fixture.cache().join("gc/pressure").exists());
+        assert_eq!(report.automatic_line(), None);
+        let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();
+        assert!(stamp.contains(&format!("budget {}\n", per_entry * 4)), "{stamp}");
+    }
+
+    #[test]
+    fn a_concurrent_collection_keeps_what_live_commands_may_use() {
+        let fixture = Fixture::new();
+        let now = fixture.now;
+        let old = fixture.action(&id(1), 1000, Some(10 * DAY));
+        // Used before the live command started (an hour ago, resolution
+        // 0): only the ceiling takes it.
+        let before = fixture.action(&id(2), 1000, Some(3 * 3600));
+        // Used since: kept.
+        let in_use = fixture.action(&id(3), 1000, Some(1800));
+        // Old, but a hit holds its lock: kept.
+        let checking = fixture.action(&id(4), 1000, Some(10 * DAY));
+        let locks = fixture.cache().join("locks");
+        fs::create_dir_all(&locks).unwrap();
+        let hit = File::create(locks.join(format!("{}.lock", id(4)))).unwrap();
+        fs2::FileExt::lock_shared(&hit).unwrap();
+        // Trees wait for an exclusive collection.
+        let tree = fixture.direct_tree(5, &[], Some(30 * DAY));
+        fixture.pointer("spec", 5);
+        // An unlinked blob (its ctime is the fixture's 100 days ago) goes; a
+        // linked one stays.
+        let cas = fixture.cache().join("cas");
+        fs::create_dir_all(&cas).unwrap();
+        let unlinked = cas.join(format!("{}-444", id(6)));
+        fs::write(&unlinked, b"copy").unwrap();
+        let linked = cas.join(format!("{}-555", id(3)));
+        fs::hard_link(in_use.join("outputs/out"), &linked).unwrap();
+        let live = fixture.live(now - 3600, 0);
+        let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
+        assert_eq!(report.concurrent, Some(1));
+        assert!(report.over_ceiling && report.stopped.is_none(), "{report:?}");
+        assert!(!old.exists() && !before.exists(), "{report:?}");
+        assert!(in_use.exists() && checking.exists() && tree.exists());
+        assert!(!unlinked.exists() && linked.exists());
+        assert_eq!(report.busy, 1);
+        let line = report.automatic_line().unwrap();
+        assert!(line.contains("while 1 other command used the cache"), "{line}");
+        // The command ended (its registration is stale now) and the hit is
+        // done: they go too.
+        drop(live);
+        drop(hit);
+        let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
+        assert_eq!(report.concurrent, Some(0));
+        assert!(!in_use.exists() && !checking.exists() && tree.exists());
+        assert!(list(&fixture.cache().join("gc/live")).is_empty());
+        // The blob the removed entry linked was recorded, and goes once no
+        // command that was live then runs.
+        assert!(fs::symlink_metadata(&linked).is_ok());
+        assert!(fixture.cache().join("gc/orphans").exists());
+        let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
+        assert!(fs::symlink_metadata(&linked).is_err(), "{report:?}");
+    }
+
+    #[test]
+    fn a_concurrent_collection_stops_for_a_lock_holder_outside_the_protocol() {
+        let fixture = Fixture::new();
+        let old = fixture.action(&id(1), 1000, Some(10 * DAY));
+        // An earlier binary: holds the cache lock, registered nowhere.
+        let earlier = File::open(fixture.cache()).unwrap();
+        fs2::FileExt::lock_shared(&earlier).unwrap();
+        let report = fixture.shared(&policy(Budget::Off, Some(5), None));
+        assert!(report.stopped.is_some() && old.exists(), "{report:?}");
+        assert!(report.automatic_line().unwrap().contains("stopped: "));
+        drop(earlier);
+        fixture.shared(&policy(Budget::Off, Some(5), None));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn orphaned_affected_worktrees_and_dead_states_go_under_their_locks() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let directory = cache.join("affected-worktrees/0123456789abcdef");
+        let orphan = directory.join("checkout");
+        fs::create_dir_all(orphan.join("src")).unwrap();
+        let gone = fixture.dir.path().join("gone-repo");
+        fs::write(
+            orphan.join(".git"),
+            format!("gitdir: {}/.git/worktrees/checkout\n", gone.display()),
+        )
+        .unwrap();
+        let repository = fixture.dir.path().join("repo");
+        fs::create_dir_all(repository.join(".git/worktrees/checkout-head")).unwrap();
+        let alive = directory.join("checkout-head");
+        fs::create_dir_all(&alive).unwrap();
+        fs::write(
+            alive.join(".git"),
+            format!(
+                "gitdir: {}/.git/worktrees/checkout-head\n",
+                repository.display()
+            ),
+        )
+        .unwrap();
+        // A run of `affected` holds the lock: kept.
+        let run = File::create(directory.join("checkout.lock")).unwrap();
+        fs2::FileExt::lock_exclusive(&run).unwrap();
+        fixture.collect(&policy(Budget::Off, None, None));
+        assert!(orphan.exists() && alive.exists());
+        drop(run);
+        fixture.collect(&policy(Budget::Off, None, None));
+        assert!(!orphan.exists() && alive.exists());
+        assert!(directory.join("checkout.lock").exists());
+        // The state of a deleted worktree: kept while a command holds its
+        // output base lock; emptied but for that lock by a concurrent
+        // collection; removed with its record by an exclusive one.
+        let state = cache.join("worktrees/gone-1");
+        fs::create_dir_all(state.join("snapshots")).unwrap();
+        fs::write(state.join("snapshots/s"), b"snapshot").unwrap();
+        let records = cache.join("gc/worktrees");
+        fs::create_dir_all(&records).unwrap();
+        fs::write(records.join("gone-1"), format!("{}\n", gone.display())).unwrap();
+        let command = File::create(state.join("lock")).unwrap();
+        fs2::FileExt::lock_shared(&command).unwrap();
+        fixture.shared(&policy(Budget::Off, None, None));
+        assert!(state.join("snapshots/s").exists());
+        drop(command);
+        fixture.shared(&policy(Budget::Off, None, None));
+        assert!(!state.join("snapshots").exists() && state.join("lock").exists());
+        assert!(records.join("gone-1").exists());
+        fixture.collect(&policy(Budget::Off, None, None));
+        assert!(!state.exists() && !records.join("gone-1").exists());
     }
 
     #[test]
@@ -2651,6 +2847,7 @@ mod tests {
         assert!(index.records.contains_key(&(3, id(2))));
         assert!(index.records.keys().all(|(code, _)| *code != 0));
         let stamp = fs::read_to_string(fixture.cache().join("gc/stamp")).unwrap();
-        assert_eq!(stamp, "bazel-rs cache gc 1\n");
+        assert!(stamp.starts_with("bazel-rs cache gc 1\ntotal "), "{stamp}");
+        assert!(!stamp.contains("pending"), "{stamp}");
     }
 }
