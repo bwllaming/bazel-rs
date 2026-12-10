@@ -5572,7 +5572,16 @@ fn fd_metadata_at(directory: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<
     )
     .map_err(io::Error::from)?;
     let raw_mode = u32::from(stat.stx_mode);
-    let btime = if stat.stx_mask & StatxFlags::BTIME.bits() != 0 && stat.stx_btime.tv_sec >= 0 {
+    // The birth time exactly where std's metadata has one ([`birth_time`]):
+    // std reads statx only on glibc; on musl (the static release builds) its
+    // `created()` fails. A key from this statx and one from std's lstat of
+    // the same unchanged file must be equal, else a fresh blob looks damaged
+    // and is removed (the 0.5.16 musl release smoke: `cannot read
+    // cas/<digest>-555`).
+    let btime = if cfg!(target_env = "gnu")
+        && stat.stx_mask & StatxFlags::BTIME.bits() != 0
+        && stat.stx_btime.tv_sec >= 0
+    {
         Some((stat.stx_btime.tv_sec, i64::from(stat.stx_btime.tv_nsec)))
     } else {
         None
