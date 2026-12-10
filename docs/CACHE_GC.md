@@ -482,6 +482,33 @@ of a checkout re-created at the same path meanwhile still shares one lock
 inode with the next; the empty directory and its lock go in an exclusive
 collection.
 
+### Costs (measured, release build, shared 64-core host)
+
+Synthetic cache (`gc-synth.py`): 150,000 action entries, each one 8 KiB
+output hardlinked into the CAS, every manifest last used within the last
+20 hours (all inside the window), plus 15,000 unlinked blobs: 3.0 GB
+(`du`), 315,000 entries, 2.9 GiB by the collector's accounting.
+`--experimental_disk_cache_gc_max_size=1G` (ceiling 2 GiB).
+
+| | time |
+|---|---|
+| `gc --dry_run`, no index / index warm | 2.44 s / 1.09 s |
+| `gc`, full trim to the budget (188,571 entries, 2.4 GiB) | 18.9 s (scan and sizing 2.9 s, remove 5.3 s, trash 10.6 s); the next `gc` 0.48 s |
+| automatic, exclusive: a no-op `build` (0.02 s with `BAZEL_RS_CACHE_GC=off`) | 1.8, 1.7 s (sizing, no budget yet), then 3.5, 3.3, 3.6, 3.3, 3.2, 3.0, 1.6 s removing 22–29k entries each (the last three `trimming on`), 0.75 s: at the budget (1.0 GiB) after 8 trimming commands |
+| automatic, concurrent (another build registered and running, pressure on) | 1.9, 1.7, 1.8 s (sizing), then 2.4–2.8 s removing 11–16k entries each (an entry lock and a stat per entry, batches under the admission lock); the other build succeeded |
+
+**Hits.** The shared entry lock adds an `openat` (relative to the `locks`
+directory), a `flock` and a `close` to every action cache hit (strace of a
+4,000-hit no-op build: 128,024 syscalls against 115,859; a hit already
+opens ~8 files). A no-op `build //...` of 4,000 genrules (all hits, `--jobs=8`,
+release builds, 30 interleaved runs): median 0.133 s against 0.121 s for
+0.5.16 (min 0.116 against 0.108), about 3 µs per hit; on ~/code's TS no-op
+(24,861 hits, 1.6 s) that would be ~4 %. This is the price of making a
+hit's mark atomic with a concurrent removal (without it, a collector
+descheduled between re-reading a mark and renaming the entry could remove
+one a hit has just validated). Registration costs one file created,
+locked and removed per command.
+
 ### Until this ships: CI settings
 
 * `--experimental_disk_cache_gc_max_age=1d` (rc file, `common:ci`): age
