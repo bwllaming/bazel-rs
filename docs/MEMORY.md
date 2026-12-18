@@ -556,11 +556,65 @@ Soundness:
 - Binding, error texts, `repr`, documentation and `PortableDef` read the same list as before.
 - Nothing observable changes except memory and time.
 
-**Measured.** Fast builds, alternating, a new workspace path per run, the filled store:
+**Measured.** Fast (non-LTO) builds of main b4e380c1 and the branch, `build --nobuild --keep_going //...`,
+alternating rounds. Every run uses a new workspace path (its worktree state removed: module extensions evaluated)
+and the filled store:
 
-- micro-benchmark: 1 M lambdas peak 622 → 235 MB, the loop 0.45 → 0.14 s;
-- rules_python-bzlmod: the python extension's heap 2,815 → 1,791 MB and its run 3.9 → 2.9 s; process peak
-  2,561 → 1,554 MB.
+| project | main (s; CPU s; peak MB) | branch (s; CPU s; peak MB) |
+|---|---|---|
+| rules_python-bzlmod, 4 rounds | 12.26 (11.44–13.04); 40.1; 2,561 | 11.89 (11.84–11.98); 43.6; 1,554 |
+| OpenROAD, 4 rounds | 22.14 (21.81–23.87); 185.9; 3,716 (3,693–3,760) | 22.19 (21.61–22.27); 185.5; 3,717 (3,691–3,736) |
+| rules_py, 4 rounds | 20.30 (19.96–21.51); 132.1; 3,756 (3,751–3,794) | 21.06 (19.10–22.74); 137.2; 3,784 (3,767–3,794) |
+| protobuf `//...` (the regression check), 4 rounds | 16.57 (16.39–22.05); 81.2; 2,406 | 16.47 (16.44–20.16); 71.0; 2,401 |
 
-The new peak is still that extension (dicts, strings, lists, the remaining 170 bytes of each closure). After it, the
-process stays under ~1.0 GB.
+Two smaller measurements:
+
+- the micro-benchmark: 1 M lambdas peak 622 → 235 MB, and the loop takes 0.45 → 0.14 s;
+- rules_python-bzlmod's python extension: heap 2,815 → 1,791 MB, run 3.9 → 2.9 s.
+
+The new peak is still that extension: its dicts, strings and lists, and the remaining ~190 bytes of each closure.
+After it, the process stays under ~1.0 GB. Genuine Bazel peaks at 1.2 GB with every repository fetched, 1.8–1.9 GB
+cold. OpenROAD, rules_py and protobuf define few closures in loops and are unchanged (protobuf exits 1 in both:
+its analysis errors under `--keep_going`, as in the corpus).
+
+**Identity.** Each run at one fixed workspace path, with that path's worktree state removed (so every run evaluates
+the module extensions), compares stdout, the action dump, the rest of stderr and the recorded observations (stat
+keys normalized):
+
+- rules_python-bzlmod: main twice and the branch twice agree (282,643 dump lines, 81,421 observations);
+- rules_py `//...`: 3,309,792 dump lines, 78,094 observations;
+- OpenROAD `//...` (no dump): 243,738 observations;
+- OpenROAD `//:openroad`: 17,564,595 dump lines;
+- protobuf: 2,775,419 dump lines, 35,871 observations.
+
+The first run of a project at that path, whichever binary runs it, observes more (rules_python-bzlmod +3,463;
+OpenROAD +57). Its prints also differ: protobuf's rules_jvm_external DEBUG lines are printed only when that
+repository is fetched for the path. So the comparisons start from the second run. `tests/starlark_closures.rs`:
+
+- binding errors are Bazel's texts for a closure's first instance, a later instance and a frozen one; the same test
+  passes on main;
+- four threads race the first instance;
+- a closure takes less than 260 bytes of heap (main 304, branch 192).
+
+The vendored crate's own lib tests, run in isolation as before, give 975 passed on main and on the branch. The same
+`test_tabs_fail` fails on both (bazel-rs's lexer accepts tabs).
+
+**Not changed:**
+
+- The 80-byte `StmtCompiledCell` that only frozen `def`s use, inline in every instance. Boxing it would save
+  another 72 bytes per closure.
+- Dicts: 9.9 M here, mostly the empty `**kwargs` of each bound-method call and the parser's two-key contexts.
+- Collecting garbage inside a call.
+
+OpenROAD's end-of-phase-1 peak (3.8 GB, genuine 2.9) has no such transient. Heap profiles at the `PERF` marks show
+jemalloc's allocated bytes at 1.74–1.95 GB through the deferred walk's first nine tenths and 3.33 GB at its last
+tenth. Of the +1.39 GB, 77% is under `parallel::run_compute`:
+
+- analysis 0.43 GB;
+- action lowering 0.45 GB;
+- input groups 0.15 GB;
+- action sources 0.14 GB;
+- C++ compile actions 0.12 GB;
+- `register_spawn` 0.10 GB.
+
+These are the planned results of the walk's heaviest tenth, the same structures mem4 left (above).
