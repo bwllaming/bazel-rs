@@ -2392,7 +2392,19 @@ cache), so they compare the two bazel-rs versions only.
   (QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor,
   NamedForkJoinPool with `asyncMode = false`), so an action readied by the
   one that just finished tends to run next on that thread. Hidden in
-  corpus-rerun4 by B98's failing downloads.
+  corpus-rerun4 by B98's failing downloads. **Improved (p10-ready-order,
+  docs/SCHEDULER.md):** two causes, measured with per-action timelines of
+  both tools. (1) The order: by chain length the next.js chain waited
+  15.4 s in all behind longer chains of cheap hooks. Ready actions now go
+  by an estimated chain time: per mnemonic the mean time its executed
+  actions held their job, with the chain length times the mean process
+  time as a floor. (2) The actions hold their jobs longer: 201 s summed
+  against genuine's 118 s, about as much process time; the rest is input
+  staging (hooks ~8,900 inputs each: 35 s summed; the next.js action's
+  18,360 inputs 8.7 s, its process 8.3 s). The next.js action is slower
+  because of its staging, not CPU contention. A/B (3 rounds, medians):
+  genuine 28.0 s, bazel-rs before 38.9, after 31.1; bazel-bin identical
+  but for next.js's per-build files. The staging cost remains (open).
 
 ### Performance vs genuine (corpus-rerun4, 2026-12-08/09)
 
@@ -3391,12 +3403,12 @@ bug. What is left is performance and the small parity items:
    against 2.9 GB) and rules_py (3.9 against 3.4 GB) peak at the end of
    analysis phase 1 (the evaluation graph).
 3. **P10, the execution order on a busy pool** (examples-frontend's build
-   38.6 against 26.9 s in the A/B, 1.4×): the critical path's three steps
-   each wait about 2.5 s while 8 slots run off-path npm actions. Compare
-   ordering by remaining critical-path time (or genuine's LIFO hand-off on
-   its `ForkJoinPool`) with the chain-length order on this build (the A/B
-   recipe and profiles are in `/tmp/opencode/w/corpus-rerun5/ab`); check
-   that C++ builds (bazel-gazelle's P2 case) do not lose.
+   38.6 against 26.9 s in the A/B, 1.4×): the order is improved
+   (p10-ready-order: 38.9 → 31.1 s, genuine 28.0; docs/SCHEDULER.md).
+   Left: input staging of actions with large node_modules input sets
+   (examples-frontend's actions hold their jobs about 1.7× as long as
+   genuine's at about the same process time; the next.js action stages
+   18,360 inputs in 8.7 s, genuine's sandbox setup about 1 s).
 4. **Warm commands without a snapshot** (unchanged): a failed analysis
    (protobuf 10.3 s against the warm server's 0.7; rules_cc, cel-cpp,
    riegeli, bazel-remote 2.3–4.7 s) and `--lockfile_mode=off` (rules_zig

@@ -96,6 +96,9 @@ chain-length order equal to the measured run):
 | **estimated chain time (this change)** | **27.92** | **33.79** | **43.89** | **92.57** | **54.75** |
 | oracle (actual times) | 25.24 | 25.86 | 29.93 | 92.33 | 53.83 |
 
+OpenROAD's `//:openroad` (13,462 actions) is work-bound: chain length
+1,263.5 s, this change 1,263.5, the oracle 1,262.5, global LIFO 1,284.1.
+
 LIFO and hand-off move the next.js chain but starve an extraction that is
 ready from the start, and lose 3–6 s on bazel-gazelle (fully
 work-bound) and rules_kotlin (whose critical path is the longest chain:
@@ -135,6 +138,30 @@ times (24–100 in the five builds). Memory: 20 bytes per action.
 
 The order stays deterministic for a given sequence of completions; it
 depends on the measured times, which the completion order already does.
+
+## Measured
+
+Builds right after a cold `build --nobuild` (the corpus order), `--jobs=8`,
+fresh states, 3 alternating rounds, non-LTO release builds of `main`
+(before) and this change (after); wall (min / median), CPU and peak RSS
+medians:
+
+| build | before | after | genuine |
+|---|---|---|---|
+| examples-frontend `//...` | 37.2 / 38.9 s, 236.6 s CPU, 1,323 MB | 29.7 / 31.1 s, 234.8 s, 1,319 MB | 27.3 / 28.0 s, 271.5 s, 1,418 MB |
+| googletest `//...` | 43.2 / 43.6 s, 239.2 s, 165 MB | 43.6 / 43.9 s, 239.9 s, 160 MB | |
+| bazel-gazelle `//...` | 94.2 / 94.2 s, 965.7 s, 349 MB | 92.6 / 93.8 s, 950.6 s, 356 MB | |
+| rules_kotlin `//...` | 61.8 / 64.7 s, 1,674 s, 1,195 MB | 62.8 / 65.3 s, 1,663 s, 1,189 MB | |
+
+googletest, bazel-gazelle and rules_kotlin are within their runs' spread
+(rules_kotlin's before: 61.8–74.7 s; the replay predicted +0.75 s there,
+0 for the other two). examples-frontend: the gap to genuine 10.9 → 3.1 s. The next.js chain is
+handed on without waiting (`TsProject api` → `pages` 0.0 s), the next.js
+`JsRunBinary` starts at 14.7–16.1 s instead of 20.9–21.4. Every run of
+either binary has the same 215,808 files below `bazel-bin`; any two runs
+differ in the same 18 files below `next.js/.next` (next.js's per-build id,
+its caches and trace: C7), one run also in `pages-manifest.json` (C11);
+stdout differs only in webpack's own "compiled in N ms".
 
 ## Limits
 
