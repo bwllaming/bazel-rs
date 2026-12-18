@@ -18,8 +18,8 @@
 // Modified for native Bazel 9.3 set assignment compatibility; see vendor provenance.
 // Modified for location-aware indexing and `in` (native ctx.toolchains string keys); see vendor provenance.
 // Modified for native Bazel 9.3 `def` argument-binding and duplicate dict key texts; see vendor provenance.
-// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
-// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+// Modified (bazel-rs, mem5): the instances after the first of a `def`/`lambda` without default
+// values share one parameter list (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 //! Instruction implementations.
 
@@ -1469,20 +1469,27 @@ impl InstrNoFlowImpl for InstrDefImpl {
         (pops, def_data, target): &(BcSlotInRange, InstrDefData, BcSlotOut),
     ) -> crate::Result<()> {
         let pop = frame.get_bc_slot_range(*pops);
-        // Modified (bazel-rs, mem5): a function without default values has
-        // one parameter list for all its instances (built at the first).
+        // Modified (bazel-rs, mem5): the instances after the first of a
+        // function without default values share one parameter list (built at
+        // the second); the first builds its own, as before (a top-level `def`
+        // has only that one, which its frozen copy keeps).
         let no_defaults = def_data
             .params
             .params
             .iter()
             .all(|x| !matches!(x.node, ParameterCompiled::Normal(_, _, Some(_))));
-        let parameters = if no_defaults {
+        let later = no_defaults
+            && def_data
+                .info
+                .instantiated
+                .swap(true, std::sync::atomic::Ordering::Relaxed);
+        let parameters = if later {
             if def_data.info.shared_parameters.get().is_none() {
                 let spec = def_parameters_spec::<FrozenValue>(def_data, |_, _, _, _| {
                     unreachable!("a function without default values")
                 })?;
                 // (Another thread's equal list may have been set first.)
-                let _ = def_data.info.shared_parameters.set(spec);
+                let _ = def_data.info.shared_parameters.set(Box::new(spec));
             }
             None
         } else {

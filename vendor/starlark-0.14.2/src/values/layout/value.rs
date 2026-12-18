@@ -20,8 +20,8 @@
 // (including Bazel's `'T' value has no field or method 'x'` text); see vendor
 // provenance.
 // Modified (bazel-rs): `Value::identity_address`; see vendor provenance.
-// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
-// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+// Modified (bazel-rs, mem5): the instances after the first of a `def`/`lambda` without default
+// values share one parameter list (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 // Possible optimisations:
 // Avoid the Box duplication

@@ -538,14 +538,20 @@ Each `def`/`lambda` instance (`InstrDefImpl`) builds its own `ParametersSpec`. T
 280-byte `DefGen` (the spec alone is 120 bytes). In total that is ~550 bytes per closure, 8× a small dict. The
 spec differs between instances only by default values, which are evaluated afresh for each instance.
 
-**Change: one parameter list per function without default values.** When no parameter of a `def`/`lambda` has a
-default value, every instance has the same parameter list. The first instance builds it (with the same builder
-calls, now one function `def_parameters_spec` used by both paths) into its `DefInfo` (`shared_parameters`, a
-`OnceLock`: frozen code is shared between threads). Later instances refer to it: `DefGen::own_parameters` is `None`,
-and the field is a `Box` otherwise, so the inline struct shrinks by 112 bytes. All readers go through
-`DefGen::parameters()`. A frozen `def` gets its own copy when it is frozen (frozen functions are few), so frozen
-values and the pagable serialization stay self-contained. Functions with default values build their list per
-instance as before.
+**Change: one parameter list per function without default values, shared by its later instances.** When no
+parameter of a `def`/`lambda` has a default value, every instance has the same parameter list:
+
+- The first instance builds its own list, as before. `DefInfo::instantiated` (an `AtomicBool`) is set.
+- The second instance builds the list once into the function's `DefInfo` (`shared_parameters`, a `OnceLock`, since
+  frozen code is shared between threads). It uses the same builder calls, now one function `def_parameters_spec`
+  used by both paths.
+- Later instances refer to it: `DefGen::own_parameters` is `None`. The field is a `Box` otherwise, so the inline
+  struct shrinks by 112 bytes. All readers go through `DefGen::parameters()`.
+
+A function made once keeps one list, as main did. That includes top-level `def`s, which are most functions of a big
+repository. A function made many times keeps one extra. A frozen `def` made from a later instance gets its own copy
+when it is frozen, so frozen values and the pagable serialization stay self-contained. Functions with default values
+build their list per instance as before.
 
 Soundness:
 
@@ -555,6 +561,9 @@ Soundness:
   list lives as long as any instance.
 - Binding, error texts, `repr`, documentation and `PortableDef` read the same list as before.
 - Nothing observable changes except memory and time.
+
+The first version had every instance share the list, including the first. That left a top-level `def` with two
+copies: the cell and its frozen copy, about 470 bytes more per `def` (review follow-up).
 
 **Measured.** Fast (non-LTO) builds of main b4e380c1 and the branch, `build --nobuild --keep_going //...`,
 alternating rounds. Every run uses a new workspace path (its worktree state removed: module extensions evaluated)
@@ -591,10 +600,14 @@ The first run of a project at that path, whichever binary runs it, observes more
 OpenROAD +57). Its prints also differ: protobuf's rules_jvm_external DEBUG lines are printed only when that
 repository is fetched for the path. So the comparisons start from the second run. `tests/starlark_closures.rs`:
 
-- binding errors are Bazel's texts for a closure's first instance, a later instance and a frozen one; the same test
-  passes on main;
-- four threads race the first instance;
-- a closure takes less than 260 bytes of heap (main 304, branch 192).
+- binding errors are Bazel's texts (main's) for a closure's first instance (its own list), a later instance (the
+  shared one) and a frozen one (a copy);
+- a top-level `def` holds its own list and leaves the shared cell empty;
+- four threads race the first instances;
+- a later closure takes less than 260 bytes of heap (main 304, branch 192) and under 64 bytes of small allocations
+  besides (branch 8; its own list was ~250);
+- a top-level `def` without default values holds the same small allocations as one with a default (one list each;
+  with two lists it held 474 bytes more).
 
 The vendored crate's own lib tests, run in isolation as before, give 975 passed on main and on the branch. The same
 `test_tabs_fail` fails on both (bazel-rs's lexer accepts tabs).

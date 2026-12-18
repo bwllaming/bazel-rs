@@ -21,8 +21,8 @@
 // Modified (bazel-rs): portable `def` and `lambda` values ([`PortableDef`]: a frozen
 // function taken apart and instantiated again from its module's compiled code in
 // another process, the analysis snapshot's Args `map_each`); see vendor provenance.
-// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
-// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+// Modified (bazel-rs, mem5): the instances after the first of a `def`/`lambda` without default
+// values share one parameter list (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 //! Implementation of `def`.
 
@@ -390,13 +390,18 @@ pub(crate) struct DefInfo {
     /// Only needed for debugger evaluation.
     pub(crate) globals: FrozenAnyValue<Globals>,
     /// Modified (bazel-rs, mem5): the parameter list of a `def` or `lambda`
-    /// none of whose parameters has a default value, built at its first
-    /// instance (`InstrDefImpl`, as each instance built its own before):
-    /// every instance shares it ([`DefGen::parameters`]). Not saved by the
-    /// pagable serialization (a frozen `def` holds its own list).
+    /// none of whose parameters has a default value, built at its second
+    /// instance (`InstrDefImpl`; the first builds its own, as each instance
+    /// did before): the later instances share it ([`DefGen::parameters`]).
+    /// A function made once (a top-level `def`) never fills it. Not saved by
+    /// the pagable serialization (a frozen `def` holds its own list).
     #[derivative(Debug = "ignore")]
     #[starlark_pagable(skip)]
-    pub(crate) shared_parameters: std::sync::OnceLock<ParametersSpec<FrozenValue>>,
+    pub(crate) shared_parameters: std::sync::OnceLock<Box<ParametersSpec<FrozenValue>>>,
+    /// Modified (bazel-rs, mem5): an instance was made (`InstrDefImpl`).
+    #[derivative(Debug = "ignore")]
+    #[starlark_pagable(skip)]
+    pub(crate) instantiated: std::sync::atomic::AtomicBool,
 }
 
 impl DefInfo {
@@ -422,6 +427,7 @@ impl DefInfo {
             inline_def_body: None,
             globals,
             shared_parameters: std::sync::OnceLock::new(),
+            instantiated: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -552,6 +558,7 @@ impl Compiler<'_, '_, '_, '_> {
             stmt_compile_context: self.compile_context(return_type.is_some()),
             globals: self.globals,
             shared_parameters: std::sync::OnceLock::new(),
+            instantiated: std::sync::atomic::AtomicBool::new(false),
         });
         // Modified (bazel-rs): kept with the module ([`ModuleDefInfos`]).
         self.eval.module_env.def_infos.0.borrow_mut().push(info);
@@ -579,7 +586,7 @@ impl Compiler<'_, '_, '_, '_> {
 pub(crate) struct DefGen<V> {
     /// The parameters, **kwargs etc including defaults (which are evaluated
     /// afresh each time). Modified (bazel-rs, mem5): `None` for an instance
-    /// of a function without default values, which shares
+    /// after the first of a function without default values, which shares
     /// `DefInfo::shared_parameters` ([`Self::parameters`]); boxed (a closure
     /// made in a loop is mostly this struct).
     own_parameters: Option<Box<ParametersSpec<V>>>,
@@ -659,7 +666,7 @@ starlark_complex_values!(Def);
 
 impl<'v> Def<'v> {
     /// `parameters`: `None` shares `stmt`'s `DefInfo::shared_parameters`
-    /// (set).
+    /// (set: a later instance of a function without default values).
     pub(crate) fn new(
         parameters: Option<ParametersSpec<Value<'v>>>,
         parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
@@ -692,13 +699,12 @@ impl<'v> Freeze for Def<'v> {
         // A frozen `def` holds its own list (as before; frozen ones are few).
         let parameters = match self.own_parameters {
             Some(own) => own.freeze(freezer)?,
-            None => Box::new(
-                self.def_info
-                    .shared_parameters
-                    .get()
-                    .expect("an instance without its own parameters shares its DefInfo's")
-                    .clone(),
-            ),
+            None => self
+                .def_info
+                .shared_parameters
+                .get()
+                .expect("an instance without its own parameters shares its DefInfo's")
+                .clone(),
         };
         let parameter_types = self.parameter_types.freeze(freezer)?;
         let return_type = self.return_type.freeze(freezer)?;
@@ -1350,6 +1356,22 @@ pub struct DefDocumentation<'v> {
     /// The parameter names as written (`*args`/`**kwargs` without stars;
     /// the parameter list names them generically), in parameter order.
     pub parameter_names: Vec<String>,
+}
+
+/// Modified (bazel-rs, mem5): the parameter lists of the `def` or `lambda`
+/// `value`: whether it holds its own (`false`: an instance after the first of
+/// a function without default values, sharing its function's), and whether
+/// its function's shared list was built; `None` for any other value.
+#[doc(hidden)]
+pub fn def_parameter_lists(value: Value) -> Option<(bool, bool)> {
+    let (own, info) = match value.downcast_ref::<Def>() {
+        Some(def) => (def.own_parameters.is_some(), def.def_info),
+        None => {
+            let def = value.downcast_ref::<FrozenDef>()?;
+            (def.own_parameters.is_some(), def.def_info)
+        }
+    };
+    Some((own, info.shared_parameters.get().is_some()))
 }
 
 /// Modified (bazel-rs): the [`DefDocumentation`] of a `def` or `lambda`

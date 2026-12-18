@@ -1,13 +1,80 @@
 //! Closures share their parameter list (docs/MEMORY.md "A module extension's
 //! closures (mem5)", docs/STARLARK_VENDOR.md "Shared parameter lists of
-//! closures"): every instance of a `def`/`lambda` without default values binds
-//! its arguments with one list, built at its first instance. Binding, error
-//! texts and frozen closures stay what each instance's own list gave, and a
-//! closure made in a loop takes a fraction of the heap it took.
+//! closures"): the first instance of a `def`/`lambda` without default values
+//! builds its own list, as every instance did before; the later ones bind with
+//! one list, built at the second. Binding, error texts and frozen closures
+//! stay what each instance's own list gave, a top-level `def` keeps one list,
+//! and a closure made in a loop takes a fraction of the memory it took.
 
 use starlark::environment::{FrozenModule, Globals, Module};
-use starlark::eval::Evaluator;
+use starlark::eval::{Evaluator, def_parameter_lists};
 use starlark::syntax::{AstModule, Dialect};
+
+// The unsafe allowance is the allocator shim std::alloc's API requires.
+#[allow(unsafe_code)]
+mod allocations {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// The bytes of small allocations (below 512 bytes: a parameter list's,
+    /// a closure's captured values; the heap's chunks start at 512) this
+    /// thread made and did not free (counted per thread: the tests run in
+    /// parallel).
+    struct ThreadCounting;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn count(size: usize, delta: isize) {
+        if size < 512 {
+            let _ = LIVE.try_with(|live| live.set(live.get() + delta));
+        }
+    }
+
+    // SAFETY: every call is forwarded to `System`; the counter only adds.
+    unsafe impl GlobalAlloc for ThreadCounting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                count(layout.size(), layout.size() as isize);
+            }
+            pointer
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let pointer = unsafe { System.alloc_zeroed(layout) };
+            if !pointer.is_null() {
+                count(layout.size(), layout.size() as isize);
+            }
+            pointer
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            let moved = unsafe { System.realloc(pointer, layout, size) };
+            if !moved.is_null() {
+                count(layout.size(), -(layout.size() as isize));
+                count(size, size as isize);
+            }
+            moved
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) };
+            count(layout.size(), -(layout.size() as isize));
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: ThreadCounting = ThreadCounting;
+
+    /// The bytes of small allocations this thread holds.
+    pub fn live() -> isize {
+        LIVE.with(Cell::get)
+    }
+}
+
+use allocations::live;
 
 const FACTORIES: &str = r#"
 def member_of(r):
@@ -23,6 +90,9 @@ def named(a, *, b):
 
 def defaulted(d):
     return lambda t, u = d: (t, u)
+
+def top(t):
+    return t
 
 def loop(n):
     for i in range(n):
@@ -50,6 +120,20 @@ fn frozen(source: &str) -> FrozenModule {
     })
 }
 
+/// Make `names` of `from` globals of `module`.
+fn import(module: &Module, from: &FrozenModule, names: &[&str]) {
+    for name in names {
+        let value = from.get(name).unwrap();
+        module.set(name, module.heap().access_owned_frozen_value(&value));
+    }
+}
+
+/// The parameter lists of global `name` of `module`: whether it holds its own
+/// and whether its function's shared list was built.
+fn lists(module: &Module, name: &str) -> (bool, bool) {
+    def_parameter_lists(module.get(name).unwrap()).unwrap()
+}
+
 /// The message of calling `callee` with `args` (a Starlark argument list).
 fn call_error(module: &Module, callee: &str, args: &str) -> String {
     let error = eval(module, &format!("{callee}({args})")).expect_err(callee);
@@ -60,6 +144,8 @@ fn call_error(module: &Module, callee: &str, args: &str) -> String {
         .unwrap_or_else(|| panic!("{error}"))
         .to_owned()
 }
+
+const NAMES: [&str; 6] = ["member_of", "mkmethod", "named", "defaulted", "top", "loop"];
 
 #[test]
 fn instances_without_defaults_bind_as_their_own_list_would() {
@@ -88,14 +174,7 @@ d2 = defaulted(2)
 }
 
 #[test]
-fn binding_errors_are_the_same_for_every_instance_and_when_frozen() {
-    let factories = frozen(&format!(
-        "{FACTORIES}
-kept = member_of([0])
-kept_named = named(1, b = 2)
-kept_method = mkmethod('o', lambda s: s)
-"
-    ));
+fn binding_errors_are_the_same_for_the_first_a_later_and_a_frozen_instance() {
     // (factory, arguments, Bazel's StarlarkFunction binding text)
     let cases = [
         (
@@ -130,35 +209,53 @@ kept_method = mkmethod('o', lambda s: s)
         ),
     ];
     for (factory, args, message) in cases {
-        let kept = match factory {
-            "member_of([0])" => "kept",
-            "named(1, b = 2)" => "kept_named",
-            _ => "kept_method",
-        };
+        // Compiled afresh: no instance of its closures exists yet.
+        let factories = frozen(FACTORIES);
         Module::with_temp_heap(|module| {
-            for name in [
-                "member_of",
-                "named",
-                "mkmethod",
-                "kept",
-                "kept_named",
-                "kept_method",
-            ] {
-                let value = factories.get(name).unwrap();
-                module.set(name, module.heap().access_owned_frozen_value(&value));
-            }
-            // The first instance builds the shared list, a later one uses it.
+            import(&module, &factories, &NAMES);
             eval(&module, &format!("first = {factory}")).unwrap();
-            eval(&module, "[member_of(i) for i in range(10)]").unwrap();
+            // Its own list, as every instance had; nothing shared yet.
+            assert_eq!(lists(&module, "first"), (true, false), "{factory}: first");
+            eval(&module, &format!("[{factory} for _ in range(3)]")).unwrap();
             eval(&module, &format!("later = {factory}")).unwrap();
+            assert_eq!(lists(&module, "later"), (false, true), "{factory}: later");
+            assert_eq!(lists(&module, "first"), (true, true), "{factory}: first");
             let first = call_error(&module, "first", args);
             let later = call_error(&module, "later", args);
-            let frozen = call_error(&module, kept, args);
             assert_eq!(first, format!("error: {message}"), "{factory}({args})");
             assert_eq!(first, later, "{factory}({args})");
-            assert_eq!(first, frozen, "{factory}({args})");
+        });
+        // Frozen after the first: a later instance frozen with its own copy.
+        let kept = Module::with_temp_heap(|module| {
+            import(&module, &factories, &NAMES);
+            eval(&module, &format!("kept = {factory}")).unwrap();
+            assert_eq!(lists(&module, "kept"), (false, true), "{factory}: kept");
+            module.freeze().unwrap()
+        });
+        Module::with_temp_heap(|module| {
+            import(&module, &kept, &["kept"]);
+            assert_eq!(
+                lists(&module, "kept"),
+                (true, true),
+                "{factory}: frozen kept"
+            );
+            let frozen = call_error(&module, "kept", args);
+            assert_eq!(frozen, format!("error: {message}"), "{factory}({args})");
         });
     }
+    // A top-level `def` is its function's only instance: its own list, as
+    // before, and no shared one.
+    let factories = frozen(FACTORIES);
+    Module::with_temp_heap(|module| {
+        import(&module, &factories, &NAMES);
+        for name in NAMES {
+            assert_eq!(lists(&module, name), (true, false), "{name}");
+        }
+        assert_eq!(
+            call_error(&module, "top", ""),
+            "error: top() missing 1 required positional argument: t"
+        );
+    });
 }
 
 #[test]
@@ -190,21 +287,52 @@ fn closures_made_on_many_threads_share_one_list() {
     });
 }
 
-/// The heap a closure made in a loop takes (its instance and captured cell;
-/// it was ~320 bytes with its own list inline and the list's allocations
-/// besides).
+/// The memory a closure made in a loop takes: its instance and captured cell
+/// on the heap (~304 bytes with its own list inline before) and almost nothing
+/// besides (its own list's small allocations were ~250 bytes more).
 #[test]
-fn a_closure_takes_less_heap_than_its_own_parameter_list_did() {
+fn a_later_closure_takes_little_heap_and_no_list_of_its_own() {
     let factories = frozen(FACTORIES);
     Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
         let heap = module.heap();
-        let used = || heap.allocated_bytes() - heap.available_bytes();
-        let before = used();
-        let count = 20_000;
         let lp = heap.access_owned_frozen_value(&factories.get("loop").unwrap());
+        let count = 20_000;
+        let used = || heap.allocated_bytes() - heap.available_bytes();
+        let (heap_before, live_before) = (used(), live());
         eval.eval_function(lp, &[heap.alloc(count)], &[]).unwrap();
-        let each = (used() - before) / count as usize;
-        assert!(each < 260, "{each} bytes per closure");
+        let on_heap = (used() - heap_before) / count as usize;
+        let outside = (live() - live_before) / count as isize;
+        assert!(on_heap < 260, "{on_heap} heap bytes per closure");
+        assert!(outside < 64, "{outside} bytes per closure outside the heap");
     });
+}
+
+/// A top-level `def` without default values keeps one parameter list, as one
+/// with a default value does: their small allocations are the same (a second,
+/// shared list would add ~470 bytes per `def`).
+#[test]
+fn a_top_level_def_keeps_one_parameter_list() {
+    let defs = |default: &str| -> String {
+        (0..200)
+            .map(|i| format!("def f{i}(alpha, beta, gamma{default}):\n    return alpha\n"))
+            .collect()
+    };
+    let held = |source: String| -> isize {
+        let before = live();
+        let module = frozen(&source);
+        let held = live() - before;
+        drop(module);
+        held
+    };
+    // Warm (interned names, thread-local caches) before measuring.
+    held(defs(""));
+    let without = held(defs(""));
+    let with = held(defs(" = None"));
+    let extra = (without - with) / 200;
+    assert!(
+        extra < 64,
+        "a def without default values holds {extra} bytes more than one with a default \
+         ({without} against {with} bytes for 200)"
+    );
 }

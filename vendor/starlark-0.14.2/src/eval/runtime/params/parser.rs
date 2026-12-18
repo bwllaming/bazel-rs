@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 
-// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
-// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+// Modified (bazel-rs, mem5): the instances after the first of a `def`/`lambda` without default
+// values share one parameter list (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 use std::slice;
 

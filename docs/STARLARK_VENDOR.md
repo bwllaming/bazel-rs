@@ -776,19 +776,37 @@ extension, docs/MEMORY.md "A module extension's closures (mem5)"). Upstream buil
 `ParametersSpec` in full (`InstrDefImpl`): the function name, the parameter kinds, a `String` per parameter name
 and a name→index table, inline in the 280-byte `DefGen`. Together that is about 550 bytes per closure.
 
-When no parameter has a default value, the list is the same for every instance. `src/eval/compiler/def.rs`
-therefore adds `DefInfo::shared_parameters`, a `OnceLock<ParametersSpec<FrozenValue>>` skipped by the pagable
-serialization. `src/eval/bc/instr_impl.rs` builds the list there at the first instance, through
-`def_parameters_spec`, which is the former inline loop with the default values supplied by a callback. Later
-instances store `own_parameters: None`. A function with default values still builds its own list per instance
-(boxed now, so the inline struct is 112 bytes smaller). Every reader uses `DefGen::parameters()`, and
-`FrozenDef::frozen_parameters()` for `PortableDef`:
+When no parameter has a default value, the list is the same for every instance, so `src/eval/compiler/def.rs` adds
+two `DefInfo` fields, both skipped by the pagable serialization:
 
-- `src/eval/compiler/def.rs` (binding, documentation, optimize-on-freeze, `def_documentation`);
-- `src/eval/compiler/call.rs` (inlining);
-- `src/values/layout/value.rs` (`Value::parameters_spec`);
-- `src/eval/runtime/params/parser.rs` (a test).
+- `instantiated`, an `AtomicBool`;
+- `shared_parameters`, a `OnceLock<Box<ParametersSpec<FrozenValue>>>`.
 
-Freezing gives a frozen `def` its own copy, so a frozen function never depends on the `DefInfo`'s cell. A
-closure made in a loop takes about 190 bytes, and making one takes a third of the time. The provenance records
-the five files' hashes (`call.rs` and `parser.rs` newly).
+`src/eval/bc/instr_impl.rs` lets the first instance build its own list, as every instance did before: its
+`instantiated.swap(true)` returned `false`. Each later instance stores `own_parameters: None` and shares the list.
+The second instance builds that list through `def_parameters_spec`, which is the former inline loop with the default
+values supplied by a callback.
+
+A function made once keeps one list, the way main does. A top-level `def`, for example, never fills the cell, and its
+frozen copy keeps the first instance's list. A function made many times keeps one extra list. A function with
+default values still builds its own list for every instance. That list is boxed now, so the inline struct is
+112 bytes smaller.
+
+Every reader uses `DefGen::parameters()`; `PortableDef` uses `FrozenDef::frozen_parameters()`:
+
+- `src/eval/compiler/def.rs`: binding, documentation, optimize-on-freeze, `def_documentation`;
+- `src/eval/compiler/call.rs`: inlining;
+- `src/values/layout/value.rs`: `Value::parameters_spec`;
+- `src/eval/runtime/params/parser.rs`: a test.
+
+Freezing a later instance gives the frozen `def` a copy of the shared list, so a frozen function never depends on
+the `DefInfo`'s cell. `def_parameter_lists(value)`, hidden and re-exported in `src/eval.rs`, reports whether a
+function value holds its own list and whether its function's shared list was built; bazel-rs's tests use it.
+
+Measured:
+
+- A closure made in a loop takes about 190 bytes, and making one takes a third of the time.
+- A top-level `def`'s small allocations are main's plus the 120-byte box of its list. Its slot in the frozen heap
+  is 96 bytes smaller (`tests/starlark_closures.rs`).
+
+The provenance records the six files' hashes; `call.rs` and `parser.rs` are newly listed.

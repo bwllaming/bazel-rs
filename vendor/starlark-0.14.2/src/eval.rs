@@ -49,6 +49,8 @@ pub use compiler::def::def_module_is;
 pub use compiler::def::def_same_code;
 pub use compiler::def::DefDocumentation;
 pub use compiler::def::def_documentation;
+// Modified (bazel-rs, mem5): shared parameter lists (compiler::def).
+pub use compiler::def::def_parameter_lists;
 pub use runtime::profile::data::ProfileData;
 pub use runtime::profile::mode::ProfileMode;
 pub use soft_error::SoftErrorHandler;
