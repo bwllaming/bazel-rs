@@ -124,24 +124,11 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(sample, [f"f{i:04d}" for i in range(0, 1000, 100)])
         self.assertEqual(oc.sample_paths(["b", "a"], 10), ["a", "b"])
 
-    def test_normalize_manifest_keeps_generated_exec_paths_only(self):
-        key1, key2 = "1" * 64, "2" * 64
-        genuine = (b"_main/x /g/ob/execroot/_main/bazel-out/k8-fastbuild/bin/x\n"
-                   b"_main/s /g/ws/s\n"
-                   b"_repo_mapping /g/ob/execroot/_main/bazel-out/k8-fastbuild/bin/x.repo_mapping\n")
-        native = (b"_repo_mapping /r/cache/worktrees/w-1/execroot/_main/bazel-out/k8-fastbuild/bin/x.repo_mapping\n"
-                  b"_main/s /r/ws/s\n"
-                  b"_main/x /r/cache/worktrees/w-1/execroot/_main/bazel-out/k8-fastbuild/bin/x\n")
-        older = (b"_repo_mapping /r/cache/actions/" + key1.encode() + b"/outputs/bazel-out/k8-fastbuild/bin/x.repo_mapping\n"
-                 b"_main/s /r/ws/s\n"
-                 b"_main/x /r/cache/actions/" + key2.encode() + b"/outputs/bazel-out/k8-fastbuild/bin/x\n")
-        self.assertEqual(oc.normalize_manifest(genuine), oc.normalize_manifest(native))
-        # Targets in action entries (bazel-rs before B101): a difference.
-        self.assertNotEqual(oc.normalize_manifest(genuine), oc.normalize_manifest(older))
-        # Another exec path, another runfiles path: different.
-        moved = native.replace(b"bin/x\n", b"bin/y\n")
-        self.assertNotEqual(oc.normalize_manifest(genuine), oc.normalize_manifest(moved))
-        self.assertNotEqual(oc.normalize_manifest(genuine), oc.normalize_manifest(b"_main/y /p\n"))
+    def test_normalize_manifest_drops_targets(self):
+        a = b"_main/x /g/execroot/bin/x\n_repo_mapping /g/execroot/bin/x.repo_mapping\n"
+        b = b"_repo_mapping /r/cache/actions/1/x.repo_mapping\n_main/x /r/cache/actions/2/x\n"
+        self.assertEqual(oc.normalize_manifest(a), oc.normalize_manifest(b))
+        self.assertNotEqual(oc.normalize_manifest(a), oc.normalize_manifest(b"_main/y /p\n"))
 
     def test_params_files_pattern(self):
         self.assertTrue(oc.PARAMS_RE.search("pkg/libx.so-2.params"))

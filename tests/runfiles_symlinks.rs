@@ -56,9 +56,8 @@ impl Workspace {
 fn normalize(text: &str, workspace: &str, cache: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    // `<cache>/tests/work/<key>-<pid>/execroot`,
-    // `<cache>/actions/<key>/outputs` and the output tree
-    // `<cache>/worktrees/<name>/execroot/_main` (B101: `run` starts there).
+    // `<cache>/tests/work/<key>-<pid>/execroot` and
+    // `<cache>/actions/<key>/outputs`.
     while let Some(at) = rest.find(cache) {
         out.push_str(&rest[..at]);
         let after = &rest[at + cache.len()..];
@@ -71,7 +70,6 @@ fn normalize(text: &str, workspace: &str, cache: &str) -> String {
         };
         match skip(after, "/tests/work/", "/execroot")
             .or_else(|| skip(after, "/actions/", "/outputs"))
-            .or_else(|| skip(after, "/worktrees/", "/execroot/_main"))
         {
             Some(length) => {
                 out.push_str("EXECROOT");

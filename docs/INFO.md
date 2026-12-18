@@ -117,18 +117,6 @@ cache never relink each other's (docs/WORKTREES.md):
 `bazel-rs clean` empties the output tree (docs/COMMANDS.md); the next build
 links it again from the shared action cache.
 
-The output tree is also where runfiles manifests name generated files and
-where `run` starts its program (B101, docs/RUNFILES_SHARED_TREE.md), as
-genuine's manifests and `run` use `<output_base>/execroot/_main`. Linking
-into it takes the tree's **publication lock** (`<state>/execroot.lock`,
-exclusive): one command of the workspace links at a time (a note after a
-second of waiting: `bazel-rs: waiting for another command of this workspace
-to finish linking its output tree (…)`), and `run` links its own outputs once
-more right before it execs and keeps the lock until the exec closes it, so
-no other command of the workspace relinks them in between — genuine's
-server runs one command per output base. A program keeps running after the
-exec; a later build of the workspace relinks what it changed, as in genuine.
-
 An entry that already links the same output costs one `lstat`/`readlink`;
 anything else at the path is replaced by renaming a temporary link over it;
 a directory link of an earlier build is never written through. Entries of

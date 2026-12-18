@@ -84,15 +84,9 @@ files and runfiles may use them (N23a failed explicitly).
   Targets are absolute: workspace source files, the external repository's
   source directory (Bazel: `<output_base>/external/<repo>/...`; native: the
   repository's native root, e.g. a `local_path_override` directory) and
-  generated files at their exec path in the execution root (Bazel:
-  `<output_base>/execroot/_main/bazel-out/<cfg>/bin/...`; native since B101:
-  `<state>/execroot/_main/bazel-out/<cfg>/bin/...`, the workspace's output
-  tree, docs/INFO.md and docs/RUNFILES_SHARED_TREE.md — byte-identical to
-  genuine's lines but for the output base). The manifest key frames those
-  targets (`runfiles-manifest-x1`), not the producers' entries: a manifest
-  changes only with its mapping, and it is per workspace (the targets name
-  its state directory) — and so is every tree, whose key frames its
-  manifest's entry.
+  generated files at their published path (Bazel:
+  `<execroot>/bazel-out/<cfg>/bin/...`; native:
+  `<cache>/actions/<key>/outputs/bazel-out/<cfg>/bin/...`).
 * `<exe>.repo_mapping` (RepoMappingManifestAction.newDeterministicWriter,
   :191-278): `source,apparent,target` lines for the repositories of the
   packages the target transitively depends on, sorted by canonical name,
@@ -134,15 +128,10 @@ Native outputs live in per-action cache entries, so the tree node's entry
 `<cache>/actions/<key>/outputs/` holds `bazel-out/<cfg>/bin/<pkg>/<name>.runfiles/`
 (the tree) **and the executable itself at `bazel-out/<cfg>/bin/<pkg>/<name>`,
 a hardlink of the executable's content-addressed blob** (one inode with the
-published executable, N36). Started through that path,
+published executable, N36). Started through that path (as `run` does),
 `$0.runfiles`, `realpath($0)` and `/proc/self/exe` (Go's `os.Executable()`,
-canonicalizing runfiles libraries) all resolve next to the tree (a symlink
-would make the canonical path leave the tree entry). Since B101 `run`
-starts the executable in the workspace's output tree instead
-(`<state>/execroot/_main/<exec path>`, a hardlink of the same inode, with
-`<name>.runfiles` linking the tree entry's directory beside it), where the
-other outputs are beside it as in Bazel's `bazel-out`; the sibling remains
-the fallback (docs/RUNFILES_SHARED_TREE.md). The tree nodes key the absolute paths their
+canonicalizing runfiles libraries) all resolve next to the tree, like Bazel's
+`bazel-out` (a symlink would make the canonical path leave the tree entry). The runfiles nodes key the absolute paths their
 entries link to, never input contents: a changed source keeps its link (live,
 like Bazel's symlinks into the workspace), a changed generated input has a new
 published path and so a new tree. Cache hits re-check every tree entry, the
@@ -290,9 +279,7 @@ directory of a sandboxed test link straight to the workspace (genuine: via
 runfiles tree links each generated file into its producing action's cache
 entry, so an unresolved symlink made by another action is not beside its
 sibling's resolved path (genuine: one execution root holds both); rules_js
-binaries run with `bazel run` can miss such a package link. B101 phase 1
-starts the program and names manifest targets in the output tree; the tree's
-own links follow in phase 1b (docs/RUNFILES_SHARED_TREE.md).
+binaries run with `bazel run` can miss such a package link.
 
 `bazel run` and `bazel build` already used the output tree's runfiles tree
 (symlinks to published outputs and live sources, above).
@@ -382,17 +369,8 @@ work is a symlink per published runfile and the post-run source check).
 * Command line (RunCommandLine.LinuxFormatter.formatArgv): `[shell, -c,
   "<run_under prefix> <escaped executable> <escaped args attribute> <escaped residue>"]`
   with ShellEscaper quoting; the shell is `--shell_executable` (default
-  `/bin/bash`). The executable is its path in the output tree,
-  `<state>/execroot/_main/<exec path>` (B101, docs/RUNFILES_SHARED_TREE.md:
-  like genuine's execroot, the other outputs, `<exe>.runfiles_manifest` and
-  `<exe>.repo_mapping` are beside it), or the tree entry's executable
-  sibling when the output tree cannot serve it (a hardlink that fell back to
-  a symlink: an `--output_base` on another file system, where B101 is not
-  fixed), or the file target's path. Right before it execs, `run` links its
-  outputs into the output tree again under the tree's publication lock,
-  checks that the tree holds its executable and runfiles (else it fails
-  rather than start another command's program) and keeps the lock until
-  the exec (docs/INFO.md). `--run_under=COMMAND-PREFIX` is put in front as
+  `/bin/bash`). The executable is the sibling next to the runfiles tree (or
+  the file target's path). `--run_under=COMMAND-PREFIX` is put in front as
   given; a label (LabelRunUnder, `--run_under=//pkg:runner OPTIONS`) is
   built too, in the target configuration with its runfiles tree
   (RunCommand.runBuild/ensureRunfilesBuilt; it must be executable:
@@ -407,9 +385,7 @@ work is a symlink per published runfile and the post-run source check).
   support.
 * Environment (getCommandLineInfo, :688-752; makeMutableRunEnvironment,
   :853-860): `BUILD_WORKSPACE_DIRECTORY`, `BUILD_WORKING_DIRECTORY`,
-  `BUILD_EXECROOT` (`<state>/execroot/_main`, genuine's
-  `<output_base>/execroot/_main`; the tree entry's `outputs` directory when
-  `run` starts the tree entry's sibling), `BUILD_ID`
+  `BUILD_EXECROOT` (native: the tree node's `outputs` directory), `BUILD_ID`
   (a random UUID), then `--run_env` (`NAME=VALUE`, `NAME`, `=NAME`;
   Converters.EnvVarsConverter, the parser of `--action_env`,
   crate::action_env::EnvVar), then the target's RunEnvironmentInfo

@@ -484,15 +484,10 @@ running command of this version relies on.
    rename (the check misses and re-executes: a cache miss). `C` registered
    before it used anything, and cannot register during a batch (admission),
    so the cutoff of a batch covers every command that can have used `E`.
-   Entries `C` reaches through others are named by keys: runfiles trees
-   and symlink actions frame the absolute paths their links name (the
-   producers' entries), so the entries their hits link are the ones `C`
-   checked or executed in its graph. A runfiles manifest names no entry
-   since B101: its generated targets are paths in the workspace's output
-   tree, which `C` links from the entries it checked before anything reads
-   them (after its graph; `run` once more before it execs, still registered
-   until it has checked them), and nothing reads a manifest's targets during
-   the graph (docs/RUNFILES_SHARED_TREE.md).
+   Entries `C` reaches through others are named by keys: runfiles
+   transforms and symlink actions frame the absolute paths their links
+   name (the producers' entries), so the entries their hits link are the
+   ones `C` checked or executed in its graph.
    The command that collects at its end keeps what it used itself (its
    start, and the keys it hit while marks were coarse).
 3. *Test result.* As 2, with the test lock, which hits already hold

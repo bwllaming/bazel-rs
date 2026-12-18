@@ -1279,26 +1279,6 @@ pub fn finish(collect: bool) {
     unregister(installed);
 }
 
-/// `finish(false)` for `run`, in two steps around its last publication
-/// (B101, docs/RUNFILES_SHARED_TREE.md): the workspace record and the
-/// marks first, outside the output tree's publication lock; the command
-/// stays registered — its entries protected by the use protocol — until
-/// [`unregister_before_exec`], after the relink of its outputs and their
-/// check, right before the exec.
-pub fn record_uses_before_exec() {
-    if let Some(installed) = INSTALLED.get() {
-        write_workspace_record(installed);
-        flush(installed);
-    }
-}
-
-/// The second step of [`record_uses_before_exec`].
-pub fn unregister_before_exec() {
-    if let Some(installed) = INSTALLED.get() {
-        unregister(installed);
-    }
-}
-
 /// Why a due automatic collection did not run.
 fn skipped_note(installed: &Installed, budget: Option<u64>, reason: &str) {
     let stamp = read_stamp(&installed.cache);

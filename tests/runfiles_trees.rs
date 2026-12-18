@@ -262,19 +262,9 @@ fn single(ws: &Workspace, exec: &str) -> PathBuf {
 /// Normalize native absolute paths: the workspace, published outputs.
 fn normalize(ws: &Workspace, text: &str) -> String {
     let actions = format!("{}/actions/", ws.cache().display());
-    // The output tree (B101: manifests name published outputs there).
-    let worktrees = format!("{}/worktrees/", ws.cache().display());
     let mut out = String::new();
     for line in text.lines() {
         let mut line = line.to_owned();
-        while let Some(start) = line.find(&worktrees) {
-            let rest = &line[start + worktrees.len()..];
-            let end = rest
-                .find("/execroot/_main/")
-                .map(|i| i + "/execroot/_main/".len())
-                .unwrap_or(0);
-            line = format!("{}<OUT>/{}", &line[..start], &rest[end..]);
-        }
         while let Some(start) = line.find(&actions) {
             let rest = &line[start + actions.len()..];
             let end = rest
@@ -1143,23 +1133,8 @@ fn run_executes_the_target_in_its_runfiles_directory() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     let workspace = ws.path().display().to_string();
-    // `$0` and BUILD_EXECROOT are in the output tree (B101); the runfiles
-    // directory is still the tree entry's (phase 1b,
-    // docs/RUNFILES_SHARED_TREE.md), so `$PWD`, bash's physical working
-    // directory, starts with that entry's root.
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stdout = match (stdout.find("\ncwd=/"), stdout.find("/outputs/bazel-out/")) {
-        (Some(start), Some(end)) if start < end && stdout[start..end].contains("/actions/") => {
-            format!(
-                "{}\ncwd={}",
-                &stdout[..start],
-                &stdout[end + "/outputs/".len()..]
-            )
-        }
-        _ => stdout,
-    };
     assert_eq!(
-        stdout,
+        String::from_utf8_lossy(&output.stdout),
         format!(
             "argv0=bazel-out/k8-fastbuild/bin/pkg/b\nargs=fixed x y z\ncwd=bazel-out/k8-fastbuild/bin/pkg/b.runfiles/_main\nBUILD_WORKING_DIRECTORY={workspace}/pkg\nBUILD_WORKSPACE_DIRECTORY={workspace}\nCLIENT_X=1\nFROM_TARGET=yes\nINHERIT_ME=inherited\nRUN_SET=1\npkg\nsym\nmain-data\next-data\nMANIFEST\n_main\n_repo_mapping\next+\nrootsym.txt\nstdin=from-stdin\n"
         )
@@ -1387,18 +1362,13 @@ fn executable_sibling_resolves_proc_self_exe_and_realpath_to_its_runfiles() {
         "{}",
         exe.display()
     );
-    // `run` starts it in the output tree, like genuine's execroot (B101).
-    let info = ws.run(&["info", "execution_root"]);
-    success(&info);
-    let execution_root = PathBuf::from(String::from_utf8_lossy(&info.stdout).trim());
-    assert!(exe.starts_with(&execution_root), "{}", exe.display());
+    assert!(exe.starts_with(ws.cache().join("actions")));
     let runfiles = exe.with_file_name("readlink.runfiles");
     assert_eq!(
         fs::read_to_string(runfiles.join("_main/pkg2/d2.txt")).unwrap(),
         "second-data\n"
     );
-    // One inode: the published executable, its store blob, the output
-    // tree's link and the tree's sibling.
+    // One inode: the published executable, its store blob and the sibling.
     let sibling = fs::symlink_metadata(&exe).unwrap();
     assert!(sibling.is_file());
     let published = published_without_tree(&ws, "bazel-out/k8-fastbuild/bin/pkg2/readlink");

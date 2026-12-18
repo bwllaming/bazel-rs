@@ -392,35 +392,26 @@ fn compiler_dependent(path: &str) -> bool {
         || path.ends_with("/app/app")
 }
 
-/// `<CACHE>/actions/<key>/outputs/` and the output tree
-/// `<CACHE>/worktrees/<name>/execroot/_main/` (B101: manifests name
-/// published outputs there) as `<OUT>/` (runfiles manifests).
+/// `<CACHE>/actions/<key>/outputs/` as `<OUT>/` (runfiles manifests).
 fn output_roots(text: &str) -> String {
-    let mut text = text.to_owned();
-    for (prefix, suffix) in [
-        ("<CACHE>/actions/", "/outputs/"),
-        ("<CACHE>/worktrees/", "/execroot/_main/"),
-    ] {
-        let mut result = String::new();
-        let mut rest = text.as_str();
-        while let Some(start) = rest.find(prefix) {
-            result.push_str(&rest[..start]);
-            let after = &rest[start + prefix.len()..];
-            match after.find(suffix) {
-                Some(end) => {
-                    result.push_str("<OUT>/");
-                    rest = &after[end + suffix.len()..];
-                }
-                None => {
-                    result.push_str(prefix);
-                    rest = after;
-                }
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<CACHE>/actions/") {
+        result.push_str(&rest[..start]);
+        let after = &rest[start + "<CACHE>/actions/".len()..];
+        match after.find("/outputs/") {
+            Some(end) => {
+                result.push_str("<OUT>/");
+                rest = &after[end + "/outputs/".len()..];
+            }
+            None => {
+                result.push_str("<CACHE>/actions/");
+                rest = after;
             }
         }
-        result.push_str(rest);
-        text = result;
     }
-    text
+    result.push_str(rest);
+    result
 }
 
 fn check(name: &str, case: &Value, same_compiler: bool) {

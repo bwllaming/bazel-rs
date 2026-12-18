@@ -187,7 +187,6 @@ tests/fixtures/repository_slots/workspace
 tests/fixtures/rule_cfg_none/workspace
 tests/fixtures/rule_extension/workspace
 tests/fixtures/runfiles_repo_links/workspace
-tests/fixtures/runfiles_shared_tree/workspace
 tests/fixtures/runfiles_symlinks/workspace
 tests/fixtures/runfiles_transitions/workspace
 tests/fixtures/runfiles_tree_tally/workspace

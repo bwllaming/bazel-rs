@@ -90,13 +90,8 @@ layout's one seeds the workspace's own, so no extension is evaluated again.
 * Repositories are reused when their recorded inputs validate against the
   worktree's files (a repository reading `//:seed.txt` that differs on the
   worktree's branch runs again).
-* Actions hit, except every runfiles manifest and tree: a manifest's key
-  frames its targets, which name the workspace's output tree (B101,
-  docs/RUNFILES_SHARED_TREE.md), and a tree's key frames that manifest's
-  entry, so both are per worktree, whatever their runfiles (before B101
-  only those with a source path were: on ~/code 3 of 689 oauth2token
-  actions). On examples-frontend a new worktree runs its 46 manifests and
-  46 trees once.
+* Actions hit, except the runfiles manifests and trees, whose keys hold
+  absolute source paths (on ~/code 3 of 689 oauth2token actions).
 * Tests are `(cached)` when another worktree ran the same key.
 * The analysis snapshot misses once (its own store), then saves and hits.
 * The hidden lockfile is seeded from the main checkout's: reproducible

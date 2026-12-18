@@ -697,27 +697,12 @@ def list_outputs(root, max_depth=48):
     return sorted(out)
 
 
-# A generated file's manifest target: genuine names it below its execution
-# root (`<output_base>/execroot/_main/bazel-out/...`), bazel-rs since B101
-# below its own (`<state>/execroot/_main/bazel-out/...`). An action entry
-# (`actions/<key>/outputs/...`, bazel-rs before B101) is no such target and
-# so a difference: the comparison catches a regression to it.
-GENERATED_TARGET_RE = re.compile(r"/execroot/_main/(bazel-out/.*)$")
-
-
 def normalize_manifest(data):
-    """A runfiles manifest's lines, sorted: each runfiles path with, for a
-    generated file, its exec path (`<OUT>/bazel-out/...`, docs/RUNFILES_SHARED_TREE.md).
-    Other targets (workspace and external repository files) are absolute paths
-    into each tool's own trees, which always differ: dropped."""
+    """A runfiles manifest's runfiles paths (the targets are absolute paths
+    into each tool's own output tree, so they always differ)."""
     keys = []
     for line in data.decode("utf-8", "replace").splitlines():
-        if not line.strip():
-            keys.append(line)
-            continue
-        path, _, target = line.partition(" ")
-        generated = GENERATED_TARGET_RE.search(target)
-        keys.append(f"{path} <OUT>/{generated.group(1)}" if generated else path)
+        keys.append(line.split(" ", 1)[0] if line.strip() else line)
     return "\n".join(sorted(keys)).encode()
 
 

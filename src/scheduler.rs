@@ -636,47 +636,6 @@ impl PlannedAction {
     }
 }
 
-/// The B101 audit (docs/RUNFILES_SHARED_TREE.md): a runfiles manifest
-/// names its generated runfiles in the workspace's output tree, which the
-/// command links after its graph, so an action that read a manifest's
-/// *targets* during the graph would see the previous build's outputs (or
-/// none). `BAZEL_RS_AUDIT_MANIFEST_READERS=1` lists every spawn that takes a
-/// runfiles manifest (`<exe>.runfiles_manifest`, `<exe>.runfiles/MANIFEST`)
-/// as an input, for a corpus or workspace audit; a tool's runfiles are
-/// staged without them (docs/RUNFILES_TREES.md).
-fn audit_manifest_readers(action: &Action) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let enabled = *ENABLED.get_or_init(|| {
-        std::env::var_os("BAZEL_RS_AUDIT_MANIFEST_READERS").is_some_and(|value| value == "1")
-    });
-    if !enabled || action.extra.transform.is_some() || action.write.is_some() {
-        return;
-    }
-    for (_, destination) in action.inputs.iter() {
-        let destination: &Path = destination;
-        let manifest = destination
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.ends_with(".runfiles_manifest")
-                    || (name == "MANIFEST"
-                        && destination
-                            .parent()
-                            .and_then(Path::file_name)
-                            .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.ends_with(".runfiles")))
-            });
-        if manifest {
-            eprintln!(
-                "bazel-rs: audit: action {} ({}) takes the runfiles manifest {} as an input",
-                action.id,
-                action.extra.mnemonic,
-                destination.display()
-            );
-        }
-    }
-}
-
 /// List the groups' source inputs, tree inputs, constant-metadata inputs
 /// and empty files in `action`, after its own (the source inputs after the
 /// first `at.inputs` of its own, [`PlannedAction::groups_at`]).
@@ -1300,7 +1259,6 @@ where
         if !keep_going || node.action.extra.java_compile.is_some() {
             node.action.execution_cancel = Some(Arc::clone(failed));
         }
-        audit_manifest_readers(&node.action);
         let mut result = execute(cache, &node.action, prevalidated)?;
         // The critical path through this action (CriticalPathComputer): a
         // cache hit adds nothing of its own.
