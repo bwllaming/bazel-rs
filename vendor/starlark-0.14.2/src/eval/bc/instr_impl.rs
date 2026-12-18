@@ -18,6 +18,8 @@
 // Modified for native Bazel 9.3 set assignment compatibility; see vendor provenance.
 // Modified for location-aware indexing and `in` (native ctx.toolchains string keys); see vendor provenance.
 // Modified for native Bazel 9.3 `def` argument-binding and duplicate dict key texts; see vendor provenance.
+// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
+// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 //! Instruction implementations.
 
@@ -57,7 +59,9 @@ use crate::eval::compiler::add_span_to_expr_error;
 use crate::eval::compiler::def::Def;
 use crate::eval::compiler::def::FrozenDef;
 use crate::eval::compiler::def::ParameterCompiled;
+use crate::eval::compiler::def::ParameterName;
 use crate::eval::compiler::def::ParametersCompiled;
+use crate::eval::compiler::span::IrSpanned;
 use crate::eval::compiler::expr::get_attr_hashed_bind;
 use crate::eval::compiler::expr::get_attr_hashed_raw;
 use crate::eval::compiler::expr::EvalError;
@@ -1465,59 +1469,50 @@ impl InstrNoFlowImpl for InstrDefImpl {
         (pops, def_data, target): &(BcSlotInRange, InstrDefData, BcSlotOut),
     ) -> crate::Result<()> {
         let pop = frame.get_bc_slot_range(*pops);
-
-        let mut parameters = ParametersSpec::with_capacity(
-            def_data.function_name.clone(),
-            def_data.params.params.len(),
-        );
-        // Modified: Bazel `StarlarkFunction` argument-binding texts.
-        parameters.def_style();
-        let mut parameter_types = Vec::new();
-
-        let mut pop_index = 0;
-
-        for (i, x) in def_data.params.params.iter().enumerate() {
-            let i = i as u32;
-
-            if i == def_data.params.indices.num_positional_only && !x.is_star_or_star_star() {
-                parameters.no_more_positional_only_args();
+        // Modified (bazel-rs, mem5): a function without default values has
+        // one parameter list for all its instances (built at the first).
+        let no_defaults = def_data
+            .params
+            .params
+            .iter()
+            .all(|x| !matches!(x.node, ParameterCompiled::Normal(_, _, Some(_))));
+        let parameters = if no_defaults {
+            if def_data.info.shared_parameters.get().is_none() {
+                let spec = def_parameters_spec::<FrozenValue>(def_data, |_, _, _, _| {
+                    unreachable!("a function without default values")
+                })?;
+                // (Another thread's equal list may have been set first.)
+                let _ = def_data.info.shared_parameters.set(spec);
             }
-
-            if i == def_data.params.indices.num_positional && !x.is_star_or_star_star() {
-                parameters.no_more_positional_args();
-            }
-
-            if let (name, Some(t)) = x.name_ty() {
-                parameter_types.push((LocalSlotId(i), name.name.clone(), t));
-            }
-
-            match &x.node {
-                ParameterCompiled::Normal(n, _, None) => parameters.required(&n.name),
-                ParameterCompiled::Normal(n, ty, Some(v)) => {
-                    assert!(*v == pop_index);
-                    let value = pop[pop_index as usize];
-                    pop_index += 1;
-
-                    if ty.is_some() {
-                        // Check the type of the default
-                        let (_, _, ty_compiled) = parameter_types.last().unwrap();
-                        expr_throw_starlark_result(
-                            ty_compiled.check_type(value, Some(&n.name)),
-                            x.span,
-                            eval,
-                        )
-                        .map_err(EvalException::into_error)?;
-                    }
-                    parameters.defaulted(&n.name, value);
+            None
+        } else {
+            Some(def_parameters_spec(def_data, |x, n, ty, v| {
+                let value = pop[v as usize];
+                if let Some(ty_compiled) = ty {
+                    // Check the type of the default
+                    expr_throw_starlark_result(
+                        ty_compiled.check_type(value, Some(&n.name)),
+                        x.span,
+                        eval,
+                    )
+                    .map_err(EvalException::into_error)?;
                 }
-                ParameterCompiled::Args(_, _) => parameters.args(),
-                ParameterCompiled::KwArgs(_, _) => parameters.kwargs(),
-            };
-        }
+                Ok(value)
+            })?)
+        };
+        let parameter_types = def_data
+            .params
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, x)| match x.name_ty() {
+                (name, Some(t)) => Some((LocalSlotId(i as u32), name.name.clone(), t)),
+                _ => None,
+            })
+            .collect();
         let return_type = def_data.return_type;
-        assert!(pop_index as usize == pop.len());
         let def = eval.heap().alloc(Def::new(
-            parameters.finish(),
+            parameters,
             parameter_types,
             return_type,
             def_data.info,
@@ -1526,6 +1521,54 @@ impl InstrNoFlowImpl for InstrDefImpl {
         frame.set_bc_slot(*target, def);
         Ok(())
     }
+}
+
+/// Modified (bazel-rs, mem5): the parameter list `InstrDefImpl` builds for
+/// `def_data` (as it built it inline before), each default value given by
+/// `default(parameter, name, type, index of the value)` in parameter order.
+fn def_parameters_spec<V>(
+    def_data: &InstrDefData,
+    mut default: impl FnMut(
+        &IrSpanned<ParameterCompiled<u32>>,
+        &ParameterName,
+        Option<TypeCompiled<FrozenValue>>,
+        u32,
+    ) -> crate::Result<V>,
+) -> crate::Result<ParametersSpec<V>> {
+    let mut parameters = ParametersSpec::with_capacity(
+        def_data.function_name.clone(),
+        def_data.params.params.len(),
+    );
+    // Modified: Bazel `StarlarkFunction` argument-binding texts.
+    parameters.def_style();
+
+    let mut pop_index = 0;
+
+    for (i, x) in def_data.params.params.iter().enumerate() {
+        let i = i as u32;
+
+        if i == def_data.params.indices.num_positional_only && !x.is_star_or_star_star() {
+            parameters.no_more_positional_only_args();
+        }
+
+        if i == def_data.params.indices.num_positional && !x.is_star_or_star_star() {
+            parameters.no_more_positional_args();
+        }
+
+        match &x.node {
+            ParameterCompiled::Normal(n, _, None) => parameters.required(&n.name),
+            ParameterCompiled::Normal(n, ty, Some(v)) => {
+                assert!(*v == pop_index);
+                let value = default(x, n, *ty, pop_index)?;
+                pop_index += 1;
+                parameters.defaulted(&n.name, value);
+            }
+            ParameterCompiled::Args(_, _) => parameters.args(),
+            ParameterCompiled::KwArgs(_, _) => parameters.kwargs(),
+        };
+    }
+    assert!(pop_index as usize == def_data.params.count_exprs() as usize);
+    Ok(parameters.finish())
 }
 
 /// A frozen function argument to a call instruction.

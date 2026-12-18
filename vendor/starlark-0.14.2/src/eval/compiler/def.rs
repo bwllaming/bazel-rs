@@ -21,6 +21,8 @@
 // Modified (bazel-rs): portable `def` and `lambda` values ([`PortableDef`]: a frozen
 // function taken apart and instantiated again from its module's compiled code in
 // another process, the analysis snapshot's Args `map_each`); see vendor provenance.
+// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
+// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 //! Implementation of `def`.
 
@@ -387,6 +389,14 @@ pub(crate) struct DefInfo {
     /// Globals captured during function or module creation.
     /// Only needed for debugger evaluation.
     pub(crate) globals: FrozenAnyValue<Globals>,
+    /// Modified (bazel-rs, mem5): the parameter list of a `def` or `lambda`
+    /// none of whose parameters has a default value, built at its first
+    /// instance (`InstrDefImpl`, as each instance built its own before):
+    /// every instance shares it ([`DefGen::parameters`]). Not saved by the
+    /// pagable serialization (a frozen `def` holds its own list).
+    #[derivative(Debug = "ignore")]
+    #[starlark_pagable(skip)]
+    pub(crate) shared_parameters: std::sync::OnceLock<ParametersSpec<FrozenValue>>,
 }
 
 impl DefInfo {
@@ -411,6 +421,7 @@ impl DefInfo {
             stmt_compile_context: StmtCompileContext::default(),
             inline_def_body: None,
             globals,
+            shared_parameters: std::sync::OnceLock::new(),
         }
     }
 }
@@ -540,6 +551,7 @@ impl Compiler<'_, '_, '_, '_> {
             inline_def_body,
             stmt_compile_context: self.compile_context(return_type.is_some()),
             globals: self.globals,
+            shared_parameters: std::sync::OnceLock::new(),
         });
         // Modified (bazel-rs): kept with the module ([`ModuleDefInfos`]).
         self.eval.module_env.def_infos.0.borrow_mut().push(info);
@@ -565,7 +577,12 @@ impl Compiler<'_, '_, '_, '_> {
 )]
 #[derivative(Debug)]
 pub(crate) struct DefGen<V> {
-    pub(crate) parameters: ParametersSpec<V>, // The parameters, **kwargs etc including defaults (which are evaluated afresh each time)
+    /// The parameters, **kwargs etc including defaults (which are evaluated
+    /// afresh each time). Modified (bazel-rs, mem5): `None` for an instance
+    /// of a function without default values, which shares
+    /// `DefInfo::shared_parameters` ([`Self::parameters`]); boxed (a closure
+    /// made in a loop is mostly this struct).
+    own_parameters: Option<Box<ParametersSpec<V>>>,
     /// Indices of parameters, which are captured in nested defs.
     /// This is a copy of `DefInfo.parameter_captures`.
     parameter_captures: FrozenAnyArray<LocalSlotId>,
@@ -641,8 +658,10 @@ pub(crate) type FrozenDef = DefGen<FrozenValue>;
 starlark_complex_values!(Def);
 
 impl<'v> Def<'v> {
+    /// `parameters`: `None` shares `stmt`'s `DefInfo::shared_parameters`
+    /// (set).
     pub(crate) fn new(
-        parameters: ParametersSpec<Value<'v>>,
+        parameters: Option<ParametersSpec<Value<'v>>>,
         parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
         return_type: Option<TypeCompiled<FrozenValue>>,
         stmt: FrozenAnyValue<DefInfo>,
@@ -652,8 +671,9 @@ impl<'v> Def<'v> {
             .parent
             .as_ref()
             .map(|copy| eval.clone_slot_capture(copy, &stmt));
+        debug_assert!(parameters.is_some() || stmt.shared_parameters.get().is_some());
         Ok(eval.heap().alloc(Self {
-            parameters,
+            own_parameters: parameters.map(Box::new),
             parameter_captures: stmt.parameter_captures,
             parameter_types,
             return_type,
@@ -669,13 +689,23 @@ impl<'v> Freeze for Def<'v> {
     type Frozen = FrozenDef;
 
     fn freeze(self, freezer: &Freezer) -> FreezeResult<Self::Frozen> {
-        let parameters = self.parameters.freeze(freezer)?;
+        // A frozen `def` holds its own list (as before; frozen ones are few).
+        let parameters = match self.own_parameters {
+            Some(own) => own.freeze(freezer)?,
+            None => Box::new(
+                self.def_info
+                    .shared_parameters
+                    .get()
+                    .expect("an instance without its own parameters shares its DefInfo's")
+                    .clone(),
+            ),
+        };
         let parameter_types = self.parameter_types.freeze(freezer)?;
         let return_type = self.return_type.freeze(freezer)?;
         let captured = self.captured.try_map(|x| x.freeze(freezer))?;
         let module = AtomicFrozenAnyValueOption::new(self.module.load_relaxed());
         Ok(FrozenDef {
-            parameters,
+            own_parameters: Some(parameters),
             parameter_captures: self.parameter_captures,
             parameter_types,
             return_type,
@@ -718,7 +748,7 @@ where
     }
 
     fn documentation(&self) -> DocItem {
-        let mut parameter_types = vec![Ty::any(); self.parameters.len()];
+        let mut parameter_types = vec![Ty::any(); self.parameters().len()];
         for (idx, _, ty) in &self.parameter_types {
             // Local slot number for parameter is the same as parameter index.
             parameter_types[idx.0 as usize] = ty.as_ty().clone();
@@ -728,7 +758,7 @@ where
 
         let function_docs = DocFunction::from_docstring(
             DocStringKind::Starlark,
-            self.parameters
+            self.parameters()
                 .documentation(parameter_types, HashMap::new()),
             return_type,
             self.def_info.docstring.as_ref().map(String::as_ref),
@@ -744,6 +774,37 @@ where
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> crate::Result<()> {
         // It's hard to come up with a good hash here, but let's at least make an effort.
         self.def_info.name.write_hash(hasher)
+    }
+}
+
+impl<'v, V: ValueLike<'v>> DefGen<V> {
+    /// Modified (bazel-rs, mem5): the parameter list, this instance's own or
+    /// the one its `DefInfo` shares.
+    pub(crate) fn parameters(&self) -> &ParametersSpec<Value<'v>> {
+        match &self.own_parameters {
+            Some(own) => own.as_value(),
+            None => self
+                .def_info
+                .shared_parameters
+                .get()
+                .expect("an instance without its own parameters shares its DefInfo's")
+                .as_value(),
+        }
+    }
+}
+
+impl FrozenDef {
+    /// Modified (bazel-rs, mem5): [`Self::parameters`] with its frozen
+    /// default values.
+    pub(crate) fn frozen_parameters(&self) -> &ParametersSpec<FrozenValue> {
+        match &self.own_parameters {
+            Some(own) => own,
+            None => self
+                .def_info
+                .shared_parameters
+                .get()
+                .expect("an instance without its own parameters shares its DefInfo's"),
+        }
     }
 }
 
@@ -823,7 +884,7 @@ where
                 //   We use `slots` only in `collect_inline`,
                 //   which does not have access to `eval` thus cannot access the frame indirectly.
                 let slots = unsafe { eval.current_frame.locals_mut() };
-                self.parameters.collect_inline(args, slots, eval.heap())?;
+                self.parameters().collect_inline(args, slots, eval.heap())?;
                 self.invoke_raw(me, eval)
             },
         )
@@ -922,7 +983,7 @@ where
     }
 
     pub(crate) fn resolve_arg_name(&self, name: Hashed<&str>) -> ResolvedArgName {
-        self.parameters.resolve_name(name)
+        self.parameters().resolve_name(name)
     }
 
     pub(crate) fn dump_debug(&self) -> String {
@@ -965,12 +1026,12 @@ impl FrozenDef {
                     heap,
                     frozen_heap,
                 },
-                self.parameters.len().try_into().unwrap(),
+                self.parameters().len().try_into().unwrap(),
             ))
             .as_bc(
                 &self.def_info.stmt_compile_context,
                 self.def_info.used,
-                self.parameters.len() as u32,
+                self.parameters().len() as u32,
                 frozen_heap,
             );
 
@@ -1082,7 +1143,7 @@ impl PortableDef<FrozenValue> {
                 def.def_info.name.as_str()
             ));
         }
-        let (function_name, params, indices, def_style) = def.parameters.portable_parts();
+        let (function_name, params, indices, def_style) = def.frozen_parameters().portable_parts();
         if !def_style {
             return Err(format!(
                 "function {} has a native parameter list",
@@ -1222,7 +1283,7 @@ impl<'v> PortableDef<Value<'v>> {
             })
             .collect();
         Ok(heap.alloc(Def {
-            parameters,
+            own_parameters: Some(Box::new(parameters)),
             parameter_captures: info.parameter_captures,
             parameter_types: Vec::new(),
             return_type: None,
@@ -1295,9 +1356,9 @@ pub struct DefDocumentation<'v> {
 /// value; `None` for any other value.
 pub fn def_documentation<'v>(value: Value<'v>) -> Option<DefDocumentation<'v>> {
     let (info, module, count) = if let Some(def) = value.downcast_ref::<FrozenDef>() {
-        (def.def_info, def.module.load_relaxed(), def.parameters.len())
+        (def.def_info, def.module.load_relaxed(), def.parameters().len())
     } else if let Some(def) = value.downcast_ref::<Def>() {
-        (def.def_info, def.module.load_relaxed(), def.parameters.len())
+        (def.def_info, def.module.load_relaxed(), def.parameters().len())
     } else {
         return None;
     };

@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
+// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+
 //! Compile function calls.
 
 use starlark_derive::StarlarkPagable;
@@ -141,7 +144,7 @@ impl CallCompiled {
     ) -> Option<IrSpanned<ExprCompiled>> {
         let fun = fun.as_frozen_def()?;
 
-        if fun.parameters.has_args_or_kwargs() {
+        if fun.parameters().has_args_or_kwargs() {
             // Functions with `*args` or `**kwargs` are not marked safe to inline,
             // but it is safer to also handle it explicitly here.
             return None;
@@ -179,8 +182,8 @@ impl CallCompiled {
         };
 
         args.all_values_generic(expr_to_value, |arguments| {
-            let mut slots = vec![None; fun.parameters.len()];
-            fun.parameters
+            let mut slots = vec![None; fun.parameters().len()];
+            fun.parameters()
                 .collect(arguments.frozen_to_v(), &mut slots, ctx.heap())
                 .ok()?;
 

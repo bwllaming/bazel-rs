@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
+// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
+
 use std::slice;
 
 use starlark_syntax::internal_error;
@@ -181,7 +184,7 @@ mod tests {
             let a = Assert::new();
             let module = a.pass_module(&format!("def f({sig}): pass"));
             let f = module.get("f").unwrap().downcast::<FrozenDef>().unwrap();
-            let parameters_spec = &f.parameters;
+            let parameters_spec = f.parameters();
             assert_eq!(expected, parameters_spec.can_fill_with_args(pos, names));
         }
 

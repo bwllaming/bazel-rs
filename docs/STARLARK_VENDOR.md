@@ -767,3 +767,28 @@ dev-dependencies from crates.io): 975 lib tests pass, 157 doc tests pass
 (17 ignored); `tests::uncategorized::test_tabs_fail` fails as on the
 unmodified tree (973 + that one: bazel-rs's lexer accepts tabs, "Tab
 whitespace parser parity" above). The provenance records the five files' hashes.
+
+## Shared parameter lists of closures (mem5)
+
+A `def` or `lambda` statement builds a function value each time it runs, so a closure factory called in a loop
+builds many (rules_python's PEP 440 parser binds its methods with `mkmethod` lambdas: 2.4 M functions in one module
+extension, docs/MEMORY.md "A module extension's closures (mem5)"). Upstream builds each instance's
+`ParametersSpec` in full (`InstrDefImpl`): the function name, the parameter kinds, a `String` per parameter name
+and a name→index table, inline in the 280-byte `DefGen`. Together that is about 550 bytes per closure.
+
+When no parameter has a default value, the list is the same for every instance. `src/eval/compiler/def.rs`
+therefore adds `DefInfo::shared_parameters`, a `OnceLock<ParametersSpec<FrozenValue>>` skipped by the pagable
+serialization. `src/eval/bc/instr_impl.rs` builds the list there at the first instance, through
+`def_parameters_spec`, which is the former inline loop with the default values supplied by a callback. Later
+instances store `own_parameters: None`. A function with default values still builds its own list per instance
+(boxed now, so the inline struct is 112 bytes smaller). Every reader uses `DefGen::parameters()`, and
+`FrozenDef::frozen_parameters()` for `PortableDef`:
+
+- `src/eval/compiler/def.rs` (binding, documentation, optimize-on-freeze, `def_documentation`);
+- `src/eval/compiler/call.rs` (inlining);
+- `src/values/layout/value.rs` (`Value::parameters_spec`);
+- `src/eval/runtime/params/parser.rs` (a test).
+
+Freezing gives a frozen `def` its own copy, so a frozen function never depends on the `DefInfo`'s cell. A
+closure made in a loop takes about 190 bytes, and making one takes a third of the time. The provenance records
+the five files' hashes (`call.rs` and `parser.rs` newly).

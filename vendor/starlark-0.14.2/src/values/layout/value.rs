@@ -20,6 +20,8 @@
 // (including Bazel's `'T' value has no field or method 'x'` text); see vendor
 // provenance.
 // Modified (bazel-rs): `Value::identity_address`; see vendor provenance.
+// Modified (bazel-rs, mem5): a `def`/`lambda` without default values shares one parameter
+// list among its instances (`DefInfo::shared_parameters`, `DefGen::parameters()`); see vendor provenance.
 
 // Possible optimisations:
 // Avoid the Box duplication
@@ -719,9 +721,9 @@ impl<'v> Value<'v> {
     /// For now it only returns parameter spec for `def` and `lambda`.
     pub fn parameters_spec(self) -> Option<&'v ParametersSpec<Value<'v>>> {
         if let Some(def) = self.downcast_ref::<Def>() {
-            Some(&def.parameters)
+            Some(def.parameters())
         } else if let Some(def) = self.downcast_ref::<FrozenDef>() {
-            Some(def.parameters.as_value())
+            Some(def.parameters())
         } else {
             None
         }
