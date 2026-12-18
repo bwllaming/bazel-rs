@@ -495,3 +495,72 @@ cloned maps ~0.06 GB) coexist with the planning result. The planned actions' gen
 (770, 457 distinct). With `--keep_going` the walk's dependency edges hold full configured-target keys (~0.11 GB on
 rules_py). The snapshot recording's observations (OpenROAD ~0.19 GB at the peak) and the incremental tracker's
 tables (~0.1 GB) are what the save needs. rules_py is still ~0.7 GB above genuine's 3.3 GB, OpenROAD ~0.6 GB.
+
+## A module extension's closures (mem5, rules_python-bzlmod)
+
+rules_python-bzlmod's cold `build --nobuild //...` peaks at 2.6 GB. Genuine Bazel peaks at 1.8–1.9 GB, and at
+1.2 GB with every repository already fetched (docs/OSS_CORPUS.md, corpus-rerun5). The peak is a transient: RSS climbs
+~0.6 GB/s from 3.0 s to 2.56 GB at 7.2 s, then falls to 1.1 GB.
+
+**What it is.** The peak was located in three steps:
+
+- A jemalloc profile every 256 MB of allocation (`lg_prof_interval:28`) peaks at 3.8 GB (scaled). 99% of it sits
+  under `extension_ctx::execute`, the Starlark evaluation of one module extension. 2.8 GB of that is arena chunks of
+  the extension's heap (`alloc_layout_slow`/`new_chunk`). The rest is Rust allocations owned by heap values (dict
+  tables 0.42 GB, lists, strings).
+- Per extension, `@rules_python//python/extensions:python.bzl%python` runs 3.9 s and leaves 2,815 MB of arena
+  chunks. Every other extension stays under 64 MB.
+- The vendored starlark's heap profile (`ProfileMode::HeapAllocated`) of that extension counts 27.0 M allocations
+  and 2.43 GB. The bulk is the PEP 440 version parser (`python/private/version.bzl`), called 76,539 times, plus marker
+  evaluation. It builds a parser struct of bound-method lambdas per parse (`mkmethod`: `lambda *args, **kwargs:
+  method(self, ...)`) and predicate closures per token (`_in`, `_is`). By value type that is 9.9 M dicts, 4.6 M
+  strings, 2.9 M lists, 2.6 M captured cells, 2.4 M functions and 1.0 M tuples. By function, the closure factories
+  `_in`, `_is` and `mkmethod` alone account for 1.2 GB.
+
+It is all garbage, but it stays until the extension's heap is dropped. The vendored starlark collects garbage only
+between a module's top-level statements (`stmt.rs` `possible_gc`). An extension's implementation is one function
+call, so nothing is collected during it. Genuine's JVM collects as the extension runs. Collecting inside a call
+would require every root to be known, including values on Rust stacks, iterators and the embedder's own values. That
+is not a small change.
+
+**Why closures cost so much.** A micro-benchmark runs one extension that creates 1 M objects in a loop (peak RSS,
+heap):
+
+| object | heap | peak RSS |
+|---|---|---|
+| none | 0 | 45–90 MB |
+| `lambda t: t in r` (or the same as a nested `def`) | 527 MB | 606–622 MB |
+| 2-entry dict literal | 63 MB | 137 MB |
+| `struct(a = i, b = i)` | 63 MB | 129 MB |
+
+Each `def`/`lambda` instance (`InstrDefImpl`) builds its own `ParametersSpec`. That means the function name as a
+`String`, the boxed kinds, a `String` per parameter name and a name→index hash table. It is stored inline in the
+280-byte `DefGen` (the spec alone is 120 bytes). In total that is ~550 bytes per closure, 8× a small dict. The
+spec differs between instances only by default values, which are evaluated afresh for each instance.
+
+**Change: one parameter list per function without default values.** When no parameter of a `def`/`lambda` has a
+default value, every instance has the same parameter list. The first instance builds it (with the same builder
+calls, now one function `def_parameters_spec` used by both paths) into its `DefInfo` (`shared_parameters`, a
+`OnceLock`: frozen code is shared between threads). Later instances refer to it: `DefGen::own_parameters` is `None`,
+and the field is a `Box` otherwise, so the inline struct shrinks by 112 bytes. All readers go through
+`DefGen::parameters()`. A frozen `def` gets its own copy when it is frozen (frozen functions are few), so frozen
+values and the pagable serialization stay self-contained. Functions with default values build their list per
+instance as before.
+
+Soundness:
+
+- The list is a pure function of the compiled `def` (its name and parameters, `InstrDefData`). The values in it
+  would be the defaults, and there are none.
+- `DefInfo` lives on the frozen heap that compiled the function, and every instance holds `def_info`, so the shared
+  list lives as long as any instance.
+- Binding, error texts, `repr`, documentation and `PortableDef` read the same list as before.
+- Nothing observable changes except memory and time.
+
+**Measured.** Fast builds, alternating, a new workspace path per run, the filled store:
+
+- micro-benchmark: 1 M lambdas peak 622 → 235 MB, the loop 0.45 → 0.14 s;
+- rules_python-bzlmod: the python extension's heap 2,815 → 1,791 MB and its run 3.9 → 2.9 s; process peak
+  2,561 → 1,554 MB.
+
+The new peak is still that extension (dicts, strings, lists, the remaining 170 bytes of each closure). After it, the
+process stays under ~1.0 GB.
