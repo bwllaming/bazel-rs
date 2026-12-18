@@ -161,7 +161,14 @@ handed on without waiting (`TsProject api` → `pages` 0.0 s), the next.js
 either binary has the same 215,808 files below `bazel-bin`; any two runs
 differ in the same 18 files below `next.js/.next` (next.js's per-build id,
 its caches and trace: C7), one run also in `pages-manifest.json` (C11);
-stdout differs only in webpack's own "compiled in N ms".
+stdout differs only in webpack's own "compiled in N ms". In one state path
+the two binaries' 9,400 action keys differ in 3, as two runs of the same
+binary do (consumers of the `.next` tree); the action dumps
+(`BAZEL_RS_DUMP_ACTIONS`, two state paths) are identical but for the
+state path. googletest in one state path: stdout identical, the dumps
+identical but for the rules_python interpreter repository's tree hash,
+which changes with every fresh fetch of either binary (so do the keys of
+its 53 consumers).
 
 ## Limits
 
