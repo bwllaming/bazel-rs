@@ -91,7 +91,7 @@ chain-length order equal to the measured run):
 | chain length (before) | 33.10 | 39.42 | 43.89 | 92.57 | 54.00 |
 | global LIFO (newest ready first) | 30.85 | 36.85 | 44.24 | 95.56 | 59.68 |
 | hand-off (a finished job takes its best readied consumer) | 31.02 | 36.99 | 44.19 | 95.74 | 54.89 |
-| genuine-like work stealing (own deque LIFO, steal oldest) | 30.46 | 36.91 | 44.21 | 98.98 | — |
+| genuine-like work stealing (own deque LIFO, steal oldest) | 30.46 | 36.91 | 44.21 | 98.98 | 57.75 |
 | chain of per-mnemonic mean times only | 27.13 | 29.55 | 43.93 | 92.67 | 62.70 |
 | **estimated chain time (this change)** | **27.92** | **33.79** | **43.89** | **92.57** | **54.75** |
 | oracle (actual times) | 25.24 | 25.86 | 29.93 | 92.33 | 53.83 |
