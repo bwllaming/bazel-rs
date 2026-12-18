@@ -576,6 +576,16 @@ and the filled store:
 | rules_py, 4 rounds | 20.30 (19.96–21.51); 132.1; 3,758 (3,751–3,794) | 21.06 (19.10–22.74); 137.2; 3,774 (3,767–3,794) |
 | protobuf `//...` (the regression check), 4 rounds | 16.57 (16.39–22.05); 81.2; 2,406 | 16.52 (16.44–20.16); 71.0; 2,401 |
 
+After the review follow-up (main bbc60ed4 against the branch, 3 alternating rounds after a fill):
+
+- rules_python-bzlmod: main 12.79 s (12.59–12.94), CPU 43.2 s, 2,561 MB; branch 11.13 s (10.98–11.89), CPU 37.9 s,
+  1,554 MB;
+- rules_py: main 20.36 s (18.15–20.81), CPU 140.4 s, 3,781 MB; branch 20.92 s (20.73–22.81), CPU 141.0 s, 3,772 MB.
+  The first round after the fill runs 18.2 s on main and 22.8 s on the branch; without it the medians are 20.59 s
+  and 20.83 s.
+
+The rules_python-bzlmod identity check was repeated: main twice and the branch twice, all equal.
+
 Two smaller measurements:
 
 - the micro-benchmark: 1 M lambdas peak 622 → 235 MB, and the loop takes 0.45 → 0.14 s;
