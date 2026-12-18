@@ -1,5 +1,18 @@
 # Runfiles in one shared output tree (B101) — design
 
+> **Status: phase 1 was released in 0.5.21–0.5.23 and reverted in 0.5.24 (B102).**
+> The output tree's `<exe>.runfiles` was a symlink to the runfiles tree's cache
+> entry, so `run` (and `rules_multirun`, through the python bootstrap) handed
+> programs a `RUNFILES_DIR` that is a symlink; `find "$RUNFILES_DIR" …` without
+> `-L` does not descend into a starting-point symlink and found nothing
+> (bwllaming/code's `update_jetgen.sh` in its gazelle job: `jetgen_tool not
+> found`). Bazel's runfiles directories in its `bazel-out` are real
+> directories. The redo must give the output tree real runfiles directories
+> (directories real, entries links: option (e) below) before manifests and
+> `run` point into it again, and its canary must run a whole gazelle-style
+> copy flow.
+
+
 Status: **phase 1 implemented** (manifests, `run`, the publication lock;
 branch `b101-phase1`, §6); phase 1b (runfiles trees in X) and later
 phases are design only. Reviewed by the oracle 2026-12-17 (approve with
