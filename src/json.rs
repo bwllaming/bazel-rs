@@ -62,6 +62,25 @@ const DECODE_MAX_BYTES: usize = 256 * 1024 * 1024;
 const DECODE_MAX_NODES: usize = 250_000;
 const DECODE_MAX_INPUT: usize = 8 * 1024 * 1024;
 
+/// json.decode's ceilings: the fixed 256 MiB weighted / 250,000 nodes,
+/// raised to [`crate::repository_budget::default_ceilings`] (the installed
+/// memory cap) like every host budget: Java's Json.decode bounds neither
+/// (crate::repository_budget).
+fn decode_ceilings() -> (usize, usize) {
+    let (bytes, nodes) = crate::repository_budget::default_ceilings();
+    (bytes.max(DECODE_MAX_BYTES), nodes.max(DECODE_MAX_NODES))
+}
+
+/// The largest json.decode input: 8 MiB, or with an installed memory cap
+/// the input whose eightfold weighted charge fills the decode byte ceiling
+/// when that is larger.
+fn decode_max_input() -> usize {
+    match crate::memory_limit::installed_cap_mb() {
+        Some(_) => (decode_ceilings().0 / 8).max(DECODE_MAX_INPUT),
+        None => DECODE_MAX_INPUT,
+    }
+}
+
 #[derive(Default)]
 struct JsonBudget {
     host: crate::repository_budget::HostBudget,
@@ -82,11 +101,9 @@ struct EncoderWork {
 impl JsonBudget {
     fn for_method(method: Method) -> Self {
         if matches!(method, Method::Decode) {
+            let (bytes, nodes) = decode_ceilings();
             Self {
-                host: crate::repository_budget::HostBudget::with_ceilings(
-                    DECODE_MAX_BYTES,
-                    DECODE_MAX_NODES,
-                ),
+                host: crate::repository_budget::HostBudget::with_ceilings(bytes, nodes),
                 #[cfg(test)]
                 observed: EncoderWork::default(),
             }
@@ -676,7 +693,7 @@ fn decode<'v>(
     byte_strings: bool,
 ) -> Result<Value<'v>> {
     // O(1) effective UTF-8 length check, before scanning or reserving any input.
-    if text.len() > DECODE_MAX_INPUT {
+    if text.len() > decode_max_input() {
         return Err(Error::Resource);
     }
     budget.bytes(text.len())?;

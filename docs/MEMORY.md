@@ -30,6 +30,63 @@ docs/REPOSITORY_WARM_PERF.md), which still let one invocation take 64 GB of the 
 The automatic `--loading_phase_threads` bound (`cap / 64 MB` per worker heap, at least 2) is unchanged
 (256 workers at 16 GB, more than the CPUs of any host measured).
 
+## Host preparation budgets
+
+`crate::repository_budget::HostBudget` charges a bounded phase before it
+copies borrowed data: eight weighted bytes per payload byte (more than once
+where a phase copies, escapes or projects) and 128 per node, against a
+cumulative byte and node ceiling. Bazel bounds none of these phases (no
+attribute, package_group or JSON size limit; `json.encode`/`json.decode`
+fail only on a stack overflow, `net/starlark/java/lib/json/Json.java:123-130,
+384-394`), so a ceiling a legitimate package reaches is a parity bug, like
+the repository caps removed before (docs/REPOSITORY_IO_STREAMING.md, "Cap
+inventory") and B72's module metadata (docs/OSS_CORPUS.md).
+
+| Phase (one budget each) | Where |
+|---|---|
+| a native rule's attributes; a package()/REPO.bazel argument; a Starlark rule's built-in attributes | `native_rules.rs` (Converter, BuiltinConverter) |
+| a Starlark rule invocation: its schema and every attribute value | `custom_rule.rs` (rule call) |
+| an attribute descriptor's default, provider requirements | `custom_rule.rs`, `providers.rs` |
+| a BUILD file's package_group declarations; a visibility list | `package.rs` |
+| every package_group the command resolves (cumulative, per command) | `engine.rs`, `engine/eval/nodes/loading.rs` |
+| a `repository_rule()` definition, `subrule()` exports and attributes | `repository_rule.rs`, `subrule.rs` |
+| a MODULE.bazel file's tag and innate repository attributes (one per file); an innate `use_repo_rule` group's declarations | `bzlmod.rs`, `repository.rs` |
+| one `json.encode`/`encode_indent`/`indent` call; one `json.decode` call (its own floor: 256 MiB / 250,000 nodes and an 8 MiB input) | `json.rs` |
+
+Module extension preparation is unbounded (`HostBudget::unbounded`); the
+64-deep nesting guard stays everywhere.
+
+The ceilings were fixed at 64 MiB weighted / 100,000 nodes, which a
+legitimate package can exceed: a `filegroup(srcs = glob(...))` of 100,000
+files, a Starlark rule with a 150,000-element `string_list`, a
+package_group of 150,000 packages (or many smaller ones in one build: the
+package_group budget is per command), a 13.5 MB `json.encode` result. Since
+the host-budget branch they follow the memory cap the command installed
+(`--memory-limit`, `BAZEL_RS_MAX_MEMORY_MB`, the default cap): a phase may
+reserve the cap in weighted bytes and the nodes that weigh as much
+(`repository_budget::default_ceilings`; `json.decode`'s input may be an
+eighth of its byte ceiling). The weights overstate the real allocation
+several-fold — a 13.5 MB JSON round trip (300,000 keys) is charged about
+1 GB, while the whole command evaluating it with the other large values
+below peaks at 269 MB RSS — so only an input that
+would exhaust the cap anyway still fails here, before copying it, and the
+watchdog's exit 33 stays the real memory limit. Without an installed cap
+(library callers, unit tests) the fixed profile applies; it is also the
+floor. No corpus run reported a host preparation limit since B72's fix
+(docs/OSS_CORPUS.md; the corpus's largest BUILD file is grpc's 309 KB
+`src/core/BUILD`, its largest JSON lockfile 929 KB), and none of ~/code's
+canary builds did: neither changes. The opt-in `BAZEL_RS_LARGE_PACKAGES` (×16)
+of Otter-man/bazel-rs `ultimate-build` b9bdb6d7 was not ported: an opt-in
+leaves the parity bug in place by default, and ×16 is just as arbitrary.
+
+Genuine capture: `tests/fixtures/host_budget/` (capture.py, the workspace,
+reference_receipt.json: a package with 110,000-element `filegroup` srcs and
+`string_list`, a package_group of 110,001 packages that a consumer's
+visibility check resolves and a 10.8 MB JSON round trip, every piece of which
+failed with `host preparation node limit exceeded` or `JSON host preparation
+resource limit exceeded` before), replayed by `tests/host_budget.rs` under
+the suite's 2 GB cap.
+
 ## How to measure
 
 - Peak and timeline: `BAZEL_RS_TIMING=1` prints `PERF <t>s rss=<kB> <mark> hwm=<kB>` at the phase marks

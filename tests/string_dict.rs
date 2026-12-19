@@ -40,6 +40,9 @@ impl Fixture {
             .env_clear()
             .envs(verifier_environment())
             .env("PATH", "/usr/bin:/bin")
+            // The smallest memory cap: the host budgets' ceilings follow it
+            // (256 MiB weighted; docs/MEMORY.md, "Host preparation budgets").
+            .env("BAZEL_RS_MAX_MEMORY_MB", "256")
             .env("HOME", self.0.path().join("home"))
             .env("TMPDIR", self.0.path().join("tmp"))
             .explicit_modules()
@@ -716,7 +719,7 @@ fn string_dict_repeated_shared_default_and_input_clones_are_budgeted() {
     // NATIVE_PROFILE: shared scalar bytes are charged per owned expansion. The
     // source fixture is small; no arbitrary dictionary length limit is assumed.
     for defaults in [false, true] {
-        for count in [1, 3] {
+        for count in [1, 12] {
             let f = Fixture::new();
             let schema = if defaults {
                 "attr.string_dict(default={'key':'x' * (3 * 1024 * 1024)})"

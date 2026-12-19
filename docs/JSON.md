@@ -64,7 +64,11 @@ The decode-capacity candidate uses **256 MiB weighted work and 250,000 nodes** f
 before scanning. Input bytes, duplicate members, temporary storage, heap copies,
 and nonlinear numeric-conversion work are still charged. `encode`, `indent`, and
 `encode_indent` retain **64 MiB / 100,000 nodes**; compound helpers share their
-original cumulative budget. Every non-JSON `HostBudget::default()` is unchanged.
+original cumulative budget. With an installed memory cap (every CLI command)
+all of these ceilings rise to the cap like every `HostBudget::default()`
+(the decode input to an eighth of its byte ceiling): docs/MEMORY.md, "Host
+preparation budgets"; the figures above are the floor and the profile without
+a cap.
 Resource, arithmetic and allocation failures cannot return a supplied decode
 default; only the established syntax/depth cases can do so.
 

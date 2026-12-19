@@ -31,6 +31,9 @@ impl Fixture {
                 target,
             ])
             .current_dir(self.0.path())
+            // The smallest memory cap: the host budgets' ceilings follow it
+            // (256 MiB weighted; docs/MEMORY.md, "Host preparation budgets").
+            .env("BAZEL_RS_MAX_MEMORY_MB", "256")
             .explicit_modules()
             .output()
             .unwrap()
@@ -80,7 +83,7 @@ repo = repository_rule(implementation=_impl, attrs={"d":attr.string_list_dict()}
 
 #[test]
 fn string_list_dict_direct_defaults_are_budgeted_across_all_declarations() {
-    for count in [1, 3] {
+    for count in [1, 12] {
         let f = Fixture::new();
         f.file(
             "repo.bzl",

@@ -3,11 +3,26 @@
 //! [`HostBudget::unbounded`]: Bazel bounds no extension result.
 //!
 //! This is not a process memory limit or a sandbox. Each bounded phase has
-//! a cumulative 64 MiB weighted-byte / 100,000-node budget. Borrowed inputs are
-//! charged before copying: 128 bytes per node and eight bytes per payload byte
+//! a cumulative weighted-byte / node budget. Borrowed inputs are charged
+//! before copying: 128 bytes per node and eight bytes per payload byte
 //! reserve space for retained copies, projection, and escaped JSON. Whole
 //! schemas (including overridden and mandatory defaults) are charged deliberately:
 //! this is a resource profile, not eager attribute validation or Bazel semantics.
+//!
+//! Bazel bounds none of these phases (no attribute, package_group or JSON
+//! size limit; json.decode/encode fail only on a stack overflow, Json.java:
+//! 123-130, 384-394), so a ceiling a legitimate package reaches is a parity
+//! bug (docs/MEMORY.md, "Host preparation budgets"). The ceilings
+//! therefore follow the process memory cap the command installed
+//! ([`crate::memory_limit::installed_cap_mb`]): a phase may reserve the cap
+//! in weighted bytes ([`default_ceilings`]). The weights overstate the real
+//! allocation several-fold (a 12 MB `json.encode` result is charged about
+//! 1 GB: eight per payload byte, more than once, and 128 per node), so a
+//! phase at the ceiling still allocates well below the cap: only an input
+//! that would exhaust the cap anyway fails here (before copying it), never
+//! a package that fits. Without an installed cap (library callers, unit
+//! tests) the ceilings are the fixed 64 MiB weighted bytes / 100,000 nodes,
+//! also the floor.
 
 use crate::custom_rule::{AttrSpec, AttrValue};
 use crate::extension_calls::RecordedValue;
@@ -29,8 +44,27 @@ pub(crate) struct HostBudget {
 
 impl Default for HostBudget {
     fn default() -> Self {
-        Self::with_ceilings(MAX_BYTES, MAX_NODES)
+        let (max_bytes, max_nodes) = default_ceilings();
+        Self::with_ceilings(max_bytes, max_nodes)
     }
+}
+
+/// The weighted-byte and node ceilings of [`HostBudget::default`]: the
+/// installed memory cap and the nodes that reserve it
+/// ([`ceilings_for_cap`]), the fixed profile without a cap.
+pub(crate) fn default_ceilings() -> (usize, usize) {
+    ceilings_for_cap(crate::memory_limit::installed_cap_mb())
+}
+
+/// [`default_ceilings`] for a memory cap in MB: never below the fixed
+/// 64 MiB / 100,000-node profile.
+pub(crate) fn ceilings_for_cap(cap_mb: Option<u64>) -> (usize, usize) {
+    let Some(cap_mb) = cap_mb else {
+        return (MAX_BYTES, MAX_NODES);
+    };
+    let cap = usize::try_from(cap_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
+    let bytes = cap.max(MAX_BYTES);
+    (bytes, (bytes / NODE_BYTES).max(MAX_NODES))
 }
 
 impl HostBudget {
@@ -276,6 +310,32 @@ impl HostBudget {
 mod tests {
     use super::*;
     use crate::custom_rule::AttrKind;
+
+    #[test]
+    fn ceilings_follow_the_memory_cap_with_the_fixed_profile_as_floor() {
+        assert_eq!(ceilings_for_cap(None), (MAX_BYTES, MAX_NODES));
+        // The 2 GB cap of the test suites: 2 GiB weighted, 16 Mi nodes.
+        assert_eq!(
+            ceilings_for_cap(Some(2048)),
+            (2 << 30, (2 << 30) / NODE_BYTES)
+        );
+        // The default 16 GB cap: 16 GiB, 128 Mi nodes.
+        assert_eq!(
+            ceilings_for_cap(Some(16384)),
+            (16 << 30, (16 << 30) / NODE_BYTES)
+        );
+        // Never below the fixed profile (the minimum cap is 256 MB).
+        let (bytes, nodes) = ceilings_for_cap(Some(32));
+        assert_eq!(bytes, MAX_BYTES);
+        assert!(nodes >= MAX_NODES);
+        // 150,000 attribute strings (the fixed profile's node limit is
+        // 100,000) fit any cap from the 256 MB minimum up.
+        let (bytes, nodes) = ceilings_for_cap(Some(256));
+        let mut budget = HostBudget::with_ceilings(bytes, nodes);
+        for _ in 0..150_000 {
+            budget.string("srcs/file_with_a_typical_name.txt").unwrap();
+        }
+    }
 
     #[test]
     fn the_extension_budget_has_no_byte_or_node_ceiling() {

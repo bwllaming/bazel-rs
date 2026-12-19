@@ -56,6 +56,11 @@ impl Workspace {
             .env("HOME", home)
             .env("TMPDIR", tmp)
             .env("LC_ALL", "C")
+            // The smallest memory cap: the host budgets' ceilings follow it
+            // (docs/MEMORY.md, "Host preparation budgets"), so the resource
+            // cases below are rejected at the smallest ceilings (256 MiB
+            // weighted, 2 Mi nodes) and never allocate more.
+            .env("BAZEL_RS_MAX_MEMORY_MB", "256")
             .args(["--kill-after=5s", "600s", env!("CARGO_BIN_EXE_bazel-rs")])
             .arg("--ignore_all_rc_files")
             .arg(format!(
@@ -712,12 +717,17 @@ fn decode_resource_node_duplicate_and_bigint_limits_never_return_default() {
     // At most ~1.3 MB input each; never ask the process to manufacture GBs.
     // Discarded duplicate values must still consume cumulative work/nodes.
     for body in [
-        "x=json.decode('['+'null,'*249999+'null]',default='FALLBACK_RETURNED')",
         "x=json.decode('{'+ '\"x\":[],'*80000+'\"x\":[]}',default='FALLBACK_RETURNED')",
         "x=json.decode('9'*1000000,default='FALLBACK_RETURNED')",
     ] {
         Workspace::rejects(body, "resource limit");
     }
+    // 250,000 nodes, beyond the fixed decode profile, within the ceilings
+    // of any memory cap: decoded like Bazel (which bounds neither).
+    expect(
+        "text=str(len(json.decode('['+'null,'*249999+'null]',default='FALLBACK_RETURNED')))",
+        "250000",
+    );
     expect(
         "a=json.decode('['+'0,'*100001+'0]')\nb=json.decode('{'+ '\"x\":[],'*40000+'\"x\":[7]}')\ntext=json.encode([len(a),b])",
         "[100002,{\"x\":[7]}]",
