@@ -112,16 +112,32 @@ fn cquery_shown(text: &str, transitions: bool) -> Vec<String> {
 
 /// Cases genuine 9.3.1 crashes on (exit 37, `VerifyException: No scope
 /// info available for Starlark flag`): a Starlark transition composed with
-/// an exec transition that reads or writes a Starlark build setting.
-/// bazel-rs fails them explicitly (exit 1) with this message.
-const CRASHES: &[&str] = &["exec_flag_patch_crash", "writer_exec_crash"];
+/// an exec transition that reads or writes a Starlark build setting the
+/// starting configuration does not set (with it set, `exec_flag_after_set`
+/// and `exec_flag_before_set` succeed). bazel-rs fails them explicitly
+/// (exit 1) with this message.
+const CRASHES: &[&str] = &[
+    "exec_flag_patch_crash",
+    "writer_exec_crash",
+    "exec_flag_after_kept_only",
+    "exec_flag_before_unset",
+];
 
 /// A label option's conversion error (`While parsing option
 /// --experimental_propagate_custom_flag=...`, genuine's text) exits 1
 /// natively, 2 in genuine: the same for every label option on main
 /// (`--platforms`, tests/fixtures/pre_platforms_flags), not this branch's.
 const NATIVE_EXIT_ONE: &[&str] = &["propagate_invalid_label", "propagate_root_pattern"];
-const CRASH_MESSAGE: &str = "which genuine Bazel 9.3.1 cannot apply (it crashes: VerifyException: No scope info available for Starlark flag)";
+/// Cases genuine succeeds on that use a declared native gap (exit 1 with
+/// this message): feature flag values below a rule transition composing
+/// config_common.config_feature_flag_transition (the native configuration
+/// has no feature flag values, docs/TEST_FLAGS.md; the same without the
+/// composition).
+const GAPS: &[(&str, &str)] = &[(
+    "ff_composed_values",
+    "config_common.config_feature_flag_transition(\"feature_flags\") with feature flag values in feature_flags",
+)];
+const CRASH_MESSAGE: &str = "genuine Bazel 9.3.1 cannot apply it (it crashes: VerifyException: No scope info available for Starlark flag)";
 
 fn run(workspace: &Path, cache: &Path, case: &serde_json::Value) -> Output {
     let command = case["command"].as_str().unwrap();
@@ -166,7 +182,17 @@ fn compositions_and_propagation_match_genuine() {
         let stderr = String::from_utf8_lossy(&output.stderr).replace(ws, "<WS>");
         let mut problems = Vec::new();
         let crash = CRASHES.contains(&name.as_str());
-        let exit = if crash {
+        let gap = GAPS
+            .iter()
+            .find(|(case, _)| case == name)
+            .map(|(_, message)| *message);
+        let exit = if let Some(message) = gap {
+            assert_eq!(case["exit"], 0, "{name}");
+            if !stderr.contains(message) {
+                problems.push(format!("missing the declared gap {message:?}"));
+            }
+            Some(1)
+        } else if crash {
             assert_eq!(case["exit"], 37, "{name}: genuine no longer crashes");
             Some(1)
         } else if NATIVE_EXIT_ONE.contains(&name.as_str()) {
@@ -206,6 +232,7 @@ fn compositions_and_propagation_match_genuine() {
             }
         }
         match case["command"].as_str().unwrap() {
+            "build" if gap.is_some() => {}
             "build" => {
                 // `label\tpath` result lines: each output's path below bazel-out.
                 let mut actual = BTreeMap::new();
@@ -230,6 +257,12 @@ fn compositions_and_propagation_match_genuine() {
                     .collect();
                 if actual != expected {
                     problems.push(format!("outputs {actual:#?}, genuine {expected:#?}"));
+                }
+            }
+            "query" => {
+                let genuine = case["stdout"].as_str().unwrap();
+                if stdout != genuine {
+                    problems.push(format!("stdout {stdout:?}, genuine {genuine:?}"));
                 }
             }
             "cquery" => {

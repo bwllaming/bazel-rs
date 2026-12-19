@@ -484,9 +484,14 @@ execution platform is itself.
 ComposedConfigurationTransition) composes any two transitions
 (`config.exec(...)`, `config.target()`, `config.none()`, `transition()`,
 `analysis_test_transition()`, compositions: flattened). Its value is
-`<transition object>` of type `transition` with its own `and_then`; a
-non-transition argument is `in call to and_then(), parameter 'transition'
-got value of type 'string', want 'transition'`. Used as a `cfg`, it is
+`<transition object>` of type `transition` with its own `and_then`, whose
+one parameter is positional-only: its argument errors are the Starlark
+builtin's (BuiltinFunction.java: `in call to and_then(), parameter
+'transition' got value of type 'string', want 'transition'`, `and_then()
+got named argument for positional-only parameter 'transition'`, `got
+unexpected keyword argument 'x'`, `accepts no more than 1 positional
+argument but got 2`, `missing 1 required positional argument:
+transition`). Used as a `cfg`, it is
 materialized like Bazel (`analysis/starlark/ComposedTransitionMaterializer.java:43-72`,
 `analysis/config/transitions/ComposingTransitionFactory.java:49-76`):
 each element converted for its context (an attribute: `invalid composed
@@ -507,14 +512,28 @@ root is `p-dbg-exec`, with another option an `-ST-` hash over the exec
 baseline (`p-opt-exec-ST-cecf67c2a108` for a `--copt`); `select()` in the
 tool sees the patched options. A rule's composition of Starlark
 transitions is applied step by step like rule(parent=...)'s (an inherited
-transition after all of them). `cquery --output=transitions` names a
-composition `(FIRST + SECOND)`, folded from the left. Genuine 9.3.1 crashes
+transition after all of them). The platform's `flags` (docs/PLATFORMS.md)
+merge once, over the composition's final options
+(BuildConfigurationKeyProducer runs after the whole ComposingTransition),
+also for rule(parent=...) chains: an element after an exec transition
+reads the exec configuration without the execution platform's flags.
+`cquery --output=transitions` names a composition `(FIRST + SECOND)`,
+folded from the left; such an attribute is a tool dependency
+(ComposingTransitionFactory.isTool: `query --notool_deps` drops its
+edges). A composition containing
+`config_common.config_feature_flag_transition` adds its allowlist
+attributes like the transition alone. Genuine 9.3.1 crashes
 (`VerifyException: No scope info available for Starlark flag`, exit 37)
 when a Starlark element composed with an exec transition (before or after
-it) reads or writes a Starlark build setting; bazel-rs fails such an edge
-explicitly (`... which genuine Bazel 9.3.1 cannot apply ...`, exit 1). Not
-modelled: a composition with `config.none()` (an attribute's fails as an
-unanalyzed transition, a rule's at `rule()`).
+it) reads or writes a Starlark build setting the starting configuration
+does not set (StarlarkTransitionCache.addDefaultStarlarkOptions adds it at
+its default without scope information, FunctionTransitionUtil.java:229-234
+verifies it at the exec element); set there (on the command line, by an
+earlier transition) it has its scope and the composition works. bazel-rs
+fails the crashing edges explicitly (`... which the configuration does not
+set: genuine Bazel 9.3.1 cannot apply it ...`, exit 1). Not modelled: a
+composition with `config.none()` (an attribute's fails as an unanalyzed
+transition, a rule's at `rule()`).
 
 `--experimental_propagate_custom_flag` (CoreOptions.customFlagsToPropagate,
 allowMultiple, `CoreOptionConverters.CustomFlagConverter`, `:275-302`;
@@ -522,7 +541,7 @@ propagated to exec configurations, part of the configuration): a value
 starting with neither `//` nor `@` is a `--define` key; otherwise a label,
 converted with the main repository mapping to `@@//pkg:name`, a `/...`
 suffix kept (`//...` is genuine's converter error `invalid package name
-'/'`). Under `--incompatible_exclude_starlark_flags_from_exec_config` the
+'/'`), any converted `:__subpackages__` written as `/...`. Under `--incompatible_exclude_starlark_flags_from_exec_config` the
 exec transition keeps a flag whose canonical form is a value or starts with
 a pattern's text before `/...` (a string prefix: `//flags/sub/...` also
 keeps `//flags/subtle:y`), unless the flag is scoped `target`; universal
@@ -533,7 +552,7 @@ the option changes nothing. Not modelled: genuine converts a label of an
 unknown repository at parse time and fails at the first exec transition
 (`OptionsParsingError ... builtin_exec_platforms.bzl:461`); bazel-rs fails at
 parse time. Genuine capture: `tests/fixtures/exec_and_then/` (capture.py,
-workspace, reference_receipt.json: 47 cases, outputs below `bazel-out`,
+workspace, reference_receipt.json: 63 cases, outputs below `bazel-out`,
 `cquery` and its transitions output, the errors), replayed by
 `tests/exec_and_then.rs`. Ported from Otter-man/bazel-rs `ultimate-build`
 bfb2f3d9, generalized.

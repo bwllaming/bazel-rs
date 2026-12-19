@@ -227,14 +227,12 @@ fn context<'v>(
                 crate::configured_attributes::transition_attributes(rule, None, &[])
             {
                 // An attribute's Attribute.isToolDependency: an exec
-                // transition.
+                // transition, also composed (ComposingTransitionFactory.isTool).
                 let is_tool = rule
                     .custom
                     .as_ref()
                     .and_then(|custom| custom.schema.get(&name))
-                    .is_some_and(|spec| {
-                        matches!(spec.declaration.cfg, crate::rule_declarations::Cfg::Exec(_))
-                    });
+                    .is_some_and(|spec| spec.declaration.cfg.is_tool());
                 let value = match &value {
                     Some(value) => convert(value)?,
                     None => Value::new_none(),

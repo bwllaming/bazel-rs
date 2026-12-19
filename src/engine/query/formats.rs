@@ -1441,8 +1441,7 @@ impl Env<'_> {
                         crate::custom_rule::AttrKind::LabelList => Shape::LabelList,
                         _ => continue,
                     };
-                    let tool =
-                        matches!(spec.declaration.cfg, crate::rule_declarations::Cfg::Exec(_));
+                    let tool = spec.declaration.cfg.is_tool();
                     let private = name.starts_with('_');
                     if (tool && !self.options.tool_deps) || (private && !self.options.implicit_deps)
                     {

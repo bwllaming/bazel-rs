@@ -35,6 +35,9 @@ pub(crate) struct TransitionInput {
     pub(crate) target: Label,
     pub(crate) from: ConfigId,
     pub(crate) attributes: crate::starlark_transitions::AttributeValues,
+    /// Whether the target platform's `flags` are merged
+    /// (Phase1::compute_transition).
+    pub(crate) platform_flags: bool,
 }
 
 /// The primitives of a phase-1 body.
@@ -47,11 +50,18 @@ pub(crate) trait Host {
     fn top_configuration(&self) -> Arc<Configuration>;
     /// The output path mnemonic of an interned configuration.
     fn configuration_mnemonic(&self, config: ConfigId) -> String;
-    fn intern_exec(
-        &mut self,
-        from: ConfigId,
-        platform: Label,
+    /// ConfigRegistry::exec_baseline_of.
+    fn exec_baseline_of(
+        &self,
+        configuration: &Configuration,
         target_scoped: &BTreeSet<Label>,
+    ) -> (Arc<Configuration>, Option<Label>);
+    /// ConfigRegistry::intern: `configuration` with its mnemonic computed
+    /// against `baseline`.
+    fn intern_with_baseline(
+        &mut self,
+        configuration: Configuration,
+        baseline: &Configuration,
     ) -> Result<ConfigId, String>;
     fn intern_derived(
         &mut self,

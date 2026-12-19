@@ -437,7 +437,7 @@ fn attribute_prerequisites<'a>(
             continue;
         };
         if (!all && (implicit_attribute(name, spec) || spec.declaration.skip_validations))
-            || matches!(spec.declaration.cfg, crate::rule_declarations::Cfg::Exec(_))
+            || spec.declaration.cfg.is_tool()
         {
             continue;
         }

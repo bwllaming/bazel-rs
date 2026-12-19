@@ -258,6 +258,16 @@ Paired capture: tests/fixtures/corpus_parity7 (`pf/`: Starlark, native,
 default, after a transition and as the top-level platform; the output
 directories' `ST-` hashes match).
 
+A composed transition (`transition.and_then`, rule(parent=...)) gets them
+once, over its final options, not after each element (docs/CONFIGURATION.md).
+An exec configuration's mnemonic baseline (the exec-transitioned top-level
+options with its platform, BaselineOptionsFunction.java:47-95) is mapped
+through BuildConfigurationKeyProducer too, so the execution platform's
+flags are in it and are no difference: `--host_platform=//:pf` with
+`--copt` flags gives `pf-opt-exec` without an `ST-` hash
+(Phase1::intern_exec_configuration; tests/fixtures/exec_and_then
+`exec_platform_flags`, `exec_platform_flags_then_patch`).
+
 ## Constraint matching
 
 * **`config_setting(constraint_values = ...)`** (`rules/config/ConfigSetting.java:300-357`).

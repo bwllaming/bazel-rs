@@ -351,14 +351,11 @@ impl Configurations {
             return Ok(existing.id);
         }
         if configuration.native.is_exec {
-            let mut baseline = self.exec_baseline(target_scoped).as_ref().clone();
-            if platform_in_output_dir(&configuration.native)
-                && let [platform] = configuration.native.platforms.as_slice()
-            {
-                let mut native = baseline.native.clone();
-                native.platforms = vec![platform.clone()];
-                baseline = Configuration::new(native, baseline.starlark.clone());
-            }
+            let (baseline, platform) = self.exec_baseline_of(&configuration, target_scoped);
+            let baseline = match platform {
+                Some(platform) => with_platform(&baseline, platform),
+                None => baseline.as_ref().clone(),
+            };
             return self.intern(configuration, &baseline);
         }
         let mut top = self.top_configuration().as_ref().clone();
@@ -398,6 +395,27 @@ impl Configurations {
         })
     }
 
+    /// The mnemonic baseline of the exec configuration `configuration`
+    /// before any platform flags: [`Self::exec_baseline`], and the platform
+    /// that replaces its own when the configuration uses its platform in
+    /// the output directory (CoreOptions.usePlatformInOutputDir,
+    /// analysis/config/CoreOptions.java:1146-1149: `--experimental_platform_in_output_dir`
+    /// defaults to AUTO; BuildConfigurationFunction.java:151-160,
+    /// BaselineOptionsFunction.java:72-77). The engine merges the
+    /// platforms' flags into it (Phase1::intern_exec_configuration).
+    pub fn exec_baseline_of(
+        &self,
+        configuration: &Configuration,
+        target_scoped: &BTreeSet<Label>,
+    ) -> (Arc<Configuration>, Option<Label>) {
+        let baseline = Arc::clone(self.exec_baseline(target_scoped));
+        let platform = match configuration.native.platforms.as_slice() {
+            [platform] if platform_in_output_dir(&configuration.native) => Some(platform.clone()),
+            _ => None,
+        };
+        (baseline, platform)
+    }
+
     /// The exec configuration of `from` for an edge whose parent's
     /// execution platform is `execution_platform`, interned with the exec
     /// baseline.
@@ -411,19 +429,14 @@ impl Configurations {
         if let Some(existing) = self.by_id.get(&exec.id) {
             return Ok(existing.id);
         }
-        // An exec configuration uses its platform in the output directory
-        // (CoreOptions.usePlatformInOutputDir, analysis/config/CoreOptions.java:1146-1149:
-        // `--experimental_platform_in_output_dir` defaults to AUTO), so its
-        // baseline gets the configuration's own target platform
-        // (BuildConfigurationFunction.java:151-160, BaselineOptionsFunction.java:72-77).
-        let mut baseline = self.exec_baseline(target_scoped).as_ref().clone();
-        if platform_in_output_dir(&exec.native)
-            && let [platform] = exec.native.platforms.as_slice()
-        {
-            let mut native = baseline.native.clone();
-            native.platforms = vec![platform.clone()];
-            baseline = Configuration::new(native, baseline.starlark.clone());
-        }
+        // An exec configuration uses its platform in the output directory,
+        // so its baseline gets the configuration's own target platform
+        // ([`Self::exec_baseline_of`]).
+        let (baseline, platform) = self.exec_baseline_of(&exec, target_scoped);
+        let baseline = match platform {
+            Some(platform) => with_platform(&baseline, platform),
+            None => baseline.as_ref().clone(),
+        };
         self.intern(exec, &baseline)
     }
 
@@ -546,6 +559,14 @@ fn cpu_descriptor(configuration: &Configuration) -> (&str, bool) {
 /// :1146-1156): an exec configuration under `yes` or `auto` (the default),
 /// a target configuration under `yes` (no
 /// `--experimental_limit_output_dir_to_platforms` is modelled).
+/// `baseline` with `platform` as its only `--platforms` entry
+/// (BaselineOptionsFunction.java:72-77).
+pub fn with_platform(baseline: &Configuration, platform: Label) -> Configuration {
+    let mut native = baseline.native.clone();
+    native.platforms = vec![platform];
+    Configuration::new(native, baseline.starlark.clone())
+}
+
 fn platform_in_output_dir(native: &crate::configuration::NativeOptions) -> bool {
     use crate::configuration::OptionValue;
     let mode = native.raw_value("experimental_platform_in_output_dir");

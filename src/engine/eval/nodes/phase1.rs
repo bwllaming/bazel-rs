@@ -11,9 +11,10 @@ use crate::engine::*;
 
 /// The exec configuration of a composed transition's exec element
 /// (Phase1::composed_attribute_transition): its exec group, the chain's
-/// current configuration.
+/// current configuration, whether the platform's `flags` apply (only to the
+/// chain's last element).
 pub(crate) type ExecOf<'a, H> =
-    dyn FnMut(&mut H, &Option<String>, ConfigId) -> Result<ConfigId, String> + 'a;
+    dyn FnMut(&mut H, &Option<String>, ConfigId, bool) -> Result<ConfigId, String> + 'a;
 
 pub(crate) trait Phase1: Host {
     fn resolve_rule_src(&self, rule: &Rule, text: &str) -> Result<Label, String> {
@@ -581,7 +582,8 @@ pub(crate) trait Phase1: Host {
                             let mut exec_of =
                                 |this: &mut Self,
                                  group: &Option<String>,
-                                 from: ConfigId|
+                                 from: ConfigId,
+                                 platform_flags: bool|
                                  -> Result<ConfigId, String> {
                                     if !uses_toolchains {
                                         return Ok(from);
@@ -605,7 +607,15 @@ pub(crate) trait Phase1: Host {
                                             )
                                         })?,
                                 };
-                                    this.exec_configuration(&rule, from, context.as_ref())
+                                    if platform_flags {
+                                        this.exec_configuration(&rule, from, context.as_ref())
+                                    } else {
+                                        this.unflagged_exec_configuration(
+                                            &rule,
+                                            from,
+                                            context.as_ref(),
+                                        )
+                                    }
                                 };
                             self.composed_attribute_transition(
                                 &rule,
@@ -1923,6 +1933,7 @@ pub(crate) trait Phase1: Host {
                             &base_rule.label,
                             config,
                             &attributes,
+                            true,
                         )
                         .map_err(|failure| {
                             let mut lines = failure.events;
@@ -1967,16 +1978,7 @@ pub(crate) trait Phase1: Host {
         context: Option<&UnloadedToolchainContext>,
     ) -> Result<ConfigId, String> {
         let _shared = incremental::SharedScope::enter("exec_configuration");
-        let platform = match context {
-            Some(context) => context.exec_platform.label.clone(),
-            None => {
-                let host = self.configuration(config).native.host_platform.clone();
-                self.platform_info(&host, config)
-                    .map_err(|error| self.platform_resolution_error(rule, config, &host, error))?
-                    .label
-                    .clone()
-            }
-        };
+        let platform = self.exec_platform_of(rule, config, context)?;
         // Everything the transition depends on besides `config` and
         // `platform` is fixed until Engine::set_configuration (the memo,
         // Host::exec_transition).
@@ -1988,6 +1990,71 @@ pub(crate) trait Phase1: Host {
                 None => error,
             }
         })
+    }
+
+    /// The execution platform of [`Self::exec_configuration`].
+    fn exec_platform_of(
+        &mut self,
+        rule: &Rule,
+        config: ConfigId,
+        context: Option<&UnloadedToolchainContext>,
+    ) -> Result<Label, String> {
+        Ok(match context {
+            Some(context) => context.exec_platform.label.clone(),
+            None => {
+                let host = self.configuration(config).native.host_platform.clone();
+                self.platform_info(&host, config)
+                    .map_err(|error| self.platform_resolution_error(rule, config, &host, error))?
+                    .label
+                    .clone()
+            }
+        })
+    }
+
+    /// [`Self::exec_configuration`] without the execution platform's
+    /// `flags`: a composition's element before its last
+    /// (ComposingTransition applies every element, then
+    /// BuildConfigurationKeyProducer merges the final options' platform
+    /// flags once, :121-160).
+    fn unflagged_exec_configuration(
+        &mut self,
+        rule: &Rule,
+        config: ConfigId,
+        context: Option<&UnloadedToolchainContext>,
+    ) -> Result<ConfigId, String> {
+        let _shared = incremental::SharedScope::enter("exec_configuration");
+        let platform = self.exec_platform_of(rule, config, context)?;
+        let target_scoped = self.target_scoped_flags(config)?;
+        let exec = crate::config_registry::exec_transition(
+            &self.configuration(config),
+            platform,
+            &target_scoped,
+        );
+        self.intern_exec_configuration(config, exec, &target_scoped)
+            .map_err(|error| located(rule.location.as_deref(), error))
+    }
+
+    /// Intern the exec configuration `configuration` (an exec
+    /// transition's, or a transition's below one) created from `from`, with
+    /// its output path mnemonic computed against the baseline Bazel uses:
+    /// BaselineOptionsFunction (skyframe/config/BaselineOptionsFunction.java:47-95)
+    /// maps the exec baseline through BuildConfigurationKeyProducer, before
+    /// and after its platform is replaced by the configuration's, so the
+    /// platforms' `flags` are merged into it and an option a platform sets
+    /// is no difference (`pf-opt-exec`, no `ST-` hash; tests/fixtures/exec_and_then).
+    fn intern_exec_configuration(
+        &mut self,
+        from: ConfigId,
+        configuration: Configuration,
+        target_scoped: &BTreeSet<Label>,
+    ) -> Result<ConfigId, String> {
+        let (raw, platform) = self.exec_baseline_of(&configuration, target_scoped);
+        let mut baseline = self.with_platform_flags(from, raw.as_ref().clone())?;
+        if let Some(platform) = platform {
+            baseline = crate::config_registry::with_platform(&baseline, platform);
+            baseline = self.with_platform_flags(from, baseline)?;
+        }
+        self.intern_with_baseline(configuration, &baseline)
     }
 
     /// The exec transition of `config` for `platform` (an `ExecCfg`
@@ -2007,13 +2074,8 @@ pub(crate) trait Phase1: Host {
             platform.clone(),
             &target_scoped,
         );
-        let flagged = self.with_platform_flags(config, exec.clone())?;
-        if flagged.id == exec.id {
-            return self
-                .intern_exec(config, platform.clone(), &target_scoped)
-                .map_err(|error| format!("{EXEC_INTERN_ERROR}{error}"));
-        }
-        self.intern_derived(flagged, &target_scoped)
+        let flagged = self.with_platform_flags(config, exec)?;
+        self.intern_exec_configuration(config, flagged, &target_scoped)
             .map_err(|error| format!("{EXEC_INTERN_ERROR}{error}"))
     }
 
@@ -2306,6 +2368,7 @@ pub(crate) trait Phase1: Host {
     /// Apply a Starlark transition attached to `target` to `from`
     /// (TransitionApplier with StarlarkTransitionCache): the resulting
     /// configuration, interned with its output path mnemonic.
+    #[allow(clippy::too_many_arguments)]
     fn apply_transition(
         &mut self,
         def: &crate::starlark_transitions::TransitionDef,
@@ -2313,6 +2376,7 @@ pub(crate) trait Phase1: Host {
         target: &Label,
         from: ConfigId,
         attributes: &crate::starlark_transitions::AttributeValues,
+        platform_flags: bool,
     ) -> Result<TransitionConfigurations, crate::starlark_transitions::Failure> {
         let failure = |message: String| crate::starlark_transitions::Failure {
             events: Vec::new(),
@@ -2337,6 +2401,7 @@ pub(crate) trait Phase1: Host {
                 target.name.as_str(),
                 kind == crate::starlark_transitions::Kind::Rule,
                 attributes,
+                platform_flags,
             ),
         )
         .map_err(|error| failure(error.to_string()))?;
@@ -2350,6 +2415,7 @@ pub(crate) trait Phase1: Host {
             target: target.clone(),
             from,
             attributes: attributes.clone(),
+            platform_flags,
         }) {
             return applied;
         }
@@ -2363,13 +2429,18 @@ pub(crate) trait Phase1: Host {
             }
             return Ok(id);
         }
-        let (id, printed) = self.compute_transition(def, kind, target, from, attributes)?;
+        let (id, printed) =
+            self.compute_transition(def, kind, target, from, attributes, platform_flags)?;
         self.transition_cache_put(cache_key, (Arc::clone(&id), printed));
         Ok(id)
     }
 
     /// One Starlark transition application (a cache miss; the evaluator's
     /// `Transition` node): its configurations and print() lines (printed).
+    /// `platform_flags`: the resulting configurations' target platform
+    /// `flags` are merged (not for a composition's element before its
+    /// last, [`Self::unflagged_exec_configuration`]).
+    #[allow(clippy::too_many_arguments)]
     fn compute_transition(
         &mut self,
         def: &crate::starlark_transitions::TransitionDef,
@@ -2377,6 +2448,7 @@ pub(crate) trait Phase1: Host {
         target: &Label,
         from: ConfigId,
         attributes: &crate::starlark_transitions::AttributeValues,
+        platform_flags: bool,
     ) -> Result<(TransitionConfigurations, Vec<String>), crate::starlark_transitions::Failure> {
         let failure = |message: String| crate::starlark_transitions::Failure {
             events: Vec::new(),
@@ -2405,10 +2477,17 @@ pub(crate) trait Phase1: Host {
             .configurations
             .into_iter()
             .map(|(key, config)| {
-                let config = self.with_platform_flags(from, config).map_err(failure)?;
-                self.intern_derived(config, &target_scoped)
-                    .map(|id| (key, id))
-                    .map_err(failure)
+                let config = if platform_flags {
+                    self.with_platform_flags(from, config).map_err(failure)?
+                } else {
+                    config
+                };
+                let id = if config.native.is_exec {
+                    self.intern_exec_configuration(from, config, &target_scoped)
+                } else {
+                    self.intern_derived(config, &target_scoped)
+                };
+                id.map(|id| (key, id)).map_err(failure)
             })
             .collect::<Result<Vec<_>, _>>()?
             .into();
@@ -2472,11 +2551,14 @@ pub(crate) trait Phase1: Host {
             );
             composed.push((def, attributes));
         }
+        // The platform's `flags` merge once, over the last result
+        // (BuildConfigurationKeyProducer after the whole ComposingTransition).
         let apply = |this: &mut Self, from: ConfigId| -> Result<ConfigId, String> {
             let mut current = from;
-            for (def, attributes) in &composed {
+            for (index, (def, attributes)) in composed.iter().enumerate() {
+                let last = index + 1 == composed.len();
                 current = this
-                    .apply_transition(def, kind, &rule.label, current, attributes)
+                    .apply_transition(def, kind, &rule.label, current, attributes, last)
                     .map_err(report)?[0]
                     .1;
             }
@@ -2523,6 +2605,7 @@ pub(crate) trait Phase1: Host {
             &rule.label,
             config,
             &attributes,
+            true,
         )
         .map_err(|failure| {
             let mut lines = failure.events;
@@ -2552,9 +2635,15 @@ pub(crate) trait Phase1: Host {
     /// Failures are reported like [`Self::attribute_transition`]'s.
     ///
     /// Genuine 9.3.1 crashes (`VerifyException: No scope info available for
-    /// Starlark flag`, FunctionTransitionUtil.java:234) when a Starlark
+    /// Starlark flag`, FunctionTransitionUtil.java:229-234) when a Starlark
     /// element composed with an exec transition reads or writes a Starlark
-    /// build setting: bazel-rs fails such a composition explicitly.
+    /// build setting at its default in the starting configuration:
+    /// StarlarkTransitionCache.addDefaultStarlarkOptions (:100-126) adds
+    /// every such setting of the composition at its default, with scope
+    /// information only for the settings the configuration already sets
+    /// (which have it: BuildConfigurationKeyProducer resolves it), and the
+    /// exec element verifies every setting has it. bazel-rs fails such a
+    /// composition explicitly.
     fn composed_attribute_transition(
         &mut self,
         rule: &Rule,
@@ -2588,20 +2677,40 @@ pub(crate) trait Phase1: Host {
             defs.push(crate::starlark_transitions::TransitionDef::of(value)?);
         }
         let tool = elements.iter().any(crate::rule_declarations::Cfg::is_tool);
-        if tool
-            && let Some(setting) = defs
-                .iter()
-                .find_map(|def| def.starlark_settings().first().cloned())
-        {
+        let unscoped = || {
+            let configuration = self.configuration(config);
+            defs.iter().find_map(|def| {
+                // getAllStarlarkBuildSettings: a setting as the transition
+                // names it, through the configuration's flag aliases; one
+                // named by an `alias()` is never a key of the options.
+                def.with_flag_aliases(&configuration.native.flag_aliases)
+                    .starlark_settings()
+                    .into_iter()
+                    .find(|setting| !configuration.starlark.contains_key(setting))
+            })
+        };
+        if tool && let Some(setting) = unscoped() {
             return Err(edge(format!(
-                "a Starlark transition composed with an exec transition (transition.and_then) reads or writes the Starlark build setting {}, which genuine Bazel 9.3.1 cannot apply (it crashes: VerifyException: No scope info available for Starlark flag); not supported by the native profile",
+                "a Starlark transition composed with an exec transition (transition.and_then) reads or writes the Starlark build setting {}, which the configuration does not set: genuine Bazel 9.3.1 cannot apply it (it crashes: VerifyException: No scope info available for Starlark flag); not supported by the native profile",
                 crate::rule_declarations::canonical_form(&setting)
             )));
         }
         let attributes = configured_attributes::transition_attributes(rule, None, &[]);
         let mut defs = defs.iter();
         let mut current: Vec<(String, ConfigId)> = vec![(String::new(), config)];
-        for element in elements {
+        // The platform's `flags` merge once, over the final options
+        // (BuildConfigurationKeyProducer, :121-160, after the whole
+        // ComposingTransition): by the last element that changes the
+        // configuration (an element after it is the identity or no-config).
+        let flagged = elements.iter().rposition(|element| {
+            matches!(
+                element,
+                crate::rule_declarations::Cfg::Exec(_)
+                    | crate::rule_declarations::Cfg::Starlark { .. }
+            )
+        });
+        for (index, element) in elements.iter().enumerate() {
+            let platform_flags = flagged == Some(index);
             let def = match element {
                 crate::rule_declarations::Cfg::Starlark { .. } => Some(defs.next().ok_or_else(|| {
                     format!(
@@ -2616,7 +2725,7 @@ pub(crate) trait Phase1: Host {
             for (key, from) in current {
                 let results: Vec<(String, ConfigId)> = match (element, def) {
                     (crate::rule_declarations::Cfg::Exec(group), _) => {
-                        vec![(String::new(), exec_of(self, group, from)?)]
+                        vec![(String::new(), exec_of(self, group, from, platform_flags)?)]
                     }
                     (crate::rule_declarations::Cfg::NoConfig, _) => {
                         vec![(String::new(), self.intern_no_config())]
@@ -2628,6 +2737,7 @@ pub(crate) trait Phase1: Host {
                             &rule.label,
                             from,
                             &attributes,
+                            platform_flags,
                         )
                         .map_err(|failure| {
                             let mut lines = failure.events;

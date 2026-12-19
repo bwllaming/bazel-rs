@@ -762,7 +762,7 @@ fn starlark_attributes(
             shape,
             ty: AttrType::of_starlark(&spec.kind),
             explicit: declaration.explicit.contains(name),
-            tool: matches!(spec.declaration.cfg, crate::rule_declarations::Cfg::Exec(_)),
+            tool: spec.declaration.cfg.is_tool(),
             value,
             select,
             default: Some(spec.default.clone()),
@@ -833,7 +833,7 @@ pub(crate) fn aspect_labels(aspect: &crate::rule_declarations::QueryAspect) -> V
     let mut labels = Vec::new();
     for (_, spec) in &aspect.attrs {
         let shape = Shape::of_starlark(&spec.kind);
-        let tool = matches!(spec.declaration.cfg, crate::rule_declarations::Cfg::Exec(_));
+        let tool = spec.declaration.cfg.is_tool();
         for label in value_labels(&spec.default, shape) {
             labels.push((label, tool));
         }

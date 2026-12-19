@@ -511,17 +511,28 @@ impl Host for EvalHost<'_, '_> {
             .to_owned()
     }
 
-    fn intern_exec(
-        &mut self,
-        from: ConfigId,
-        platform: Label,
+    fn exec_baseline_of(
+        &self,
+        configuration: &Configuration,
         target_scoped: &BTreeSet<Label>,
+    ) -> (Arc<Configuration>, Option<Label>) {
+        self.shared
+            .configurations
+            .lock()
+            .unwrap()
+            .exec_baseline_of(configuration, target_scoped)
+    }
+
+    fn intern_with_baseline(
+        &mut self,
+        configuration: Configuration,
+        baseline: &Configuration,
     ) -> Result<ConfigId, String> {
         self.shared
             .configurations
             .lock()
             .unwrap()
-            .intern_exec(from, platform, target_scoped)
+            .intern(configuration, baseline)
     }
 
     fn intern_derived(
@@ -1696,6 +1707,7 @@ pub(crate) fn body(
                 &input.target,
                 input.from,
                 &input.attributes,
+                input.platform_flags,
             );
             let result = host.finish(result)?;
             Ok(NodeValue::Transition(

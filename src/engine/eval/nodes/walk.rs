@@ -93,15 +93,22 @@ impl Host for Walk<'_> {
         self.engine.configurations.mnemonic(config).to_owned()
     }
 
-    fn intern_exec(
-        &mut self,
-        from: ConfigId,
-        platform: Label,
+    fn exec_baseline_of(
+        &self,
+        configuration: &Configuration,
         target_scoped: &BTreeSet<Label>,
-    ) -> Result<ConfigId, String> {
+    ) -> (Arc<Configuration>, Option<Label>) {
         self.engine
             .configurations
-            .intern_exec(from, platform, target_scoped)
+            .exec_baseline_of(configuration, target_scoped)
+    }
+
+    fn intern_with_baseline(
+        &mut self,
+        configuration: Configuration,
+        baseline: &Configuration,
+    ) -> Result<ConfigId, String> {
+        self.engine.configurations.intern(configuration, baseline)
     }
 
     fn intern_derived(

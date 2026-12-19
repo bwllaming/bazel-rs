@@ -3860,15 +3860,17 @@ pub(crate) fn custom_flag(text: &str, labels: &LabelParser<'_>) -> Result<String
         return Ok(text.to_owned());
     }
     const SUBPACKAGES: &str = "/...";
-    let (escaped, pattern) = match text.strip_suffix(SUBPACKAGES) {
-        Some(prefix) => (format!("{prefix}:__subpackages__"), true),
-        None => (text.to_owned(), false),
+    let escaped = match text.strip_suffix(SUBPACKAGES) {
+        Some(prefix) => format!("{prefix}:__subpackages__"),
+        None => text.to_owned(),
     };
     let label = labels(&escaped)?;
     let canonical = format!("@@{}//{}:{}", label.repository, label.package, label.name);
+    // Any converted `:__subpackages__` becomes the `/...` pattern, also a
+    // label given that way (CoreOptionConverters.java:296-300).
     Ok(match canonical.strip_suffix(":__subpackages__") {
-        Some(prefix) if pattern => format!("{prefix}{SUBPACKAGES}"),
-        _ => canonical,
+        Some(prefix) => format!("{prefix}{SUBPACKAGES}"),
+        None => canonical,
     })
 }
 
@@ -4474,6 +4476,10 @@ mod tests {
             "@@//flags/sub/..."
         );
         assert!(custom_flag("//...", &labels).is_err());
+        assert_eq!(
+            custom_flag("//flags/sub:__subpackages__", &labels).unwrap(),
+            "@@//flags/sub/..."
+        );
         // getExecPropagatingStarlarkFlags: a pattern is a string prefix.
         let subtle = Label::parse_canonical("//flags/subtle:y").unwrap();
         assert!(propagates_custom_flag(

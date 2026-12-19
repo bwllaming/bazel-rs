@@ -231,26 +231,47 @@ mod values {
             args: &Arguments<'v, '_>,
             eval: &mut Evaluator<'v, '_, '_>,
         ) -> starlark::Result<Value<'v>> {
-            // @Param(name = "transition"): positional or named.
+            // @Param(name = "transition"): one positional-only parameter,
+            // checked as BuiltinFunction.ArgumentProcessor does
+            // (net/starlark/java/eval/BuiltinFunction.java): the positional
+            // argument's type when it is added, each named argument when it
+            // is added, then the surplus positionals and the missing one.
             let positional: Vec<Value<'v>> = args.positions(eval.heap())?.collect();
-            let named = args.names_map()?;
-            let second = match (positional.as_slice(), named.len()) {
-                ([value], 0) => *value,
-                ([], 1) if named.keys().any(|key| key.as_str() == "transition") => {
-                    *named.values().next().expect("one named argument")
-                }
-                _ => {
+            if let Some(first) = positional.first()
+                && !is_transition(*first)
+            {
+                return Err(starlark::Error::new_other(anyhow!(
+                    "in call to and_then(), parameter 'transition' got value of type '{}', want 'transition'",
+                    first.get_type()
+                )));
+            }
+            if let Some(name) = args.names_map()?.keys().next() {
+                let name = name.as_str();
+                return Err(starlark::Error::new_other(if name == "transition" {
+                    anyhow!(
+                        "and_then() got named argument for positional-only parameter 'transition'"
+                    )
+                } else {
+                    anyhow!(
+                        "and_then() got unexpected keyword argument '{name}'{}",
+                        crate::native_rules::did_you_mean(name, &["transition"])
+                    )
+                }));
+            }
+            let second = match positional.as_slice() {
+                [] => {
                     return Err(starlark::Error::new_other(anyhow!(
-                        "and_then() takes exactly one argument (transition)"
+                        "and_then() missing 1 required positional argument: transition"
+                    )));
+                }
+                [value] => *value,
+                more => {
+                    return Err(starlark::Error::new_other(anyhow!(
+                        "and_then() accepts no more than 1 positional argument but got {}",
+                        more.len()
                     )));
                 }
             };
-            if !is_transition(second) {
-                return Err(starlark::Error::new_other(anyhow!(
-                    "in call to and_then(), parameter 'transition' got value of type '{}', want 'transition'",
-                    second.get_type()
-                )));
-            }
             let mut elements = Vec::new();
             for value in [self.transition.to_value(), second] {
                 match ComposedTransition::from_value(value) {
@@ -1484,7 +1505,15 @@ fn transition_cfg(value: Value<'_>) -> Option<Cfg> {
 /// The attribute of a `config_common.config_feature_flag_transition`
 /// rule transition.
 pub(crate) fn feature_flag_transition_attribute(value: Value<'_>) -> Option<String> {
-    FeatureFlagTransition::from_value(value).map(|transition| transition.attribute.clone())
+    // Also an element of a composition (StarlarkRuleClassFunctions visits
+    // every factory for addToRuleFromStarlark, :1092-1100).
+    let elements = match ComposedTransition::from_value(value) {
+        Some(composed) => composed.elements.iter().map(|v| v.to_value()).collect(),
+        None => vec![value],
+    };
+    elements.into_iter().find_map(|element| {
+        FeatureFlagTransition::from_value(element).map(|transition| transition.attribute.clone())
+    })
 }
 
 /// Whether `value` is a Starlark `transition()` object (not an
