@@ -133,7 +133,8 @@ not independently declared package targets and are not subject to this check.
 
 `glob()` and `package()` are forbidden inside symbolic macros, finalizers
 included, also through legacy helpers (`glob() can only be used while
-evaluating a BUILD file or a legacy macro`, Package.java:691-700). `native.package_name()` continues to identify the physical
+evaluating a BUILD file or a legacy macro`, Package.java:691-700; `package()
+can only be used while evaluating a BUILD file`, PackageCallable.java:53-60). `native.package_name()` continues to identify the physical
 caller package. In-macro `exports_files()` is explicitly unsupported by this
 profile, although Bazel allows it. Ordinary legacy helper behavior is unchanged.
 
@@ -157,7 +158,8 @@ called by PackageFunction after the BUILD file, :1224-1236):
   package error of any recursive macro, reported when it would run, and the
   remaining finalizers still run.
 * They do not run when the package already has errors from the BUILD file
-  (a failed evaluation, a rule's duplicate label, a recursive macro); a
+  (a failed evaluation, a native or Starlark rule's duplicate label, a
+  recursive macro); a
   macro attribute's population error (`missing value for mandatory
   attribute`) is not such an error.
 * `native.existing_rules()` and `native.existing_rule(name)` work in a
@@ -169,8 +171,11 @@ called by PackageFunction after the BUILD file, :1224-1236):
 * A finalizer's failure (`fail()`, a name conflict with a target the BUILD
   file declared later, a non-`None` return) is the package's error and stops
   the remaining finalizers; the targets declared so far stay (`query
-  --keep_going` lists them). The traceback starts at the finalizer's BUILD
-  call.
+  --keep_going` lists them). It is reported under the call stack of the
+  finalizer's instantiation, like an eagerly expanded macro's failure: the
+  BUILD call (and a legacy macro's frames), for a finalizer a finalizer
+  instantiated its parent's implementation frames (MacroClass.java:469-481,
+  MacroInstance.reconstructParentCallStack :213-222).
 * Its declarations are located at its BUILD call (`Rule.getLocation()`,
   `query` locations), their call stack starts there, and their generator
   attributes name it, as for an eagerly expanded macro; a nested

@@ -103,11 +103,14 @@ const NOT_NATIVE: &[(&str, &str)] = &[
     ("skipped_on_error", "Evaluation of query"),
     ("skipped_on_rule_error", "package contains errors"),
     ("skipped_on_rule_error", "Evaluation of query"),
+    ("skipped_on_starlark_rule_error", "package contains errors"),
+    ("skipped_on_starlark_rule_error", "Evaluation of query"),
     ("recursion", "Evaluation of query"),
 ];
 const NATIVE_EXIT: &[(&str, i32)] = &[
     ("skipped_on_error", 1),
     ("skipped_on_rule_error", 1),
+    ("skipped_on_starlark_rule_error", 1),
     ("recursion", 1),
 ];
 
@@ -153,6 +156,32 @@ fn shown(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `(file, line)` of each frame of genuine's tracebacks
+/// (`\tFile "<WS>/fail/BUILD.bazel", line 5, column 5, in <toplevel>`), but
+/// a macro definition's (its source line `\t\tm = macro(...)`).
+fn traceback_frames(stderr: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let mut frames = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("\tFile \"") else {
+            continue;
+        };
+        let Some((file, rest)) = rest.split_once("\", line ") else {
+            continue;
+        };
+        let line_number = rest.split(',').next().unwrap_or_default();
+        let source = lines.get(index + 1).copied().unwrap_or_default().trim();
+        if source.contains(" = macro(") {
+            continue;
+        }
+        let frame = (file.to_owned(), line_number.to_owned());
+        if !frames.contains(&frame) {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
 #[test]
 fn finalizers_match_genuine() {
     let receipt = receipt();
@@ -185,19 +214,22 @@ fn finalizers_match_genuine() {
                 case["exit"]
             ));
         }
-        // DEBUG lines: genuine's, in order. A failing package's may repeat
-        // natively (the failed package is reported twice; the declared
-        // divergence of tests/symbolic_macro_attrs.rs).
+        // DEBUG lines: genuine's, in order; none when genuine has none. A
+        // failing package's may repeat natively as a whole (the failed
+        // package is reported twice; the declared divergence of
+        // tests/symbolic_macro_attrs.rs).
         let debug: Vec<&str> = stderr
             .lines()
             .filter(|line| line.starts_with("DEBUG: "))
             .collect();
         let want = strings(&case["debug"]);
         let success = case["exit"].as_i64() == Some(0);
-        let debug_ok = if success {
+        let debug_ok = if success || want.is_empty() {
             debug == want
         } else {
-            debug.len() >= want.len() && debug[..want.len()] == want[..]
+            !debug.is_empty()
+                && debug.len().is_multiple_of(want.len())
+                && debug.chunks(want.len()).all(|chunk| chunk == want)
         };
         if !debug_ok {
             problems.push(format!("DEBUG {debug:#?}, genuine {want:#?}"));
@@ -218,6 +250,23 @@ fn finalizers_match_genuine() {
                     "{} error {message:?}",
                     if expected { "unexpected" } else { "missing" }
                 ));
+            }
+        }
+        // Tracebacks: genuine's frames, but a macro definition's
+        // (`m = macro(...)`, natively `File <builtin>, in <macro m>`), each
+        // natively at its file and line (`* <WS>/pkg/BUILD.bazel:5,`, a
+        // `.bzl` file by its label: `* //defs:defs.bzl:98,`), so a deferred
+        // finalizer's error is reported under its instantiation's frames.
+        for (file, line) in traceback_frames(case["stderr"].as_str().unwrap()) {
+            let shown = match file.strip_prefix("<WS>/") {
+                Some(relative) if relative.ends_with(".bzl") => {
+                    let (package, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+                    format!("* //{package}:{name}:{line},")
+                }
+                _ => format!("* {file}:{line},"),
+            };
+            if !stderr.contains(&shown) {
+                problems.push(format!("missing traceback frame {shown:?}"));
             }
         }
         if argv[0] == "query" {

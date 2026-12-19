@@ -583,6 +583,11 @@ impl Declarations {
 
     fn forbid_in_macro(&self, function: &str) -> anyhow::Result<()> {
         if self.active_macro.borrow().is_some() {
+            // PackageCallable.packageCallable (packages/PackageCallable.java:53-60)
+            // replaces the advice that legacy macros may call it.
+            if function == "package" {
+                bail!("package() can only be used while evaluating a BUILD file");
+            }
             // Package.AbstractBuilder.fromOrFailAllowBuildOnly
             // (packages/Package.java:691-700, TargetDefinitionContext.java:226-248).
             bail!("{function}() can only be used while evaluating a BUILD file or a legacy macro");
@@ -1108,6 +1113,12 @@ pub(crate) struct DeferredOrigin {
     /// The frame name the implementation's first call is attributed to
     /// (the macro callable, as in an eagerly expanded macro's stack).
     caller: String,
+    /// The interpreter's call stack at the instantiation: a failure of the
+    /// deferred implementation is reported under it, as an eagerly
+    /// expanded macro's failure is under the BUILD call
+    /// (MacroClass.executeMacroImplementation prepends
+    /// reconstructParentCallStack, :469-481).
+    frames: starlark::eval::CallStack,
 }
 
 struct DeferredOriginFrame<'a> {
@@ -1406,6 +1417,10 @@ pub(crate) fn invoke_symbolic_macro<'v>(
             None => call_site(eval, &context.calls).map(|site| site.location),
         };
         let (stack, caller) = java_call_stack_parts(eval);
+        // MacroInstance.reconstructParentCallStack (:213-222): a nested
+        // instance's starts at its parent's implementation, without the
+        // BUILD call.
+        let frames = eval.call_stack();
         let index = context.finalizer_count.get();
         context.finalizer_count.set(index + 1);
         // Not a valid Starlark identifier: BUILD assignments cannot overwrite it.
@@ -1422,6 +1437,7 @@ pub(crate) fn invoke_symbolic_macro<'v>(
                 location,
                 stack,
                 caller,
+                frames,
             },
             ancestors: context.macro_stack.borrow().clone(),
             entry: MacroStackEntry {
@@ -1512,15 +1528,42 @@ fn expand_finalizers<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
     context: &Declarations,
 ) -> starlark::Result<()> {
-    let has_errors = context.contains_errors.get()
-        || context.glob_io_error.borrow().is_some()
-        || context.glob_symlink_issue.borrow().is_some()
-        || context
+    if context.finalizers.borrow().is_empty() {
+        return Ok(());
+    }
+    // Package.Builder.containsErrors (Package.java:1261): a rule's
+    // duplicate label (RuleClass.java:2114-2128, Rule.java:654-657), a
+    // Starlark rule's from its pending declaration.
+    let duplicate_labels = || {
+        let custom = context.custom.borrow();
+        // Pending declarations in rule order (as sync_existing walks them).
+        let mut next = custom.iter().peekable();
+        context
             .rules
             .borrow()
             .iter()
-            .any(|rule| !duplicate_label_errors(rule).is_empty());
-    if context.finalizers.borrow().is_empty() || has_errors {
+            .enumerate()
+            .any(|(index, rule)| {
+                while next.peek().is_some_and(|pending| pending.index < index) {
+                    next.next();
+                }
+                let pending = next
+                    .peek()
+                    .filter(|pending| pending.index == index)
+                    .map(|pending| (&pending.attrs, &pending.schema, &pending.declaration));
+                let invocation = pending.or_else(|| {
+                    rule.custom
+                        .as_ref()
+                        .map(|custom| (&custom.attrs, &custom.schema, &custom.declaration))
+                });
+                !duplicate_label_errors_of(rule, invocation).is_empty()
+            })
+    };
+    let has_errors = context.contains_errors.get()
+        || context.glob_io_error.borrow().is_some()
+        || context.glob_symlink_issue.borrow().is_some()
+        || duplicate_labels();
+    if has_errors {
         return Ok(());
     }
     let snapshot = context.sync_existing().len();
@@ -1576,6 +1619,7 @@ fn expand_finalizers<'v>(
             .zip(values.iter().copied())
             .collect::<Vec<_>>();
         let name = pending.entry.name.clone();
+        let frames = pending.origin.frames.clone();
         let mut stack = pending.ancestors;
         stack.push(pending.entry);
         let _origin = DeferredOriginFrame::enter(&context.deferred_origin, pending.origin);
@@ -1585,15 +1629,38 @@ fn expand_finalizers<'v>(
         let result =
             eval.with_new_recursion_scope(|eval| eval.eval_function(*implementation, &[], &kwargs));
         context.macro_stack.replace(previous);
-        let result = result?;
+        let result = result.map_err(|error| under_instantiation(error, &frames))?;
         if !result.is_none() {
-            return Err(starlark::Error::new_other(anyhow!(
-                "macro '{name}' may not return a non-None value (got {})",
-                result.to_repr()
-            )));
+            return Err(under_instantiation(
+                starlark::Error::new_other(anyhow!(
+                    "macro '{name}' may not return a non-None value (got {})",
+                    result.to_repr()
+                )),
+                &frames,
+            ));
         }
     }
     Ok(())
+}
+
+/// A deferred implementation's failure reported under the call stack of
+/// its instantiation, like an eagerly expanded macro's (the BUILD call's
+/// traceback, then the implementation's error with its own; Bazel prepends
+/// reconstructParentCallStack, MacroClass.java:469-481).
+fn under_instantiation(
+    error: starlark::Error,
+    frames: &starlark::eval::CallStack,
+) -> starlark::Error {
+    let mut wrapped = starlark::Error::new_other(anyhow!(error.to_string()));
+    wrapped.set_call_stack(|| frames.clone());
+    if let Some(location) = frames
+        .frames
+        .last()
+        .and_then(|frame| frame.location.clone())
+    {
+        wrapped.set_span(location.span, &location.file);
+    }
+    wrapped
 }
 
 /// The Labels of `package` in a converted macro attribute value (lists,
@@ -3407,6 +3474,27 @@ fn evaluate_at(
 /// value list is `LOC: Label 'L' is duplicated in the 'A' attribute of rule
 /// 'N'` at the rule's location. NODEP label lists and outputs are exempt.
 fn duplicate_label_errors(rule: &Rule) -> Vec<String> {
+    duplicate_label_errors_of(
+        rule,
+        rule.custom
+            .as_ref()
+            .map(|custom| (&custom.attrs, &custom.schema, &custom.declaration)),
+    )
+}
+
+/// [`duplicate_label_errors`] with a Starlark rule's invocation given
+/// explicitly: while the BUILD file is evaluated it is still the pending
+/// declaration (Declarations::custom; `rule.custom` is filled after the
+/// module freezes), and genuine reports the duplicate when the rule is
+/// created (RuleClass.java:2114-2128).
+fn duplicate_label_errors_of(
+    rule: &Rule,
+    custom: Option<(
+        &BTreeMap<String, AttrValue>,
+        &crate::custom_rule::SharedSchema,
+        &InvocationDeclaration,
+    )>,
+) -> Vec<String> {
     use crate::custom_rule::ConfigurablePart;
     use crate::native_rules::NativeType;
     fn lists(value: &AttrValue) -> Vec<&[String]> {
@@ -3457,8 +3545,8 @@ fn duplicate_label_errors(rule: &Rule) -> Vec<String> {
             ));
         }
     }
-    if let Some(custom) = &rule.custom {
-        let builtin = &custom.declaration.builtin;
+    if let Some((attrs, schema, declaration)) = custom {
+        let builtin = &declaration.builtin;
         for attribute in crate::native_rules::starlark_builtins(builtin.kind)
             .attrs()
             .filter(|attribute| label_list(attribute.ty))
@@ -3471,8 +3559,8 @@ fn duplicate_label_errors(rule: &Rule) -> Vec<String> {
                 ),
             ));
         }
-        for name in &custom.declaration.attr_order {
-            if custom.schema.get(name).is_some_and(|spec| {
+        for name in &declaration.attr_order {
+            if schema.get(name).is_some_and(|spec| {
                 matches!(
                     spec.kind,
                     crate::custom_rule::AttrKind::LabelList
@@ -3481,10 +3569,7 @@ fn duplicate_label_errors(rule: &Rule) -> Vec<String> {
             }) {
                 checked.push((
                     name.clone(),
-                    possibilities(
-                        custom.attrs.get(name),
-                        custom.declaration.configurable.get(name),
-                    ),
+                    possibilities(attrs.get(name), declaration.configurable.get(name)),
                 ));
             }
         }
@@ -4876,7 +4961,7 @@ def legacy():
             ),
             (
                 "native.package(default_visibility=['//visibility:public'])",
-                "package() can only be used while evaluating a BUILD file or a legacy macro",
+                "package() can only be used while evaluating a BUILD file",
             ),
             (
                 "native.exports_files(['source'])",
