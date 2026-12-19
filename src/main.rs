@@ -6476,6 +6476,14 @@ fn evaluate_rc(
     for warning in warnings {
         warn(&warning);
     }
+    // GetServerExeArgs (blaze.cc:1558-1560) runs for every command but a
+    // server-mode `shutdown` that finds no server (:1542-1548), which is
+    // always the native case.
+    if (startup.batch || command != "shutdown")
+        && let Some(warning) = bazelrc::java_home_warning(startup.autodetect_server_javabase)
+    {
+        warn(warning);
+    }
     if startup.batch {
         if command == "shutdown" {
             warn(bazelrc::BATCH_SHUTDOWN_WARNING);
@@ -6526,11 +6534,23 @@ fn batch_run_environment(
     Some(environment)
 }
 
-/// `batch_server_started` for the commands that answer before the rc files
-/// are read (`version`, `help`, `canonicalize-flags`, `dump`): the command
-/// line's `--[no]batch` decides.
+/// The client's messages for the commands that answer before the rc files
+/// are read (`version`, `help`, `canonicalize-flags`, `dump`): the JAVA_HOME
+/// warning (`bazelrc::java_home_warning`, unless `--quiet`) and
+/// `batch_server_started`. The command line's `--[no]autodetect_server_javabase`,
+/// `--[no]quiet` and `--[no]batch` decide (docs/BAZELRC.md, "Batch mode").
 fn batch_command_line(line: &bazelrc::CommandLine) {
-    if bazelrc::search_nullary(&line.startup_args, "batch", false) {
+    let startup = &line.startup_args;
+    if !bazelrc::search_nullary(startup, "quiet", false)
+        && let Some(warning) = bazelrc::java_home_warning(bazelrc::search_nullary(
+            startup,
+            "autodetect_server_javabase",
+            true,
+        ))
+    {
+        warn(warning);
+    }
+    if bazelrc::search_nullary(startup, "batch", false) {
         batch_server_started();
     }
 }

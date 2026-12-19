@@ -13,7 +13,7 @@ may set the workspace `.bazelrc` (removed otherwise). The receipt keeps each
 case's exit code, stdout and stderr with the scratch paths replaced (`<WS>`,
 `<ROOT>`, `<SCRATCH>`), the system JDK the client finds through `javac` on
 PATH replaced by `<SYSTEM_JAVABASE>`, the elapsed and critical path times by
-`<T>` and a `[FATAL ...]` timestamp by `<TIME>`. An env value may name
+`<T>` and a `[FATAL ...]` or `[INFO ...]` timestamp by `<TIME>`. An env value may name
 `<SCRATCH>`. The server-mode cases come last and the last one shuts the
 server down. tests/startup_javabase.rs replays the cases natively.
 """
@@ -101,7 +101,7 @@ CASES = [
      ['version'], JRE),
     # The running server has --noautodetect_server_javabase: this shutdown
     # warns about JAVA_HOME, then kills the server; the next one finds none
-    # (blaze.cc:1541-1547) and prints nothing.
+    # (blaze.cc:1542-1548) and prints nothing.
     ('server_shutdown_java_home_jre', None, [], ['shutdown'], JRE),
     ('no_server_shutdown_java_home_jre', None, [], ['shutdown'], JRE),
 ]
@@ -125,7 +125,7 @@ def normalize(text, ws, root, scratch, javabase):
         text = text.replace(javabase, '<SYSTEM_JAVABASE>')
     text = re.sub(r'Elapsed time: [0-9.]+s, Critical Path: [0-9.]+s',
                   'Elapsed time: <T>s, Critical Path: <T>s', text)
-    return re.sub(r'\[FATAL [0-9:.]+ ', '[FATAL <TIME> ', text)
+    return re.sub(r'\[(FATAL|INFO) [0-9:.]+ ', r'[\1 <TIME> ', text)
 
 
 def main():

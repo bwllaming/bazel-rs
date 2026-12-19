@@ -980,7 +980,7 @@ fn lost_files(old: &BTreeSet<String>, read: &BTreeSet<String>) -> Vec<String> {
 }
 
 /// The modelled startup option values.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartupState {
     pub ignore_all_rc_files: bool,
     /// `--[no]quiet` (crate::ui; the last value wins, rc files included).
@@ -988,6 +988,11 @@ pub struct StartupState {
     /// `--[no]batch` (the last value wins, rc files included): bazel-rs
     /// never runs a server, so only the console changes ([`BATCH_JVM_WARNING`]).
     pub batch: bool,
+    /// `--[no]autodetect_server_javabase` (StartupOptions,
+    /// startup_options.cc:75, 129-130; the last value wins, rc files
+    /// included; default true): whether the client looks for a system JDK,
+    /// which bazel-rs only shows through [`java_home_warning`].
+    pub autodetect_server_javabase: bool,
     /// Last rc/command-line value, resolved against the client cwd by the CLI.
     pub output_base: Option<String>,
     /// `--[no]experimental_remote_repo_contents_cache` (RemoteStartupOptions;
@@ -996,6 +1001,43 @@ pub struct StartupState {
     /// `--host_jvm_args` values, accepted without effect (no JVM) except
     /// `-DBAZEL_TRACK_SOURCE_DIRECTORIES=0`, which fails.
     pub host_jvm_args: Vec<String>,
+}
+
+impl Default for StartupState {
+    fn default() -> Self {
+        Self {
+            ignore_all_rc_files: false,
+            quiet: false,
+            batch: false,
+            autodetect_server_javabase: true,
+            output_base: None,
+            remote_repo_contents_cache: false,
+            host_jvm_args: Vec::new(),
+        }
+    }
+}
+
+/// GetSystemJavabase's warning (blaze_util_linux.cc:132-142).
+pub const JAVA_HOME_WARNING: &str =
+    "Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.";
+
+/// The client's one console effect of `--[no]autodetect_server_javabase`:
+/// with autodetection on (the default), GetServerExeArgs passes the system
+/// JDK to the server (`--default_system_javabase`, blaze.cc:515-517), and
+/// GetSystemJavabase warns when a non-empty `JAVA_HOME` has no executable
+/// `bin/javac` ([`JAVA_HOME_WARNING`]; `access(X_OK)`, so a relative value is
+/// relative to the client's working directory, like the process's). The
+/// bundled JDK runs the server either way (startup_options.cc:458-487), so
+/// nothing else changes. `None` without autodetection or warning.
+pub fn java_home_warning(autodetect: bool) -> Option<&'static str> {
+    if !autodetect {
+        return None;
+    }
+    let java_home = std::env::var_os("JAVA_HOME").filter(|value| !value.is_empty())?;
+    let javac = std::path::Path::new(&java_home).join("bin/javac");
+    rustix::fs::access(&javac, rustix::fs::Access::EXEC_OK)
+        .is_err()
+        .then_some(JAVA_HOME_WARNING)
 }
 
 /// The value of JVM system property `name` set by one `--host_jvm_args`
@@ -1094,7 +1136,7 @@ fn process_startup_flags(
                 "unsupported startup option {arg:?} from rc file {file}:{line}; startup options are never silently ignored"
             ),
             None => format!(
-                "unsupported startup option {arg:?}; the native client models only --[no]system_rc, --[no]workspace_rc, --[no]home_rc, --ignore_all_rc_files, --[no]quiet, --[no]batch, --[no]experimental_remote_repo_contents_cache, --[no]windows_enable_symlinks, --host_jvm_args, --bazelrc and --output_base"
+                "unsupported startup option {arg:?}; the native client models only --[no]system_rc, --[no]workspace_rc, --[no]home_rc, --ignore_all_rc_files, --[no]quiet, --[no]batch, --[no]experimental_remote_repo_contents_cache, --[no]windows_enable_symlinks, --[no]autodetect_server_javabase, --host_jvm_args, --bazelrc and --output_base"
             ),
         };
         if check_valid_nullary(arg)? {
@@ -1118,6 +1160,10 @@ fn process_startup_flags(
                 // runs on Linux and macOS, which always have symlinks: no
                 // effect (docs/RC_OPTIONS.md, "Startup options").
                 "windows_enable_symlinks" => {}
+                // The bundled JDK runs genuine's server either way; the
+                // client's JAVA_HOME check is the console effect
+                // (java_home_warning; docs/BAZELRC.md, "Server JVM options").
+                "autodetect_server_javabase" => state.autodetect_server_javabase = enabled,
                 "home_rc" | "system_rc" | "workspace_rc" => {
                     if enabled {
                         explicit.insert(key.to_owned());
@@ -2262,6 +2308,42 @@ mod tests {
         assert!(state(&[]));
         assert!(!state(&["--noquiet"]));
         assert!(state(&["--noquiet", "--quiet"]));
+        // `--[no]autodetect_server_javabase` (StartupOptions): on by
+        // default, the last value wins, rc lines included.
+        let autodetect = |rc_files: &[RcFile], startup: &[&str]| {
+            let line = CommandLine {
+                startup_args: startup.iter().map(|arg| arg.to_string()).collect(),
+                ..CommandLine::default()
+            };
+            let (mut warnings, mut provenance) = (Vec::new(), Vec::new());
+            process_startup_options(rc_files, &line, &mut warnings, &mut provenance)
+                .unwrap()
+                .autodetect_server_javabase
+        };
+        let no_autodetect = RcFile {
+            canonical_source_paths: vec!["/w/.bazelrc".into()],
+            options: vec![RcOption {
+                command: "startup".into(),
+                option: "--noautodetect_server_javabase".into(),
+                source: "/w/.bazelrc".into(),
+                line: 1,
+            }],
+        };
+        assert!(autodetect(&[], &[]));
+        assert!(!autodetect(&[], &["--noautodetect_server_javabase"]));
+        assert!(autodetect(
+            &[],
+            &[
+                "--noautodetect_server_javabase",
+                "--autodetect_server_javabase"
+            ]
+        ));
+        assert!(!autodetect(std::slice::from_ref(&no_autodetect), &[]));
+        assert!(autodetect(
+            std::slice::from_ref(&no_autodetect),
+            &["--autodetect_server_javabase"]
+        ));
+        assert!(java_home_warning(false).is_none());
         // `--[no]experimental_remote_repo_contents_cache` (RemoteStartupOptions):
         // modelled, the last value wins.
         let remote = |startup: &[&str]| {

@@ -142,7 +142,7 @@
     "remote execution (--remote_executor, --remote_default_exec_properties)",
     "--incompatible_enable_proto_toolchain_resolution=false",
     "SOCKS download proxies",
-    "startup options other than --[no]system_rc/--[no]workspace_rc/--[no]home_rc/--[no]ignore_all_rc_files/--[no]quiet/--[no]batch/--bazelrc/--output_base/--[no]experimental_remote_repo_contents_cache and the no-effect --host_jvm_args (but -DBAZEL_TRACK_SOURCE_DIRECTORIES=0)/--[no]windows_enable_symlinks (in rc files or on the command line)",
+    "startup options other than --[no]system_rc/--[no]workspace_rc/--[no]home_rc/--[no]ignore_all_rc_files/--[no]quiet/--[no]batch/--bazelrc/--output_base/--[no]experimental_remote_repo_contents_cache/--[no]autodetect_server_javabase and the no-effect --host_jvm_args (but -DBAZEL_TRACK_SOURCE_DIRECTORIES=0)/--[no]windows_enable_symlinks (in rc files or on the command line)",
     "external .bzl loads without materializable source roots",
     "full symbolic macro schemas, inheritance, finalizers and nesting",
     "select() on unmodelled build options",

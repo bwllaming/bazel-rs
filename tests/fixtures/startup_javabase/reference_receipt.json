@@ -9,7 +9,7 @@
   "system_javabase": "<SYSTEM_JAVABASE>"
  },
  "script": "tests/fixtures/startup_javabase/capture.py",
- "script_sha256": "33dfb5874305cfe769973b5949162cec20c2486fc9492099041c5592821ab9ce",
+ "script_sha256": "7628de3c45b3b0364070fe6cebdd0a4eb8367f25f8c7e3dc9568dca59fc7dcad",
  "workspace": {
   "MODULE.bazel": "module(name = \"javabasews\")\n",
   "BUILD.bazel": "genrule(\n    name = \"x\",\n    outs = [\"x.txt\"],\n    cmd = \"echo x > $@\",\n)\n"
@@ -154,7 +154,7 @@
    "env": {},
    "exit_code": 2,
    "stdout": "",
-   "stderr": "INFO: Reading 'startup' options from <WS>/.bazelrc: --noautodetect_server_javabase=1\n[INFO 02:53:48.047 src/main/cpp/option_processor.cc:437] Looking for the following rc files: <WS>/.bazelrc\n[INFO 02:53:48.047 src/main/cpp/rc_file.cc:94] Parsing the RcFile <WS>/.bazelrc\n[FATAL <TIME> src/main/cpp/blaze.cc:1275] In argument '--noautodetect_server_javabase=1': option '--noautodetect_server_javabase' does not take a value.\n"
+   "stderr": "INFO: Reading 'startup' options from <WS>/.bazelrc: --noautodetect_server_javabase=1\n[INFO <TIME> src/main/cpp/option_processor.cc:437] Looking for the following rc files: <WS>/.bazelrc\n[INFO <TIME> src/main/cpp/rc_file.cc:94] Parsing the RcFile <WS>/.bazelrc\n[FATAL <TIME> src/main/cpp/blaze.cc:1275] In argument '--noautodetect_server_javabase=1': option '--noautodetect_server_javabase' does not take a value.\n"
   },
   {
    "name": "batch_java_home_jre_build",

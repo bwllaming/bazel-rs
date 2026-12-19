@@ -27,10 +27,11 @@ Command-level values override the startup default; see
   `--[no]home_rc`, `--[no]ignore_all_rc_files`, `--[no]quiet`
   ([`STARTUP_QUIET.md`](STARTUP_QUIET.md)), `--[no]batch` ("Batch mode"
   below), `--bazelrc`, `--output_base`,
-  `--[no]experimental_remote_repo_contents_cache`, and, accepted without
-  effect, `--host_jvm_args` (but `-DBAZEL_TRACK_SOURCE_DIRECTORIES=0`) and
-  `--[no]windows_enable_symlinks` ([`RC_OPTIONS.md`](RC_OPTIONS.md), "Options
-  of the OSS corpus"). Any other valid
+  `--[no]experimental_remote_repo_contents_cache`,
+  `--[no]autodetect_server_javabase` ("Server JVM options" below), and,
+  accepted without effect, `--host_jvm_args` (but
+  `-DBAZEL_TRACK_SOURCE_DIRECTORIES=0`) and `--[no]windows_enable_symlinks`
+  ([`RC_OPTIONS.md`](RC_OPTIONS.md), "Options of the OSS corpus"). Any other valid
   startup option fails explicitly, also when it comes from a `startup` or
   `startup:linux` rc line (the error names the rc file:line).
 * **rc file order** (`option_processor.cc:374-490`): `/etc/bazel.bazelrc`,
@@ -105,6 +106,44 @@ option, but for what genuine 9.3.1 does differently in batch mode (capture:
 * `--[no]batch` is no part of the analysis snapshot key (like `--[no]quiet`,
   docs/ANALYSIS_SNAPSHOT.md): a hit replays filtered by the command's own
   verbosity.
+
+### Server JVM options
+
+`--[no]autodetect_server_javabase` (StartupOptions.autodetect_server_javabase,
+`startup_options.cc:75, 129-130`; default on, the last value wins, `startup`
+rc lines included) lets genuine's client fall back to a system JDK when it has
+no bundled or `--server_javabase` one (`startup_options.cc:458-487`). The
+9.3.1 release always has its bundled JDK, so the option changes no build and
+no output; bazel-rs, which has no JVM, accepts it (receipt:
+`tests/fixtures/startup_javabase/`, replayed by `tests/startup_javabase.rs`).
+Its one console effect is modelled: with autodetection on, GetServerExeArgs
+hands the server the system JDK (`--default_system_javabase`,
+`blaze.cc:515-517`), and GetSystemJavabase (`blaze_util_linux.cc:132-159`)
+warns when `JAVA_HOME` is set (non-empty) but `$JAVA_HOME/bin/javac` is not
+executable (`access(X_OK)`; a relative value is relative to the working
+directory):
+
+```
+WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.
+```
+
+* It is a client message: after the startup option warnings (the ignored
+  `--bazelrc` one), before the batch `shutdown` warning and the batch JVM
+  line, dropped by `--quiet` (the batch server's loudness does not reach it).
+  A startup option error comes first and prints no such line.
+* Every command prints it (`version`, `help` and `query` too, batch or
+  not), except a server-mode `shutdown`: genuine checks only when a server
+  runs (`blaze.cc:1542-1548`), which natively never does.
+* `version`, `help`, `canonicalize-flags` and `dump` answer before the rc
+  files are read (see "Batch mode"): the command line's
+  `--[no]autodetect_server_javabase` and `--[no]quiet` decide, so a
+  `startup --noautodetect_server_javabase` rc line does not silence their
+  warning (genuine's does).
+* Not modelled: changing the value restarts a genuine server
+  (`--default_system_javabase` is one of its arguments), with the `needs to
+  be killed` warning of "Batch mode"; a relative `JAVA_HOME` that does name a
+  JDK crashes genuine's server (`Paths must be absolute`, exit 37), while
+  bazel-rs prints nothing.
 
 ## Server: groups, `--config` and notes
 
