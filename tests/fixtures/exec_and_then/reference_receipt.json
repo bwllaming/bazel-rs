@@ -1,0 +1,1907 @@
+{
+ "bazel": "9.3.1",
+ "cases": {
+  "all": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-dbg-ST-8345e82cad25/bin/t/composed.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\npatched=patched-dbg-kept-default\n",
+    "k8-dbg-ST-8345e82cad25/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-dbg-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-dbg/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-fastbuild-ST-e12864e020d8/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild-ST-e12864e020d8/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-fastbuild-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-fastbuild/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec-ST-cecf67c2a108/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-fastbuild-exec/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/p-fastbuild-exec/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-cecf67c2a108/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [
+    {
+     "lines": [
+      "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]"
+     ],
+     "pattern": "split keys"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: 12 targets (2 packages loaded, 1 target configured)",
+    "Analyzing: 12 targets (2 packages loaded, 1 target configured)",
+    "",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
+    "INFO: Found 12 targets...",
+    "INFO: Elapsed time: 6.662s, Critical Path: 0.03s",
+    "INFO: 11 processes: 11 internal.",
+    "INFO: Build completed successfully, 11 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:all"
+   ]
+  },
+  "all_compilation_mode_opt": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "-c",
+    "opt"
+   ],
+   "outputs": {
+    "k8-dbg-ST-8345e82cad25/bin/t/composed.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\npatched=patched-dbg-kept-default\n",
+    "k8-dbg-ST-8345e82cad25/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-dbg-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-dbg/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-fastbuild-ST-e12864e020d8/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild-ST-e12864e020d8/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-fastbuild-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-opt/bin/t/tool.txt": "mode=opt\nbin=bazel-out/k8-opt/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec-ST-cecf67c2a108/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-fastbuild-exec/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/p-fastbuild-exec/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-cecf67c2a108/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: 12 targets (2 packages loaded, 1 target configured)",
+    "Analyzing: 12 targets (2 packages loaded, 1 target configured)",
+    "",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
+    "INFO: Found 12 targets...",
+    "INFO: Elapsed time: 6.760s, Critical Path: 0.02s",
+    "INFO: 11 processes: 11 internal.",
+    "INFO: Build completed successfully, 11 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:all"
+   ]
+  },
+  "chain": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-dbg-ST-8345e82cad25/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-dbg-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:chain (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:chain (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:chain (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:chain up-to-date:",
+    "  bazel-out/k8-dbg-ST-8345e82cad25/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.930s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:chain"
+   ]
+  },
+  "chain3": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec-ST-cecf67c2a108/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:chain3 (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:chain3 (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:chain3 (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:chain3 up-to-date:",
+    "  bazel-out/p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.773s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:chain3"
+   ]
+  },
+  "composed_rule": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-dbg-ST-8345e82cad25/bin/t/composed.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\npatched=patched-dbg-kept-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:composed (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:composed (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:composed (4 packages loaded, 4 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:composed up-to-date:",
+    "  bazel-bin/t/composed.txt",
+    "INFO: Elapsed time: 6.770s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:composed"
+   ]
+  },
+  "cquery_exec": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.707s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "//t:exec (HASH)\n//t:tool (HASH)\n//:p (HASH)\n//t:is_dbg (HASH)\n//flags/sub:x (HASH)\n//flags/subtle:y (HASH)\n//flags:patched (HASH)\n//flags:target (HASH)\n//flags:kept (HASH)\n//t:is_opt (HASH)\n//flags:plain (HASH)\n//flags:universal (HASH)\n",
+   "targets": [
+    "deps(//t:exec)"
+   ]
+  },
+  "cquery_exec_patch": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.783s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "//t:exec_patch (HASH)\n//:p (HASH)\n//t:tool (HASH)\n@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist (null)\n//flags:plain (HASH)\n//t:is_dbg (HASH)\n//t:is_opt (HASH)\n//flags:target (HASH)\n//flags/subtle:y (HASH)\n//flags:patched (HASH)\n//flags:universal (HASH)\n//flags/sub:x (HASH)\n//flags:kept (HASH)\n",
+   "targets": [
+    "deps(//t:exec_patch)"
+   ]
+  },
+  "cquery_split_chain": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:split_chain (2 packages loaded, 1 target configured)",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed target //t:split_chain (6 packages loaded, 23 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.689s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "//t:split_chain (HASH)\n//t:tool (HASH)\n//t:tool (HASH)\n//:p (HASH)\n@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist (null)\n//flags:target (HASH)\n//t:is_opt (HASH)\n//flags/subtle:y (HASH)\n//flags/sub:x (HASH)\n//flags:universal (HASH)\n//flags/sub:x (HASH)\n//flags:plain (HASH)\n//t:is_dbg (HASH)\n//flags:kept (HASH)\n//flags:patched (HASH)\n//flags/subtle:y (HASH)\n//flags:patched (HASH)\n//flags:target (HASH)\n//t:is_opt (HASH)\n//t:is_dbg (HASH)\n//flags:kept (HASH)\n//flags:universal (HASH)\n//flags:plain (HASH)\n",
+   "targets": [
+    "deps(//t:split_chain)"
+   ]
+  },
+  "cquery_transitions_chain": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--output=transitions",
+    "--transitions=full"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:chain (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:chain (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.727s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "NoTransition -> //t:chain (HASH)\n  tool#//t:tool#((Starlark transition:<WS>/t/defs.bzl:11:19 + Starlark transition:<WS>/t/defs.bzl:16:24) + (TestTrimmingTransition + ConfigFeatureFlagTaggedTrimmingTransition)) -> dcc6c80\n    compilation_mode:fastbuild -> [dbg]\n  $allowlist_function_transition#@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist#(null transition) -> \n",
+   "targets": [
+    "//t:chain"
+   ]
+  },
+  "cquery_transitions_composed_rule": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--output=transitions",
+    "--transitions=lite"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:composed (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:composed (4 packages loaded, 4 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.664s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "(Starlark transition:<WS>/t/defs.bzl:93:24 + Starlark transition:<WS>/t/defs.bzl:16:24) -> //t:composed (HASH)\n  $patched#//flags:patched#NoTransition -> \n  $allowlist_function_transition#@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist#(null transition) -> \n",
+   "targets": [
+    "//t:composed"
+   ]
+  },
+  "cquery_transitions_exec_group_patch": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--output=transitions",
+    "--transitions=lite"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_group_patch (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:exec_group_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.823s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "NoTransition -> //t:exec_group_patch (HASH)\n  tool#//t:tool#((exec + Starlark transition:<WS>/t/defs.bzl:11:19) + (TestTrimmingTransition + ConfigFeatureFlagTaggedTrimmingTransition)) -> 88ad190\n  $allowlist_function_transition#@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist#(null transition) -> \n",
+   "targets": [
+    "//t:exec_group_patch"
+   ]
+  },
+  "cquery_transitions_exec_patch": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--output=transitions",
+    "--transitions=lite"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
+    "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 6.625s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "NoTransition -> //t:exec_patch (HASH)\n  tool#//t:tool#((exec + Starlark transition:<WS>/t/defs.bzl:11:19) + (TestTrimmingTransition + ConfigFeatureFlagTaggedTrimmingTransition)) -> 88ad190\n  $allowlist_function_transition#@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist#(null transition) -> \n",
+   "targets": [
+    "//t:exec_patch"
+   ]
+  },
+  "cquery_transitions_split_chain": {
+   "command": "cquery",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--output=transitions",
+    "--transitions=lite"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:split_chain (2 packages loaded, 1 target configured)",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed target //t:split_chain (6 packages loaded, 23 targets configured).",
+    "INFO: Found 1 target...",
+    "INFO: Elapsed time: 7.161s, Critical Path: 0.00s",
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "stdout": "NoTransition -> //t:split_chain (HASH)\n  tool#//t:tool#((Starlark transition:<WS>/t/defs.bzl:33:19 + Starlark transition:<WS>/t/defs.bzl:16:24) + (TestTrimmingTransition + ConfigFeatureFlagTaggedTrimmingTransition)) -> dcc6c80, 9c680d0\n  $allowlist_function_transition#@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist#(null transition) -> \n",
+   "targets": [
+    "//t:split_chain"
+   ]
+  },
+  "define_excluded": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--define=a=b",
+    "--experimental_exclude_defines_from_exec_config"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.671s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "define_propagated": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--define=a=b",
+    "--experimental_exclude_defines_from_exec_config",
+    "--experimental_propagate_custom_flag=a"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=b\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.684s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "define_propagates_by_default": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--define=a=b"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=b\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.739s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "e_analysis_test": {
+   "command": "test",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [],
+     "pattern": "composed|ERROR|PASSED"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //e_analysis_test:x (2 packages loaded, 1 target configured)",
+    "Analyzing: target //e_analysis_test:x (2 packages loaded, 1 target configured)",
+    "",
+    "Analyzing: target //e_analysis_test:x (4 packages loaded, 2 targets configured)",
+    "",
+    "Analyzing: target //e_analysis_test:x (55 packages loaded, 2 targets configured)",
+    "",
+    "INFO: Analyzed target //e_analysis_test:x (80 packages loaded, 834 targets configured).",
+    "INFO: Found 1 test target...",
+    "Target //e_analysis_test:x up-to-date:",
+    "  bazel-bin/e_analysis_test/x.sh",
+    "INFO: Elapsed time: 9.546s, Critical Path: 0.09s",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 7 total actions"
+   ],
+   "stdout": "//e_analysis_test:x                                                      PASSED in 0.0s\n\nExecuted 1 out of 1 test: 1 test passes.\nThere were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.\n",
+   "targets": [
+    "//e_analysis_test:x"
+   ]
+  },
+  "e_bad_arg": {
+   "command": "build",
+   "exit": 1,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "\t\tr = rule(implementation = _impl, attrs = {\"tool\": attr.label(cfg = config.exec().and_then(\"x\"))})",
+      "Error in and_then: in call to and_then(), parameter 'transition' got value of type 'string', want 'transition'"
+     ],
+     "pattern": "and_then"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/e_bad_arg/defs.bzl\", line 11, column 90, in <toplevel>",
+    "\t\tr = rule(implementation = _impl, attrs = {\"tool\": attr.label(cfg = config.exec().and_then(\"x\"))})",
+    "Error in and_then: in call to and_then(), parameter 'transition' got value of type 'string', want 'transition'",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_bad_arg:x': error loading package 'e_bad_arg': initialization of module 'e_bad_arg/defs.bzl' failed",
+    "ERROR: error loading package 'e_bad_arg': initialization of module 'e_bad_arg/defs.bzl' failed",
+    "INFO: Elapsed time: 6.401s",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_bad_arg:x"
+   ]
+  },
+  "e_double_exec": {
+   "command": "build",
+   "exit": 1,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "\tFile \"<WS>/e_double_exec/defs.bzl\", line 11, column 61, in <toplevel>",
+      "\t\tr = rule(implementation = _impl, attrs = {\"tool\": attr.label(cfg = config.exec().and_then(config.exec()))})",
+      "Error in label: invalid composed transition for `cfg`: can't compose two exec transitions (composed at <WS>/e_double_exec/defs.bzl:11:90)",
+      "ERROR: Skipping '//e_double_exec:x': error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed",
+      "ERROR: error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed"
+     ],
+     "pattern": "composed|exec"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/e_double_exec/defs.bzl\", line 11, column 61, in <toplevel>",
+    "\t\tr = rule(implementation = _impl, attrs = {\"tool\": attr.label(cfg = config.exec().and_then(config.exec()))})",
+    "Error in label: invalid composed transition for `cfg`: can't compose two exec transitions (composed at <WS>/e_double_exec/defs.bzl:11:90)",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_double_exec:x': error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed",
+    "ERROR: error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed",
+    "INFO: Elapsed time: 6.231s",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_double_exec:x"
+   ]
+  },
+  "e_none": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [],
+     "pattern": "composed|ERROR"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //e_none:x (2 packages loaded, 1 target configured)",
+    "Analyzing: target //e_none:x (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //e_none:x (3 packages loaded, 3 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //e_none:x up-to-date (nothing to build)",
+    "INFO: Elapsed time: 6.639s, Critical Path: 0.02s",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_none:x"
+   ]
+  },
+  "e_rule_exec": {
+   "command": "build",
+   "exit": 1,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "\t\tr = rule(implementation = _impl, cfg = config.exec().and_then(patch))",
+      "Error in rule: invalid composed transition for `cfg`: it contains a native transition that can only be used as an attribute transition, such as the exec transition (composed at <WS>/e_rule_exec/defs.bzl:11:62)"
+     ],
+     "pattern": "composed|cfg"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/e_rule_exec/defs.bzl\", line 11, column 9, in <toplevel>",
+    "\t\tr = rule(implementation = _impl, cfg = config.exec().and_then(patch))",
+    "Error in rule: invalid composed transition for `cfg`: it contains a native transition that can only be used as an attribute transition, such as the exec transition (composed at <WS>/e_rule_exec/defs.bzl:11:62)",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_rule_exec:x': error loading package 'e_rule_exec': initialization of module 'e_rule_exec/defs.bzl' failed",
+    "ERROR: error loading package 'e_rule_exec': initialization of module 'e_rule_exec/defs.bzl' failed",
+    "INFO: Elapsed time: 6.051s",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_rule_exec:x"
+   ]
+  },
+  "exec": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "Extracting Bazel installation...",
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 7.699s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "exec_copt_patch": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-cecf67c2a108/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_copt_patch (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec_copt_patch (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec_copt_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec_copt_patch up-to-date:",
+    "  bazel-out/p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.886s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec_copt_patch"
+   ]
+  },
+  "exec_flag_patch_crash": {
+   "command": "build",
+   "exit": 37,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "Caused by: com.google.common.base.VerifyException: No scope info available for Starlark flag //flags:patched."
+     ],
+     "pattern": "^Caused by"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //e_exec_flag:x (2 packages loaded, 1 target configured)",
+    "Analyzing: target //e_exec_flag:x (2 packages loaded, 1 target configured)",
+    "",
+    "FATAL: bazel crashed due to an internal error. Printing stack trace:",
+    "java.lang.RuntimeException: Unrecoverable error while evaluating node 'ConfiguredTargetKey{label=//e_exec_flag:x, config=BuildConfigurationKey[274442258987e0f055ad57ffc49dfa0657553d74ca1ca716462f9dfb10afe8ea]}' (requested by nodes 'ConfiguredTargetKey{label=//e_exec_flag:x, config=BuildConfigurationKey[1d626b8f9a4f456436c915b668c7fcdaf9c8e858f04eb3f6909002a6ec7a6871]}')",
+    "\tat com.google.devtools.build.skyframe.AbstractParallelEvaluator$Evaluate.run(AbstractParallelEvaluator.java:552)",
+    "\tat com.google.devtools.build.lib.concurrent.AbstractQueueVisitor$WrappedRunnable.run(AbstractQueueVisitor.java:435)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$RunnableExecuteAction.compute(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$RunnableExecuteAction.compute(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$InterruptibleTask.exec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask.doExec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinPool$WorkQueue.topLevelExec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinPool.runWorker(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinWorkerThread.run(Unknown Source)",
+    "Caused by: com.google.common.base.VerifyException: No scope info available for Starlark flag //flags:patched.",
+    "\tat com.google.common.base.Verify.verify(Verify.java:180)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.getExecPropagatingStarlarkFlags(FunctionTransitionUtil.java:234)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.maybeGetExecDefaults(FunctionTransitionUtil.java:198)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.applyAndValidate(FunctionTransitionUtil.java:139)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider$FunctionSplitTransition.split(StarlarkAttributeTransitionProvider.java:148)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider$FunctionSplitTransition.split(StarlarkAttributeTransitionProvider.java:106)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.SplitTransition.apply(SplitTransition.java:65)",
+    "\tat com.google.devtools.build.lib.analysis.config.ExecutionTransitionFactory$ExecTransitionFinalizer.patch(ExecutionTransitionFactory.java:200)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.PatchTransition.apply(PatchTransition.java:75)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.ComposingTransitionFactory$ComposingTransition.apply(ComposingTransitionFactory.java:173)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.ComposingTransitionFactory$ComposingTransition.apply(ComposingTransitionFactory.java:139)",
+    "\tat com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache.computeIfAbsent(StarlarkTransitionCache.java:163)",
+    "\tat com.google.devtools.build.lib.analysis.producers.TransitionApplier.applyStarlarkTransition(TransitionApplier.java:133)",
+    "\tat com.google.devtools.build.skyframe.state.TaskTreeNode.run(TaskTreeNode.java:94)",
+    "\tat com.google.devtools.build.skyframe.state.Driver.drive(Driver.java:87)",
+    "\tat com.google.devtools.build.lib.skyframe.DependencyResolver.computeDependencies(DependencyResolver.java:729)",
+    "\tat com.google.devtools.build.lib.skyframe.DependencyResolver.evaluate(DependencyResolver.java:436)",
+    "\tat com.google.devtools.build.lib.skyframe.ConfiguredTargetFunction.compute(ConfiguredTargetFunction.java:305)",
+    "\tat com.google.devtools.build.skyframe.AbstractParallelEvaluator$Evaluate.run(AbstractParallelEvaluator.java:471)",
+    "\t... 8 more"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_exec_flag:x"
+   ]
+  },
+  "exec_group_patch": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_group_patch (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec_group_patch (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec_group_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec_group_patch up-to-date:",
+    "  bazel-out/p-dbg-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.774s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec_group_patch"
+   ]
+  },
+  "exec_patch": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec_patch up-to-date:",
+    "  bazel-out/p-dbg-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.807s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec_patch"
+   ]
+  },
+  "exec_patch_fastbuild": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-fastbuild-exec/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/p-fastbuild-exec/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec_patch_fastbuild (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec_patch_fastbuild (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec_patch_fastbuild (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec_patch_fastbuild up-to-date:",
+    "  bazel-out/p-fastbuild-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.705s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec_patch_fastbuild"
+   ]
+  },
+  "flags_excluded": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.749s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "flags_propagate_by_default": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x\nsubtle=y\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.769s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "patch_exec": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:patch_exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:patch_exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:patch_exec (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:patch_exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.515s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:patch_exec"
+   ]
+  },
+  "propagate_canonical_forms": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=@@//flags:kept",
+    "--experimental_propagate_custom_flag=@//flags:plain"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.676s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_define_and_label": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--define=a=b",
+    "--experimental_exclude_defines_from_exec_config",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=a",
+    "--experimental_propagate_custom_flag=//flags/subtle/..."
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=b\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.666s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_exec_patch_all": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags:kept"
+   ],
+   "outputs": {
+    "k8-dbg-ST-cd92171dcf87/bin/t/composed.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-cd92171dcf87/bin\npatched=patched-dbg-k\n",
+    "k8-dbg-ST-cd92171dcf87/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-cd92171dcf87/bin\nselected=dbg-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-dbg-k\nuniversal=u\ntarget=t\nsub=x\nsubtle=y\n",
+    "k8-dbg/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg/bin\nselected=dbg-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=t\nsub=x\nsubtle=y\n",
+    "k8-fastbuild-ST-8c40f24f2586/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild-ST-8c40f24f2586/bin\nselected=default-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-fastbuild-k\nuniversal=u\ntarget=t\nsub=x\nsubtle=y\n",
+    "k8-fastbuild/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild/bin\nselected=default-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=t\nsub=x\nsubtle=y\n",
+    "p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec-ST-cecf67c2a108/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-fastbuild-exec/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/p-fastbuild-exec/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-cecf67c2a108/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [
+    {
+     "lines": [
+      "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]"
+     ],
+     "pattern": "split keys"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: 12 targets (5 packages loaded, 1 target configured)",
+    "Analyzing: 12 targets (5 packages loaded, 1 target configured)",
+    "",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
+    "INFO: Found 12 targets...",
+    "INFO: Elapsed time: 6.911s, Critical Path: 0.03s",
+    "INFO: 11 processes: 11 internal.",
+    "INFO: Build completed successfully, 11 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:all"
+   ]
+  },
+  "propagate_invalid_label": {
+   "command": "build",
+   "exit": 2,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--experimental_propagate_custom_flag=//flags:a:b"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "ERROR: While parsing option --experimental_propagate_custom_flag=//flags:a:b: invalid target name 'a:b': target names may not contain ':'"
+     ],
+     "pattern": "experimental_propagate_custom_flag"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "ERROR: While parsing option --experimental_propagate_custom_flag=//flags:a:b: invalid target name 'a:b': target names may not contain ':'"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_label": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags:kept"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.803s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_labels_repeated": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags:kept",
+    "--experimental_propagate_custom_flag=//flags:plain"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.939s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_pattern": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags/sub/..."
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x\nsubtle=y\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.724s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_relative_form": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.726s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_root_pattern": {
+   "command": "build",
+   "exit": 2,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//..."
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "ERROR: While parsing option --experimental_propagate_custom_flag=//...: invalid package name '/': package names may not start with '/'"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_target_scope": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags:target"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.768s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "propagate_with_and_then": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--incompatible_exclude_starlark_flags_from_exec_config",
+    "--experimental_propagate_custom_flag=//flags:kept"
+   ],
+   "outputs": {
+    "p-dbg-exec/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/p-dbg-exec/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec_patch (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec_patch (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec_patch up-to-date:",
+    "  bazel-out/p-dbg-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.808s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec_patch"
+   ]
+  },
+  "propagate_without_exclusion": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p",
+    "--//flags:plain=p",
+    "--//flags:kept=k",
+    "--//flags:universal=u",
+    "--//flags:target=t",
+    "--//flags/sub:x=x",
+    "--//flags/subtle:y=y",
+    "--experimental_propagate_custom_flag=//flags:kept"
+   ],
+   "outputs": {
+    "p-opt-exec/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec/bin\nselected=opt-branch\ndefine_a=unset\nplain=p\nkept=k\npatched=patched-default\nuniversal=u\ntarget=target-default\nsub=x\nsubtle=y\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 3 packages loaded",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (5 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.791s, Critical Path: 0.03s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "repr": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "DEBUG: <WS>/repr/defs.bzl:12:6: repr <transition object> transition <transition object>",
+      "DEBUG: <WS>/repr/defs.bzl:13:6: nested <transition object> transition",
+      "DEBUG: <WS>/repr/defs.bzl:14:6: dir [\"and_then\"]",
+      "DEBUG: <WS>/repr/defs.bzl:15:6: exec dir [\"and_then\"] <built-in method and_then of ExecTransitionFactory value>"
+     ],
+     "pattern": "DEBUG"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "DEBUG: <WS>/repr/defs.bzl:12:6: repr <transition object> transition <transition object>",
+    "DEBUG: <WS>/repr/defs.bzl:13:6: nested <transition object> transition",
+    "DEBUG: <WS>/repr/defs.bzl:14:6: dir [\"and_then\"]",
+    "DEBUG: <WS>/repr/defs.bzl:15:6: exec dir [\"and_then\"] <built-in method and_then of ExecTransitionFactory value>",
+    "Analyzing: target //repr:x (2 packages loaded, 1 target configured)",
+    "Analyzing: target //repr:x (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //repr:x (2 packages loaded, 2 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //repr:x up-to-date (nothing to build)",
+    "INFO: Elapsed time: 6.549s, Critical Path: 0.02s",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action"
+   ],
+   "stdout": "",
+   "targets": [
+    "//repr:x"
+   ]
+  },
+  "split_chain": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-dbg-ST-8345e82cad25/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg-ST-8345e82cad25/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-dbg-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n",
+    "k8-fastbuild-ST-e12864e020d8/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild-ST-e12864e020d8/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-fastbuild-kept-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [
+    {
+     "lines": [
+      "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]"
+     ],
+     "pattern": "split keys"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:split_chain (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:split_chain (2 packages loaded, 1 target configured)",
+    "",
+    "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
+    "INFO: Analyzed target //t:split_chain (6 packages loaded, 23 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:split_chain up-to-date:",
+    "  bazel-out/k8-dbg-ST-8345e82cad25/bin/t/tool.txt",
+    "  bazel-out/k8-fastbuild-ST-e12864e020d8/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.757s, Critical Path: 0.03s",
+    "INFO: 3 processes: 3 internal.",
+    "INFO: Build completed successfully, 3 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:split_chain"
+   ]
+  },
+  "target_patch": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-dbg/bin/t/tool.txt": "mode=dbg\nbin=bazel-out/k8-dbg/bin\nselected=dbg-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:target_patch (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:target_patch (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:target_patch (6 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:target_patch up-to-date:",
+    "  bazel-out/k8-dbg/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.876s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:target_patch"
+   ]
+  },
+  "writer_exec_crash": {
+   "command": "build",
+   "exit": 37,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "Caused by: com.google.common.base.VerifyException: No scope info available for Starlark flag //flags:patched."
+     ],
+     "pattern": "^Caused by"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //e_writer_exec:x (2 packages loaded, 1 target configured)",
+    "Analyzing: target //e_writer_exec:x (2 packages loaded, 1 target configured)",
+    "",
+    "FATAL: bazel crashed due to an internal error. Printing stack trace:",
+    "java.lang.RuntimeException: Unrecoverable error while evaluating node 'ConfiguredTargetKey{label=//e_writer_exec:x, config=BuildConfigurationKey[274442258987e0f055ad57ffc49dfa0657553d74ca1ca716462f9dfb10afe8ea]}' (requested by nodes 'ConfiguredTargetKey{label=//e_writer_exec:x, config=BuildConfigurationKey[1d626b8f9a4f456436c915b668c7fcdaf9c8e858f04eb3f6909002a6ec7a6871]}')",
+    "\tat com.google.devtools.build.skyframe.AbstractParallelEvaluator$Evaluate.run(AbstractParallelEvaluator.java:552)",
+    "\tat com.google.devtools.build.lib.concurrent.AbstractQueueVisitor$WrappedRunnable.run(AbstractQueueVisitor.java:435)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$RunnableExecuteAction.compute(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$RunnableExecuteAction.compute(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask$InterruptibleTask.exec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinTask.doExec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinPool$WorkQueue.topLevelExec(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinPool.runWorker(Unknown Source)",
+    "\tat java.base/java.util.concurrent.ForkJoinWorkerThread.run(Unknown Source)",
+    "Caused by: com.google.common.base.VerifyException: No scope info available for Starlark flag //flags:patched.",
+    "\tat com.google.common.base.Verify.verify(Verify.java:180)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.getExecPropagatingStarlarkFlags(FunctionTransitionUtil.java:234)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.maybeGetExecDefaults(FunctionTransitionUtil.java:198)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.applyAndValidate(FunctionTransitionUtil.java:139)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider$FunctionSplitTransition.split(StarlarkAttributeTransitionProvider.java:148)",
+    "\tat com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider$FunctionSplitTransition.split(StarlarkAttributeTransitionProvider.java:106)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.SplitTransition.apply(SplitTransition.java:65)",
+    "\tat com.google.devtools.build.lib.analysis.config.ExecutionTransitionFactory$ExecTransitionFinalizer.patch(ExecutionTransitionFactory.java:200)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.PatchTransition.apply(PatchTransition.java:75)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.ComposingTransitionFactory$ComposingTransition.apply(ComposingTransitionFactory.java:177)",
+    "\tat com.google.devtools.build.lib.analysis.config.transitions.ComposingTransitionFactory$ComposingTransition.apply(ComposingTransitionFactory.java:139)",
+    "\tat com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache.computeIfAbsent(StarlarkTransitionCache.java:163)",
+    "\tat com.google.devtools.build.lib.analysis.producers.TransitionApplier.applyStarlarkTransition(TransitionApplier.java:133)",
+    "\tat com.google.devtools.build.skyframe.state.TaskTreeNode.run(TaskTreeNode.java:94)",
+    "\tat com.google.devtools.build.skyframe.state.Driver.drive(Driver.java:87)",
+    "\tat com.google.devtools.build.lib.skyframe.DependencyResolver.computeDependencies(DependencyResolver.java:729)",
+    "\tat com.google.devtools.build.lib.skyframe.DependencyResolver.evaluate(DependencyResolver.java:436)",
+    "\tat com.google.devtools.build.lib.skyframe.ConfiguredTargetFunction.compute(ConfiguredTargetFunction.java:305)",
+    "\tat com.google.devtools.build.skyframe.AbstractParallelEvaluator$Evaluate.run(AbstractParallelEvaluator.java:471)",
+    "\t... 8 more"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_writer_exec:x"
+   ]
+  }
+ },
+ "elf_sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+ "script": "tests/fixtures/exec_and_then/capture.py",
+ "script_sha256": "b959bbcd584101b71748114e0f4b3425550f76b60d6bb5aa75cf19bc5e83b17a"
+}

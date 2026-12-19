@@ -95,6 +95,7 @@ tests/fixtures/dump_command/ws
 tests/fixtures/eager_resolution_mapping/localdep
 tests/fixtures/eager_resolution_mapping/workspace
 tests/fixtures/enable_runfiles_option/workspace
+tests/fixtures/exec_and_then/workspace
 tests/fixtures/exec_groups/workspace
 tests/fixtures/execution_info/workspace
 tests/fixtures/execution_options/workspace

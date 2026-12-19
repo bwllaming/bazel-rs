@@ -1,0 +1,3 @@
+load("//flags:defs.bzl", "string_flag")
+
+string_flag(name = "y", build_setting_default = "y-default", visibility = ["//visibility:public"])

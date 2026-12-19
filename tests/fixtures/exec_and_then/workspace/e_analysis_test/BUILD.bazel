@@ -1,0 +1,3 @@
+load(":defs.bzl", "r_test")
+
+r_test(name = "x")

@@ -1,0 +1,11 @@
+load(":defs.bzl", "scoped_flag", "string_flag")
+
+string_flag(name = "plain", build_setting_default = "plain-default", visibility = ["//visibility:public"])
+
+string_flag(name = "kept", build_setting_default = "kept-default", visibility = ["//visibility:public"])
+
+string_flag(name = "patched", build_setting_default = "patched-default", visibility = ["//visibility:public"])
+
+scoped_flag(name = "universal", build_setting_default = "universal-default", scope = "universal", visibility = ["//visibility:public"])
+
+scoped_flag(name = "target", build_setting_default = "target-default", scope = "target", visibility = ["//visibility:public"])

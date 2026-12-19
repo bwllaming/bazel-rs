@@ -1,0 +1,50 @@
+load(
+    ":defs.bzl",
+    "composed_rule",
+    "tool",
+    "use_chain",
+    "use_chain3",
+    "use_exec",
+    "use_exec_copt_patch",
+    "use_exec_group_patch",
+    "use_exec_patch",
+    "use_patch_exec",
+    "use_split_chain",
+    "use_target_patch",
+)
+
+config_setting(name = "is_opt", values = {"compilation_mode": "opt"})
+
+config_setting(name = "is_dbg", values = {"compilation_mode": "dbg"})
+
+tool(
+    name = "tool",
+    visibility = ["//visibility:public"],
+    selected = select({
+        ":is_opt": "opt-branch",
+        ":is_dbg": "dbg-branch",
+        "//conditions:default": "default-branch",
+    }),
+)
+
+use_exec(name = "exec", tool = ":tool")
+
+use_exec_patch(name = "exec_patch", tool = ":tool")
+
+use_exec_patch(name = "exec_patch_fastbuild", tool = ":tool", mode = "fastbuild")
+
+use_exec_copt_patch(name = "exec_copt_patch", tool = ":tool")
+
+use_exec_group_patch(name = "exec_group_patch", tool = ":tool")
+
+use_patch_exec(name = "patch_exec", tool = ":tool")
+
+use_chain(name = "chain", tool = ":tool")
+
+use_chain3(name = "chain3", tool = ":tool")
+
+use_target_patch(name = "target_patch", tool = ":tool")
+
+use_split_chain(name = "split_chain", tool = ":tool")
+
+composed_rule(name = "composed")
