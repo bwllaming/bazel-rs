@@ -1,0 +1,19 @@
+load(":defs.bzl", "flagged", "patched_first")
+
+flagged(name = "plain")
+
+patched_first(name = "first")
+
+config_feature_flag(
+    name = "ff",
+    allowed_values = [
+        "a",
+        "b",
+    ],
+    default_value = "a",
+)
+
+flagged(
+    name = "set",
+    feature_flags = {":ff": "b"},
+)

@@ -1,1 +1,6 @@
 platform(name = "p")
+
+platform(
+    name = "pf",
+    flags = ["--copt=-DFROMPLATFORM"],
+)

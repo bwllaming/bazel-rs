@@ -1,0 +1,11 @@
+load(":defs.bzl", "after", "before")
+
+after(
+    name = "after",
+    tool = "//t:tool",
+)
+
+before(
+    name = "before",
+    tool = "//t:tool",
+)

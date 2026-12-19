@@ -109,6 +109,38 @@ CASES = {
         'build', BUILD + FLAGS + ['--define=a=b', '--experimental_exclude_defines_from_exec_config',
                                   EXCLUDE, PROPAGATE + 'a', PROPAGATE + '//flags/subtle/...'],
         ['//t:exec'], [], TOOL),
+    'query_tool_deps_exec_patch': ('query', [], ['deps(//t:exec_patch)'], [], []),
+    'query_notool_deps_exec_patch': ('query', ['--notool_deps'], ['deps(//t:exec_patch)'], [], []),
+    'query_notool_deps_exec': ('query', ['--notool_deps'], ['deps(//t:exec)'], [], []),
+    'query_notool_deps_chain': ('query', ['--notool_deps'], ['deps(//t:chain)'], [], []),
+    # The crash needs a touched Starlark flag missing from the starting
+    # configuration (StarlarkTransitionCache.addDefaultStarlarkOptions
+    # copies scope info only from it): with both set it succeeds.
+    'exec_flag_after_set': ('build', BUILD + ['--//flags:kept=k', '--//flags:patched=x'],
+                            ['//exec_flag:after'], [], TOOL),
+    'exec_flag_after_kept_only': ('build', BUILD + ['--//flags:kept=k'], ['//exec_flag:after'],
+                                  [r'^Caused by'], []),
+    'exec_flag_before_set': ('build', BUILD + ['--//flags:patched=x'], ['//exec_flag:before'],
+                             [], TOOL),
+    'exec_flag_before_unset': ('build', BUILD, ['//exec_flag:before'], [r'^Caused by'], []),
+    # The execution platform's flags are no difference from the exec baseline
+    # (BaselineOptionsFunction maps it through the key producer): no ST- hash;
+    # a transition's own --copt is overridden by them.
+    'exec_platform_flags': ('build', ['--platforms=//:p', '--host_platform=//:pf'],
+                            ['//t:exec', '//t:exec_patch', '//t:exec_copt_patch'], [], TOOL),
+    # A later element reads an option the execution platform's flags set.
+    'exec_platform_flags_then_patch': ('build', ['--platforms=//:p', '--host_platform=//:pf'],
+                                       ['//plat:x'], [], TOOL),
+    'propagate_subpackages_label': (
+        'build', BUILD + FLAGS + [EXCLUDE, PROPAGATE + '//flags/sub:__subpackages__'],
+        ['//t:exec'], [], TOOL),
+    'e_and_then_noarg': ('build', BUILD, ['//e_and_then_noarg:x'], [r'and_then'], []),
+    'e_and_then_two': ('build', BUILD, ['//e_and_then_two:x'], [r'and_then'], []),
+    'e_and_then_kw': ('build', BUILD, ['//e_and_then_kw:x'], [r'and_then'], []),
+    'and_then_named': ('build', BUILD, ['//and_then_named:x'], [r'Error in'], []),
+    # A rule transition composing config_common.config_feature_flag_transition.
+    'ff_composed': ('build', BUILD, ['//ff:plain', '//ff:first'], [], ['plain.ff.txt', 'first.ff.txt']),
+    'ff_composed_values': ('build', BUILD, ['//ff:set'], [r'ERROR'], ['set.ff.txt']),
     'e_double_exec': ('build', BUILD, ['//e_double_exec:x'], [r'composed|exec'], []),
     'e_rule_exec': ('build', BUILD, ['//e_rule_exec:x'], [r'composed|cfg'], []),
     'e_bad_arg': ('build', BUILD, ['//e_bad_arg:x'], [r'and_then'], []),
