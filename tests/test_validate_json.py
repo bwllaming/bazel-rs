@@ -47,7 +47,6 @@ MESSAGES = {
     'nested':'in dict key "a": at list index 0: cannot encode Label as JSON',
     **{p:'input is not valid JSON' for p in ('numeric-eof','encode-numeric-eof')},
     **{p:'nesting depth limit exceeded' for p in ('depth65','cycle')},
-    **{p:'JSON resource budget exceeded' for p in ('range-quota','default-quota')},
     'native-info':'NativeInfo unsupported in JSON','external-file':'external File unsupported in JSON',
 }
 
@@ -137,7 +136,7 @@ def synthetic(reference_only=False):
 class PlanTests(unittest.TestCase):
     def test_eight_families_complete_and_syntax(self):
         self.assertEqual((len(s.CASEPLAN),s.plan_receipt(True)['phases'],s.plan_receipt(True)['commands']),(8,37,69))
-        self.assertEqual((s.plan_receipt(False)['probes'],s.plan_receipt(False)['phases'],s.plan_receipt(False)['commands']),(45,82,127))
+        self.assertEqual((s.plan_receipt(False)['probes'],s.plan_receipt(False)['phases'],s.plan_receipt(False)['commands']),(45,82,129))
         for c in s.CASEPLAN:
             self.assertEqual(len(c['probes']),len(set(c['probes'])))
             for p in c['probes']:
@@ -155,7 +154,7 @@ class PlanTests(unittest.TestCase):
 
     def test_method_specific_capacity_is_bound_in_plan(self):
         legacy=dict(weighted_bytes=64*1024*1024,nodes=100000,max_open_containers=64,
-            budget_scope='per_invocation_shared_cumulative')
+            budget_scope='per_invocation_shared_cumulative',scaling='installed_memory_cap_floor')
         expected={m:legacy.copy() for m in ('encode','indent','encode_indent')}
         expected['decode']=dict(legacy,weighted_bytes=256*1024*1024,nodes=250000,effective_utf8_input_bytes=8*1024*1024)
         self.assertEqual(s.NATIVE_CAPACITY,expected)
@@ -168,13 +167,17 @@ class PlanTests(unittest.TestCase):
             plan['native_capacity']['decode']['nodes']=1
             self.assertEqual(s.NATIVE_CAPACITY,expected)
 
-    def test_only_decode_quota_uses_new_node_boundary_and_never_default_success(self):
-        v=s.fixture('profile','default-quota')
-        self.assertIn(b'json.decode("["+"null,"*249999+"null]",default=[])',v['files']['defs.bzl'])
-        self.assertEqual((v['diagnostic'],v['expected'],v['actions'],v['markers'],v['native_only']),
-            ('default-quota',{},0,['JSON_CALLBACK'],True))
-        self.assertEqual(s.steps_for('profile','default-quota','native'),[('reject','build','//:consume',[])])
-        self.assertIn(b'json.encode(range(100001))',s.fixture('profile','range-quota')['files']['defs.bzl'])
+    def test_quota_probes_beyond_the_floors_succeed_like_bazel(self):
+        # The ceilings follow the installed memory cap (every CLI command
+        # installs one): beyond the NATIVE_CAPACITY floors both succeed.
+        for probe,expression,length in (('default-quota',b'json.decode("["+"null,"*249999+"null]",default=[])',250000),
+                ('range-quota',b'json.encode(range(100001))',588898)):
+            v=s.fixture('profile',probe)
+            self.assertIn(b'if len('+expression+b') != '+str(length).encode()+b':',v['files']['defs.bzl'])
+            self.assertEqual((v['diagnostic'],v['expected'],v['actions'],v['native_only']),
+                (None,{'consume.out':b'ok\n'},1,True))
+            self.assertEqual(s.steps_for('profile',probe,'native'),[('cold','build','//:consume',[]),('warm','build','//:consume',[])])
+            self.assertNotIn(probe,s.NATIVE_MESSAGES)
 
     def test_current_float_api_exact_golden_and_bit_binding(self):
         rows=s.float_rows();self.assertEqual(len(rows),1024)
@@ -302,7 +305,7 @@ class DiagnosticTests(unittest.TestCase):
             s.require_rejection(record('error: '+message,1),d,'native')
             # 'frozen': the native text is Bazel's own Starlark.checkMutable text;
             # 'immutable': since N33 it is Bazel's field-assignment text.
-            if d not in ('native-info','external-file','depth65','range-quota','default-quota','frozen','immutable'):
+            if d not in ('native-info','external-file','depth65','frozen','immutable'):
                 with self.assertRaises(ValueError):s.require_rejection(record('Error: '+message,1),d,'reference')
             for wrong in (message+' unrelated', 'unrelated '+message, '    error: '+message):
                 with self.assertRaises(ValueError):s.require_rejection(record('error: '+wrong if not wrong.startswith('    ') else wrong,1),d,'native')
@@ -327,15 +330,13 @@ class DiagnosticTests(unittest.TestCase):
                 'error: cannot set .decode field of json value','error: cannot set .encode field of json value extra'):
             with self.assertRaises(ValueError):s.require_rejection(record(wrong,1),'immutable','native')
 
-    def test_resource_message_is_exact_neutral_and_never_fallback(self):
+    def test_quota_probes_have_no_rejection_projection(self):
+        # No longer diagnostics: a rejection of either is never accepted.
         for probe in ('range-quota','default-quota'):
-            message='JSON host preparation resource limit exceeded'
-            self.assertEqual(s.NATIVE_MESSAGES[probe],message)
-            s.require_rejection(record('Error: '+message,1),probe,'native')
-            for wrong in ('JSON host preparation resource limit exceeded (64 MiB)',
-                    'JSON resource budget exceeded','JSON maximum open container depth exceeded (64)'):
-                with self.assertRaises(ValueError):s.require_rejection(record('Error: '+wrong,1),probe,'native')
-            with self.assertRaises(ValueError):s.require_rejection(record('JSON_ACTION_READY',0),probe,'native')
+            self.assertNotIn(probe,s.NATIVE_MESSAGES)
+            self.assertNotIn(probe,s.DIAGNOSTICS)
+            with self.assertRaises((KeyError,ValueError)):
+                s.require_rejection(record('Error: JSON host preparation resource limit exceeded',1),probe,'native')
 
 
 class ReplayTests(unittest.TestCase):

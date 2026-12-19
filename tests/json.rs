@@ -715,9 +715,11 @@ fn resource_dag_huge_range_prefix_and_repeated_alias_output_are_bounded() {
 #[test]
 fn decode_resource_node_duplicate_and_bigint_limits_never_return_default() {
     // At most ~1.3 MB input each; never ask the process to manufacture GBs.
-    // Discarded duplicate values must still consume cumulative work/nodes.
+    // Discarded duplicate values must still consume cumulative work/nodes:
+    // 100,000 duplicates are charged ~340 MB, well past the 256 MiB ceiling of
+    // the 256 MB cap these tests run under.
     for body in [
-        "x=json.decode('{'+ '\"x\":[],'*80000+'\"x\":[]}',default='FALLBACK_RETURNED')",
+        "x=json.decode('{'+ '\"x\":[],'*100000+'\"x\":[]}',default='FALLBACK_RETURNED')",
         "x=json.decode('9'*1000000,default='FALLBACK_RETURNED')",
     ] {
         Workspace::rejects(body, "resource limit");

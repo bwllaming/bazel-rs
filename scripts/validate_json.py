@@ -59,7 +59,7 @@ LIMITATIONS = [
     'Corrected run38 nineteen action outputs are bound exactly. Named derivative replaces unsupported BUILD print with a tuple assignment evaluating the same JSON expressions; original tracked fixture remains unchanged. Source edit changes only producer string attr; only dependency.json output/action changes (native 1 execution, 18 hits).',
     'File main source/generated profile only. Exact native and reference k8-fastbuild triples (native wrote rust-fastbuild before N41 closed D1) are checked independently, NOT byte parity via path normalization.',
     'Builtin NativeInfo and external File are EXPLICIT_OUT_OF_PROFILE native boundaries, not reference error claims and not empty-object encoding.',
-    'Native depth 64 remains shared. Decode alone uses 256 MiB weighted/250000 nodes and an 8 MiB effective UTF-8 input ceiling. Encode/Indent/EncodeIndent retain 64 MiB weighted/100000 nodes, one cumulative budget per invocation including all helper stages. HostBudget Default and non-JSON profiles are unchanged; decoded values need not fit encoding. These are safety bounds, not JVM thresholds or RSS guarantees. Rust tests independently cover capacity/adversarial/producer-consumer behavior, preexisting BigInt, preclone checks, fake NativeSlot types, DAG/quota/internal errors; this CLI matrix does not replace them.',
+    'Native depth 64 remains shared. The JSON ceilings follow the installed memory cap (docs/MEMORY.md, Host preparation budgets; every CLI command installs one): the cap in weighted bytes and the nodes that weigh as much, decode input up to an eighth of it; NATIVE_CAPACITY lists the floors (also the ceilings without a cap): decode 256 MiB weighted/250000 nodes/8 MiB effective UTF-8 input, Encode/Indent/EncodeIndent 64 MiB weighted/100000 nodes, one cumulative budget per invocation including all helper stages. Bazel bounds none of them, so range-quota (json.encode(range(100001))) and default-quota (a 250000-null decode) succeed like Bazel. Decoded values need not fit encoding. These are safety bounds, not JVM thresholds or RSS guarantees. Rust tests independently cover capacity/adversarial/producer-consumer behavior, preexisting BigInt, preclone checks, fake NativeSlot types, DAG/quota/internal errors; this CLI matrix does not replace them.',
     'Byte-string default UTF8 key order only; nondefault UTF16 semantics excluded. Indentation preserves harmless observed quirks, not strict JSON validation.',
     'Diagnostic categories/offsets use separate native and reference messages. Native resource text is bound to the current candidate source, pending frozen CLI execution; other exact projections retain observed messages. Native unsupported values omit reference type names and nested key/index context; NO rich diagnostic-text/context parity claim. Bound fixture inputs and callback markers establish the actual rejected types.',
     'All execution receipts require unchanged start/end and pre-command production/binary/source/registry pins; concurrent edits invalidate preparation acceptance.',
@@ -78,13 +78,22 @@ CASEPLAN = [
     common.case('module-bzl', ('repository-callback',)),
     common.case('profile', ('main-files', 'depth64', 'depth65-default', 'depth65', 'cycle', 'range-quota', 'default-quota', 'native-info', 'external-file')),
 ]
+# The probes beyond the NATIVE_CAPACITY floors (encode: range(100001), more
+# than 100000 nodes; decode: root + 250000 nulls, more than 250000 nodes), and
+# their result lengths.
+QUOTA_SUCCESSES = {
+    'range-quota': ('json.encode(range(100001))', 588898),
+    'default-quota': ('json.decode("["+"null,"*249999+"null]",default=[])', 250000),
+}
 NATIVE_ONLY = {'depth64', 'depth65-default', 'depth65', 'cycle', 'range-quota', 'default-quota', 'native-info', 'external-file'}
 # Candidate policy metadata, not an execution/approval claim or a Bazel contract.
-# No effective-input ceiling is imposed separately on encoding/formatting.
+# No effective-input ceiling is imposed separately on encoding/formatting. The
+# values are floors: with an installed memory cap the ceilings are the cap in
+# weighted bytes and the nodes that weigh as much (decode input: an eighth).
 NATIVE_CAPACITY = {
     method: dict(weighted_bytes=(256 if method == 'decode' else 64) * 1024 * 1024,
         nodes=250000 if method == 'decode' else 100000, max_open_containers=64,
-        budget_scope='per_invocation_shared_cumulative',
+        budget_scope='per_invocation_shared_cumulative', scaling='installed_memory_cap_floor',
         **({'effective_utf8_input_bytes': 8 * 1024 * 1024} if method == 'decode' else {}))
     for method in ('decode', 'encode', 'indent', 'encode_indent')
 }
@@ -200,10 +209,7 @@ def fixture(family, probe):
         'label':'json.encode(Label("//:consume"))', 'module':'json.encode(json)', 'callable':'json.encode(json.encode)',
         'nested':'json.encode({"a":[Label("//:consume")]})', 'numeric-eof':'json.indent("1")',
         'encode-numeric-eof':'json.encode_indent(1)', 'option-type':'json.indent("[]",indent=None)',
-        'native-info':'json.encode(DefaultInfo())', 'range-quota':'json.encode(range(100001))',
-        # Root + 250000 nulls exceeds Decode's node ceiling, below its byte/input
-        # ceilings (Rust boundary proof). Numeric tokens can hit bytes first.
-        'default-quota':'json.decode("["+"null,"*249999+"null]",default=[])',
+        'native-info':'json.encode(DefaultInfo())',
         'depth65':'json.decode("["*65+"0"+"]"*65)',
     }
     if family == 'api' and probe in ('metadata','build'):
@@ -287,6 +293,11 @@ def fixture(family, probe):
         else:
             body = 'fallback=[]\ngot=json.decode("["*65+"0"+"]"*65,default=fallback)\ngot.append(1)\nif fallback != [1]:\n    fail("DEFAULT_WRONG_IDENTITY")\nprint("JSON_DEFAULT_IDENTITY")\n'+result()
             v['markers'].append('JSON_DEFAULT_IDENTITY')
+    elif family == 'profile' and probe in QUOTA_SUCCESSES:
+        # Beyond the floors, within the ceilings an installed memory cap gives:
+        # Bazel bounds neither, the native profile now succeeds like it.
+        expression, length = QUOTA_SUCCESSES[probe]
+        body = 'if len('+expression+') != '+str(length)+':\n    fail("QUOTA_VALUE_WRONG")\n'+result()
     elif family == 'profile' and probe == 'cycle':
         body = 'a=[]\na.append(a)\njson.encode(a)\n'+result()
         v['diagnostic'] = 'cycle'
@@ -320,7 +331,6 @@ DIAGNOSTICS = {
     'nested':r'in dict key "a": at list index 0: cannot encode Label as JSON',
     **{p:r'input is not valid JSON' for p in ('numeric-eof','encode-numeric-eof')},
     **{p:r'(?:nesting depth limit exceeded|cyclic[^\n]*JSON|JSON[^\n]*cycl)' for p in ('depth65','cycle')},
-    **{p:r'(?:resource|budget|quota|node limit|size limit)[^\n]*(?:exceed|limit)|(?:exceed)[^\n]*(?:budget|limit)' for p in ('range-quota','default-quota')},
     'native-info':r'(?:NativeInfo|DefaultInfo|builtin provider)[^\n]*(?:unsupported|not supported|outside)|cannot encode DefaultInfo',
     'external-file':r'(?:external|main.repository|MAIN)[^\n]*(?:File|file|JSON|unsupported)|(?:File|file)[^\n]*(?:external|main.repository|MAIN)',
 }
@@ -346,7 +356,6 @@ NATIVE_MESSAGES = {
     **{p: 'cannot encode unsupported value as JSON' for p in ('label','module','callable','nested')},
     **{p: 'at offset 1, unexpected end of number' for p in ('numeric-eof','encode-numeric-eof')},
     'depth65': 'JSON maximum open container depth exceeded (64)',
-    **{p: 'JSON host preparation resource limit exceeded' for p in ('range-quota','default-quota')},
     'native-info': 'cannot encode native Info as JSON',
     'external-file': 'cannot encode unsupported File profile as JSON',
 }

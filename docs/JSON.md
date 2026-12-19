@@ -68,7 +68,10 @@ original cumulative budget. With an installed memory cap (every CLI command)
 all of these ceilings rise to the cap like every `HostBudget::default()`
 (the decode input to an eighth of its byte ceiling): docs/MEMORY.md, "Host
 preparation budgets"; the figures above are the floor and the profile without
-a cap.
+a cap. So the CLI matrix's `range-quota` (`json.encode(range(100001))`) and
+`default-quota` (a 250,000-null decode) probes, once rejections, now succeed
+like Bazel (scripts/validate_json.py `QUOTA_SUCCESSES`; its plan has 129
+commands).
 Resource, arithmetic and allocation failures cannot return a supplied decode
 default; only the established syntax/depth cases can do so.
 

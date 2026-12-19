@@ -33,7 +33,6 @@ use crate::fast_hash::FxHashMap;
 use crate::label::{Label, PackageId};
 use crate::loading::LoadPrintEvent;
 use crate::package::{Package, Rule};
-use crate::repository_budget::HostBudget;
 
 use super::super::super::{
     LoadStep, SourceDirProbe, SourceProbes, SourceSide, Target, check_macro_namespace,
@@ -56,7 +55,7 @@ pub(crate) struct Loading {
     /// `Engine::source_dir_probes`, moved in for the evaluation.
     pub(crate) probes: Mutex<crate::engine::SourceProbeMap>,
     /// `Engine::group_budget`, moved in for the evaluation.
-    pub(crate) group_budget: Mutex<HostBudget>,
+    pub(crate) group_budget: Mutex<crate::engine::GroupBudget>,
     /// Package loads run on pool threads (no repository demand: a unit
     /// that needs one asks the coordinator's lane).
     pub(crate) pooled: std::sync::atomic::AtomicBool,
@@ -800,25 +799,14 @@ fn resolve_group(
                 "package group DAG exceeds depth limit 256 path nodes".into()
             ));
         }
-        let charged = (|| {
-            let mut budget = shared
-                .loading
-                .group_budget
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            budget.node()?;
-            definition.own_specs.charge(&mut budget)?;
-            for part in [&label.repository, &label.package, &label.name] {
-                budget.string(part)?;
-            }
-            for edge in &definition.includes {
-                budget.node()?;
-                for part in [&edge.repository, &edge.package, &edge.name] {
-                    budget.string(part)?;
-                }
-            }
-            Ok::<(), String>(())
-        })();
+        // Once per label: a restarted or racing resolution is not charged
+        // again (crate::engine::GroupBudget).
+        let charged = shared
+            .loading
+            .group_budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .charge_once(label, definition);
         if let Err(error) = charged {
             return Ok(Err(error));
         }

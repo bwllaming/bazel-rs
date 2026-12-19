@@ -48,7 +48,7 @@ inventory") and B72's module metadata (docs/OSS_CORPUS.md).
 | a Starlark rule invocation: its schema and every attribute value | `custom_rule.rs` (rule call) |
 | an attribute descriptor's default, provider requirements | `custom_rule.rs`, `providers.rs` |
 | a BUILD file's package_group declarations; a visibility list | `package.rs` |
-| every package_group the command resolves (cumulative, per command) | `engine.rs`, `engine/eval/nodes/loading.rs` |
+| every package_group the command resolves (cumulative, per command; each group once, also when its resolution restarts or evaluator workers race: `engine::GroupBudget`) | `engine.rs`, `engine/eval/nodes/loading.rs` |
 | a `repository_rule()` definition, `subrule()` exports and attributes | `repository_rule.rs`, `subrule.rs` |
 | a MODULE.bazel file's tag and innate repository attributes (one per file); an innate `use_repo_rule` group's declarations | `bzlmod.rs`, `repository.rs` |
 | one `json.encode`/`encode_indent`/`indent` call; one `json.decode` call (its own floor: 256 MiB / 250,000 nodes and an 8 MiB input) | `json.rs` |
@@ -72,7 +72,13 @@ below peaks at 269 MB RSS — so only an input that
 would exhaust the cap anyway still fails here, before copying it, and the
 watchdog's exit 33 stays the real memory limit. Without an installed cap
 (library callers, unit tests) the fixed profile applies; it is also the
-floor. No corpus run reported a host preparation limit since B72's fix
+floor. With neither `--memory-limit` nor `BAZEL_RS_MAX_MEMORY_MB` the cap is
+the default one above (the smaller of 16 GB and 50% of MemTotal), so whether
+an input near a ceiling loads can depend on the machine: pin
+`BAZEL_RS_MAX_MEMORY_MB` in CI (as the default-cap note recommends) for
+reproducible outcomes. Snapshots do not key on the cap (src/snapshot/key.rs):
+a failure saves none, so one recorded under a larger cap can only replay a
+success under a smaller one. No corpus run reported a host preparation limit since B72's fix
 (docs/OSS_CORPUS.md; the corpus's largest BUILD file is grpc's 309 KB
 `src/core/BUILD`, its largest JSON lockfile 929 KB), and none of ~/code's
 canary builds did: neither changes. The opt-in `BAZEL_RS_LARGE_PACKAGES` (×16)

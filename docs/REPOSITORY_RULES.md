@@ -611,9 +611,11 @@ implementation limits, not a security sandbox.
 
 Direct preparation also preflights one aggregate host budget across a usage's
 declarations before binding or executing any callback. Repeated schema/default
-expansion, names and raw nested arguments count toward the existing 64 MiB
-weighted-byte and 100,000-node limits; name-only declarations cannot amplify a
-large dictionary default without accounting for each copy.
+expansion, names and raw nested arguments count toward the host budget's
+weighted-byte and node ceilings (the installed memory cap, at least 64 MiB /
+100,000 nodes: docs/MEMORY.md, "Host preparation budgets"); name-only
+declarations cannot amplify a large dictionary default without accounting for
+each copy.
 
 ## Publication and freshness
 

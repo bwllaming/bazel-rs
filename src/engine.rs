@@ -3735,7 +3735,7 @@ pub struct Engine {
     inspected_targets: Arc<InspectedTargets>,
     generated: Shared<BTreeMap<Label, (Label, String)>>,
     group_nodes: Shared<BTreeMap<Label, Arc<GroupNode>>>,
-    group_budget: HostBudget,
+    group_budget: GroupBudget,
     /// The configurations of the build: requested targets are analyzed in
     /// the top-level one; dependency edges keep their parent's configuration
     /// except across the exec transition and Starlark rule/attribute
@@ -4068,7 +4068,7 @@ impl Engine {
             inspected_targets: Arc::default(),
             generated: Default::default(),
             group_nodes: Default::default(),
-            group_budget: HostBudget::default(),
+            group_budget: GroupBudget::default(),
             configurations: Configurations::default(),
             missing_sources: Default::default(),
             warnings: Vec::new(),
@@ -5558,18 +5558,8 @@ impl Engine {
         if active.len() >= 256 {
             return Err("package group DAG exceeds depth limit 256 path nodes".into());
         }
-        self.group_budget.node()?;
-        definition.own_specs.charge(&mut self.group_budget)?;
-        for part in [&label.repository, &label.package, &label.name] {
-            self.group_budget.string(part)?;
-        }
         // Repeated edges consume budget too, BEFORE allocating the edge vector.
-        for edge in &definition.includes {
-            self.group_budget.node()?;
-            for part in [&edge.repository, &edge.package, &edge.name] {
-                self.group_budget.string(part)?;
-            }
-        }
+        self.group_budget.charge_once(label, definition)?;
         // Keep the declaration alive across recursive package loading without
         // copying its specifications or include labels. Cache hits above do not
         // even clone this Arc. The sole local payload copy is precharged above.
@@ -16763,6 +16753,43 @@ fn expand_genrule_command(
     crate::ctx_surface::expand_template_with(command, &variable, &function, 0)
 }
 
+/// The per-command package_group budget (docs/MEMORY.md, "Host preparation
+/// budgets"): every package_group the command resolves is charged once —
+/// its specifications, label and include edges — even when its resolution
+/// is retried (a missing package restarts it; racing evaluator workers
+/// resolve it concurrently).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GroupBudget {
+    pub(crate) budget: HostBudget,
+    charged: std::collections::BTreeSet<Label>,
+}
+
+impl GroupBudget {
+    /// Charge `label`'s declaration unless it was charged already.
+    pub(crate) fn charge_once(
+        &mut self,
+        label: &Label,
+        definition: &crate::package_specification::GroupDefinition,
+    ) -> Result<(), String> {
+        if self.charged.contains(label) {
+            return Ok(());
+        }
+        let budget = &mut self.budget;
+        budget.node()?;
+        definition.own_specs.charge(budget)?;
+        for part in [&label.repository, &label.package, &label.name] {
+            budget.string(part)?;
+        }
+        for edge in &definition.includes {
+            budget.node()?;
+            for part in [&edge.repository, &edge.package, &edge.name] {
+                budget.string(part)?;
+            }
+        }
+        self.charged.insert(label.clone());
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -17921,6 +17948,29 @@ mod tests {
             .collect())
     }
 
+    #[test]
+    fn package_group_budget_charges_each_group_once() {
+        // A restarted or racing resolution of the same package_group is not
+        // charged again; another group is.
+        let rule = group("//g:g", &["//a/..."], &["//g:h"]);
+        let other = group("//g:h", &["//b/..."], &[]);
+        let definition = |rule: &Rule| match &rule.kind {
+            RuleKind::PackageGroup(definition) => Arc::clone(definition),
+            _ => unreachable!(),
+        };
+        let mut budget = GroupBudget::default();
+        budget.charge_once(&rule.label, &definition(&rule)).unwrap();
+        let once = format!("{:?}", budget.budget);
+        for _ in 0..3 {
+            budget.charge_once(&rule.label, &definition(&rule)).unwrap();
+        }
+        assert_eq!(format!("{:?}", budget.budget), once);
+        budget
+            .charge_once(&other.label, &definition(&other))
+            .unwrap();
+        assert_ne!(format!("{:?}", budget.budget), once);
+    }
+
     fn group(label: &str, specs: &[&str], includes: &[&str]) -> Rule {
         let mut rule = test_rule(label, None);
         rule.kind = RuleKind::PackageGroup(Arc::new(package_specification::GroupDefinition {
@@ -18020,7 +18070,7 @@ mod tests {
 
         // Once the engine's cumulative node budget is exhausted, both cached
         // resolutions must still succeed without charging or copying payloads.
-        while engine.group_budget.node().is_ok() {}
+        while engine.group_budget.budget.node().is_ok() {}
         for _ in 0..128 {
             assert!(Arc::ptr_eq(
                 &leaf_node,

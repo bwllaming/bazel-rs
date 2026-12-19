@@ -45,9 +45,15 @@ pub const FORMAT: u32 = 7;
 /// where its parsed value flows (src/main.rs):
 ///
 /// * `jobs`: `ExecuteOptions::jobs` and the test runner only.
-/// * `loading_phase_threads`, `memory-limit`: the loading worker count and
-///   the watchdog; planning output is byte-identical at any thread count
-///   (the determinism gate, docs/PARALLEL_ANALYSIS.md, tests/planned_request.rs).
+/// * `loading_phase_threads`: the loading worker count; planning output is
+///   byte-identical at any thread count (the determinism gate,
+///   docs/PARALLEL_ANALYSIS.md, tests/planned_request.rs).
+/// * `memory-limit`: the watchdog, and the host preparation ceilings follow
+///   the installed cap (docs/MEMORY.md, "Host preparation budgets"), so an
+///   input near a ceiling can load under a larger cap and fail under a
+///   smaller one. Still left out: a failed command saves no snapshot, so a
+///   snapshot recorded under a larger cap can only replay a success under a
+///   smaller one, which is toward genuine Bazel (it has no such ceilings).
 /// * `show_result`, `announce_rc`: the result printing after execution, the
 ///   rc notes before the check point.
 /// * test execution (crate::test_command::TestOptions read only by the test
