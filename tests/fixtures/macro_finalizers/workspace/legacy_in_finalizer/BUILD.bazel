@@ -1,0 +1,7 @@
+load("//defs:defs.bzl", "legacy_in_finalizer")
+
+filegroup(name = "a")
+
+legacy_in_finalizer(name = "l")
+
+filegroup(name = "z")

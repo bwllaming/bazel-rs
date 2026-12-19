@@ -1,0 +1,5 @@
+load("//defs:defs.bzl", "make_taken")
+
+make_taken(name = "t")
+
+filegroup(name = "taken")

@@ -1,0 +1,5 @@
+load("//defs:defs.bzl", "announce")
+
+announce(name = "f")
+
+filegroup(name = "dup", srcs = ["x.txt", "x.txt"])

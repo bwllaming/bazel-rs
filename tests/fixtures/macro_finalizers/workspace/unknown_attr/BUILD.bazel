@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "announce")
+
+announce(name = "f", nope = 1)

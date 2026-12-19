@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "hard_fin")
+
+hard_fin(name = "f")

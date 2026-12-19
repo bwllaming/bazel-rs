@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "globber")
+
+globber(name = "g")

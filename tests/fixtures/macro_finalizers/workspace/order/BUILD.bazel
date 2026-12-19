@@ -1,0 +1,11 @@
+load("//defs:defs.bzl", "announce", "print_rules", "probe")
+
+filegroup(name = "a")
+
+announce(name = "first")
+
+probe(name = "second")
+
+print_rules("build: rules after the calls")
+
+filegroup(name = "late")

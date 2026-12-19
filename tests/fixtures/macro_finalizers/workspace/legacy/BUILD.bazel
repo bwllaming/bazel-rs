@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "legacy_wrapper")
+
+legacy_wrapper(name = "w")

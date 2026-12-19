@@ -1,0 +1,4 @@
+filegroup(
+    name = "secret",
+    visibility = ["//vis_fin:__pkg__", "//vis_plain:__pkg__"],
+)

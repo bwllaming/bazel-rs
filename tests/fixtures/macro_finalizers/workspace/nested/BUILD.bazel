@@ -1,0 +1,7 @@
+load("//defs:defs.bzl", "announce", "outer")
+
+filegroup(name = "a")
+
+outer(name = "o")
+
+announce(name = "late")

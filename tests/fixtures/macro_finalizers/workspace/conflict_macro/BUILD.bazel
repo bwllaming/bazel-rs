@@ -1,0 +1,5 @@
+load("//defs:defs.bzl", "announce")
+
+announce(name = "f")
+
+filegroup(name = "f")

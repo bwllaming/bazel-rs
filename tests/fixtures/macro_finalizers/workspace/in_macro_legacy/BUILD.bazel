@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "wraps_legacy")
+
+wraps_legacy(name = "m")

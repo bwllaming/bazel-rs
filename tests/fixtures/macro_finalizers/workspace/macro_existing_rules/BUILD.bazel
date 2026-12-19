@@ -1,0 +1,5 @@
+load("//defs:defs.bzl", "calls_peek")
+
+filegroup(name = "a")
+
+calls_peek(name = "c")

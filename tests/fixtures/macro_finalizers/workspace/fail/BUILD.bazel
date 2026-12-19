@@ -1,0 +1,5 @@
+load("//defs:defs.bzl", "boom")
+
+filegroup(name = "a")
+
+boom(name = "x")

@@ -1,0 +1,551 @@
+{
+ "schema": "macro-finalizers-reference-receipt/v1",
+ "purpose": "Genuine Bazel 9.3.1 behaviour of symbolic macro finalizers (macro(finalizer = True)), replayed by tests/macro_finalizers.rs.",
+ "reference": {
+  "binary": "bazel-9.3.1-linux-x86_64",
+  "sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+  "startup": "--batch --ignore_all_rc_files --output_user_root=<ROOT>",
+  "command_flags": "query/build: <command> --noshow_progress <rest of argv>",
+  "env": "env -i PATH=/usr/bin:/bin HOME=TMPDIR=<private> LANG=C.UTF-8"
+ },
+ "script": "tests/fixtures/macro_finalizers/capture.py",
+ "script_sha256": "e397fd9cdcfa4e6bc6eb11eca031e703434b97c5320686a6c8597fcf072b076f",
+ "workspace_sha256": {
+  "MODULE.bazel": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "attrs/BUILD.bazel": "a051b6701c7e6634ea2462c13ad2eef291644887cb6634eec1d5a40b66324208",
+  "basic/BUILD.bazel": "1626ed5767b9cebcf2c8397e12decb2ddca68eaad23ddf57aae825dd519e8a97",
+  "conflict/BUILD.bazel": "d91d111cee01aec0088bb1d999dc13efc059931accdaaa51674d2826f4e65ff4",
+  "conflict_macro/BUILD.bazel": "73a3cdb9fb80304e6d1bab80e2a973cbea90e82d66aa7dd331df6e948d8f1606",
+  "defs/BUILD.bazel": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "defs/defs.bzl": "87b8e0d11d0b3e515a03d5c9667bb3379d42cc42e6466072fc2a3f81a0d27398",
+  "fail/BUILD.bazel": "689acb0f318bec6eedba343edca86e5ffdadd06130522aa4308090e7024fe469",
+  "glob/BUILD.bazel": "15ec66379428fbe91d6a9171ebc9d22e7e6b64705c5b12a6ec345c8c1429f3ce",
+  "in_macro/BUILD.bazel": "c4b0577b6b987fd0621d6cccea2ad94dd0e5e3757029ad5e0a77bfcf56d03e76",
+  "in_macro_legacy/BUILD.bazel": "0f4bbfecb03c0200b80081b5fdb0fa81507f8dd33cd912702a46138a1225daf6",
+  "legacy/BUILD.bazel": "3efc160e5d493059bb013bb22430d5d9ce0b729b218539e9545654132a30b43a",
+  "legacy_in_finalizer/BUILD.bazel": "9168933eef3ec0f4a1653d97e2a08fe2f02fc3b11cd3edaee487d647b5777003",
+  "macro_existing_rules/BUILD.bazel": "a3da5c9a2803b0deb63bef99e3ec2d71ea9709d6d2481c8ccc11ad3ca7663e79",
+  "nested/BUILD.bazel": "b09a7669ea0f84bbeeeba02a3ae8e01f97949fa4d2bb4d9c9616f4b609da7bdb",
+  "order/BUILD.bazel": "1727102d8053716b3b69e7495d9189c53dcc176f768037a9a095106a1faa1378",
+  "outputs/BUILD.bazel": "0b03d270ace024e8321193ab3201f1df69bae8383915ccd8d0dd314ceadcb6c0",
+  "positional/BUILD.bazel": "14bd1759023c59d5864c3de9f8f13453bcd554002d70b809b015754127c1dd34",
+  "recursion/BUILD.bazel": "b4d1586e1b0dd56f9e77594234430dd29462377d5ff073202ce73eaa9ed690ce",
+  "returns/BUILD.bazel": "5a39833e880700c50acf14921eab0f28ed1e529b87dc304ffa3cb3777d99b2d2",
+  "skipped_on_error/BUILD.bazel": "92278e3c30717b34381b05b94edc8a4456feb4abcc70be521869ca7f22ecaea9",
+  "skipped_on_rule_error/BUILD.bazel": "636bf350840e4292610d06118a6d260fb315a25df8449fc84f6cc18f75d64cfb",
+  "unknown_attr/BUILD.bazel": "074a7708612774db3b5602bb6283fc8f09438e129f83f6a47635ec9cadc4c71d",
+  "vis_dep/BUILD.bazel": "08544f3fe3dab1a31e937102c663cc3892a42cb07d7fe878eca40a238aba6db1",
+  "vis_fin/BUILD.bazel": "59fbaa731c487f2859871e9c8d74e046dc8581abfc980d2621fcdb067e598683",
+  "vis_plain/BUILD.bazel": "251253240f498bb100746f37827e60a2f8ad22ce3fbd341367bfcca5f9ff1826"
+ },
+ "cases": {
+  "basic_label_kind": {
+   "argv": [
+    "query",
+    "//basic:all",
+    "--output=label_kind"
+   ],
+   "exit": 0,
+   "stdout": "genrule rule //basic:a\ngenrule rule //basic:b\ngenrule rule //basic:collected\nfilegroup rule //basic:p_rule\n",
+   "stderr": "Extracting Bazel installation...\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\n",
+   "debug": [
+    "DEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer",
+    "DEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain p runs",
+    "DEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "basic_build_output": {
+   "argv": [
+    "query",
+    "//basic:all",
+    "--output=build"
+   ],
+   "exit": 0,
+   "stdout": "# <WS>/basic/BUILD.bazel:3:8\ngenrule(\n  name = \"a\",\n  outs = [\"//basic:a.txt\"],\n  cmd = \"echo a > $@\",\n)\n# Rule a instantiated at (most recent call last):\n#   <WS>/basic/BUILD.bazel:3:8 in <toplevel>\n\n# <WS>/basic/BUILD.bazel:13:8\ngenrule(\n  name = \"b\",\n  outs = [\"//basic:b.txt\"],\n  cmd = \"echo b > $@\",\n)\n# Rule b instantiated at (most recent call last):\n#   <WS>/basic/BUILD.bazel:13:8 in <toplevel>\n\n# <WS>/basic/BUILD.bazel:7:8\ngenrule(\n  name = \"collected\",\n  visibility = [\"//visibility:public\"],\n  generator_name = \"collected\",\n  generator_function = \"collect\",\n  generator_location = \"basic/BUILD.bazel:7:8\",\n  srcs = [\"//basic:a\", \"//basic:b\"],\n  outs = [\"//basic:collected.txt\"],\n  cmd = \"cat $(SRCS) > $@\",\n)\n# Rule collected instantiated at (most recent call last):\n#   <WS>/basic/BUILD.bazel:7:8 in <toplevel>\n#   <WS>/defs/defs.bzl:20:1    in collect\n#   <WS>/defs/defs.bzl:12:19   in _collect_impl\n\n# <WS>/basic/BUILD.bazel:11:6\nfilegroup(\n  name = \"p_rule\",\n  visibility = [\"//basic:__pkg__\"],\n  generator_name = \"p\",\n  generator_function = \"plain\",\n  generator_location = \"basic/BUILD.bazel:11:6\",\n)\n# Rule p_rule instantiated at (most recent call last):\n#   <WS>/basic/BUILD.bazel:11:6 in <toplevel>\n#   <WS>/defs/defs.bzl:26:1     in plain\n#   <WS>/defs/defs.bzl:24:21    in _plain_impl\n\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\n",
+   "debug": [
+    "DEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer",
+    "DEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain p runs",
+    "DEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "basic_jsonproto": {
+   "argv": [
+    "query",
+    "//basic:all",
+    "--output=streamed_jsonproto"
+   ],
+   "exit": 0,
+   "stdout": "{\"type\":\"RULE\",\"rule\":{\"name\":\"//basic:a\",\"ruleClass\":\"genrule\",\"location\":\"<WS>/basic/BUILD.bazel:3:8\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$genrule_setup\",\"type\":\"LABEL\",\"stringValue\":\"@bazel_tools//tools/genrule:genrule-setup.sh\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$is_executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd\",\"type\":\"STRING\",\"stringValue\":\"echo a \\u003e $@\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"cmd_bash\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_bat\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_ps\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_group_compatible_with\",\"type\":\"LABEL_LIST_DICT\",\"explicitlySpecified\":false},{\"name\":\"exec_properties\",\"type\":\"STRING_DICT\",\"explicitlySpecified\":false},{\"name\":\"executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"heuristic_label_expansion\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"local\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"message\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"a\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_to_bindir\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"outs\",\"type\":\"OUTPUT_LIST\",\"stringListValue\":[\"//basic:a.txt\"],\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"stamp\",\"type\":\"TRISTATE\",\"intValue\":0,\"stringValue\":\"no\",\"explicitlySpecified\":false,\"tristateValue\":\"NO\"},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"toolchains\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tools\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:private\"],\"explicitlySpecified\":false,\"nodep\":true}],\"ruleInput\":[\"@bazel_tools//tools/genrule:genrule-setup.sh\"],\"ruleOutput\":[\"//basic:a.txt\"]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//basic:b\",\"ruleClass\":\"genrule\",\"location\":\"<WS>/basic/BUILD.bazel:13:8\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$genrule_setup\",\"type\":\"LABEL\",\"stringValue\":\"@bazel_tools//tools/genrule:genrule-setup.sh\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$is_executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd\",\"type\":\"STRING\",\"stringValue\":\"echo b \\u003e $@\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"cmd_bash\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_bat\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_ps\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_group_compatible_with\",\"type\":\"LABEL_LIST_DICT\",\"explicitlySpecified\":false},{\"name\":\"exec_properties\",\"type\":\"STRING_DICT\",\"explicitlySpecified\":false},{\"name\":\"executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"heuristic_label_expansion\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"local\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"message\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"b\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_to_bindir\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"outs\",\"type\":\"OUTPUT_LIST\",\"stringListValue\":[\"//basic:b.txt\"],\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"stamp\",\"type\":\"TRISTATE\",\"intValue\":0,\"stringValue\":\"no\",\"explicitlySpecified\":false,\"tristateValue\":\"NO\"},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"toolchains\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tools\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:private\"],\"explicitlySpecified\":false,\"nodep\":true}],\"ruleInput\":[\"@bazel_tools//tools/genrule:genrule-setup.sh\"],\"ruleOutput\":[\"//basic:b.txt\"]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//basic:collected\",\"ruleClass\":\"genrule\",\"location\":\"<WS>/basic/BUILD.bazel:7:8\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$genrule_setup\",\"type\":\"LABEL\",\"stringValue\":\"@bazel_tools//tools/genrule:genrule-setup.sh\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"$is_executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd\",\"type\":\"STRING\",\"stringValue\":\"cat $(SRCS) \\u003e $@\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"cmd_bash\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_bat\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"cmd_ps\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"exec_group_compatible_with\",\"type\":\"LABEL_LIST_DICT\",\"explicitlySpecified\":false},{\"name\":\"exec_properties\",\"type\":\"STRING_DICT\",\"explicitlySpecified\":false},{\"name\":\"executable\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"collect\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"basic/BUILD.bazel:7:8\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"collected\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"heuristic_label_expansion\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"local\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"message\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"collected\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_to_bindir\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"outs\",\"type\":\"OUTPUT_LIST\",\"stringListValue\":[\"//basic:collected.txt\"],\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"stringListValue\":[\"//basic:a\",\"//basic:b\"],\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"stamp\",\"type\":\"TRISTATE\",\"intValue\":0,\"stringValue\":\"no\",\"explicitlySpecified\":false,\"tristateValue\":\"NO\"},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"toolchains\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tools\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:public\"],\"explicitlySpecified\":true,\"nodep\":true}],\"ruleInput\":[\"//basic:a\",\"//basic:b\",\"@bazel_tools//tools/genrule:genrule-setup.sh\"],\"ruleOutput\":[\"//basic:collected.txt\"]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//basic:p_rule\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/basic/BUILD.bazel:11:6\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"plain\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"basic/BUILD.bazel:11:6\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"p\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"p_rule\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//basic:__pkg__\"],\"explicitlySpecified\":true,\"nodep\":true}]}}\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\n",
+   "debug": [
+    "DEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer",
+    "DEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain p runs",
+    "DEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "basic_build": {
+   "argv": [
+    "build",
+    "//basic:all"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\nINFO: Analyzed 4 targets (6 packages loaded, 11 targets configured).\nINFO: Found 4 targets...\nINFO: Elapsed time: 2.237s, Critical Path: 0.04s\nINFO: 4 processes: 1 internal, 3 processwrapper-sandbox.\nINFO: Build completed successfully, 4 total actions\n",
+   "debug": [
+    "DEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer",
+    "DEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain p runs",
+    "DEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]"
+   ],
+   "errors": [],
+   "outputs": {
+    "basic/collected.txt": "a\nb\n"
+   }
+  },
+  "order": {
+   "argv": [
+    "query",
+    "//order:all",
+    "--output=label_kind"
+   ],
+   "exit": 0,
+   "stdout": "filegroup rule //order:a\nfilegroup rule //order:first_t\nfilegroup rule //order:late\nfilegroup rule //order:second_own\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:7:10: build: rules after the calls: [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:29:10: announce first sees [\"a\", \"late\"]\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"a\") = filegroup\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"late\") = filegroup\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"first_t\") = None\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"second_own\") = None\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"first\") = None\nDEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"second\") = None\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:7:10: build: rules after the calls: [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce first sees [\"a\", \"late\"]",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"a\") = filegroup",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"late\") = filegroup",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"first_t\") = None",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"second_own\") = None",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"first\") = None",
+    "DEBUG: <WS>/defs/defs.bzl:91:14: probe second: existing_rule(\"second\") = None"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "nested": {
+   "argv": [
+    "query",
+    "//nested:all",
+    "--output=label_kind"
+   ],
+   "exit": 0,
+   "stdout": "filegroup rule //nested:a\nfilegroup rule //nested:late_t\nfilegroup rule //nested:o_inner\nfilegroup rule //nested:o_own\nfilegroup rule //nested:o_plain_rule\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:41:10: outer o start\nDEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs\nDEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:41:10: outer o start",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs",
+    "DEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "nested_build_output": {
+   "argv": [
+    "query",
+    "//nested:all",
+    "--output=build"
+   ],
+   "exit": 0,
+   "stdout": "# <WS>/nested/BUILD.bazel:3:10\nfilegroup(\n  name = \"a\",\n)\n# Rule a instantiated at (most recent call last):\n#   <WS>/nested/BUILD.bazel:3:10 in <toplevel>\n\n# <WS>/nested/BUILD.bazel:7:9\nfilegroup(\n  name = \"late_t\",\n  visibility = [\"//nested:__pkg__\"],\n  generator_name = \"late\",\n  generator_function = \"announce\",\n  generator_location = \"nested/BUILD.bazel:7:9\",\n)\n# Rule late_t instantiated at (most recent call last):\n#   <WS>/nested/BUILD.bazel:7:9 in <toplevel>\n#   <WS>/defs/defs.bzl:32:1     in announce\n#   <WS>/defs/defs.bzl:30:21    in _announce_impl\n\n# <WS>/nested/BUILD.bazel:5:6\nfilegroup(\n  name = \"o_inner\",\n  generator_name = \"o\",\n  generator_function = \"outer\",\n  generator_location = \"nested/BUILD.bazel:5:6\",\n)\n# Rule o_inner instantiated at (most recent call last):\n#   <WS>/nested/BUILD.bazel:5:6 in <toplevel>\n#   <WS>/defs/defs.bzl:47:1     in outer\n#   <WS>/defs/defs.bzl:42:14    in _outer_impl\n#   <WS>/defs/defs.bzl:38:1     in inner_fin\n#   <WS>/defs/defs.bzl:36:21    in _inner_impl\n\n# <WS>/nested/BUILD.bazel:5:6\nfilegroup(\n  name = \"o_own\",\n  generator_name = \"o\",\n  generator_function = \"outer\",\n  generator_location = \"nested/BUILD.bazel:5:6\",\n)\n# Rule o_own instantiated at (most recent call last):\n#   <WS>/nested/BUILD.bazel:5:6 in <toplevel>\n#   <WS>/defs/defs.bzl:47:1     in outer\n#   <WS>/defs/defs.bzl:44:21    in _outer_impl\n\n# <WS>/nested/BUILD.bazel:5:6\nfilegroup(\n  name = \"o_plain_rule\",\n  visibility = [\"//defs:__pkg__\"],\n  generator_name = \"o\",\n  generator_function = \"outer\",\n  generator_location = \"nested/BUILD.bazel:5:6\",\n)\n# Rule o_plain_rule instantiated at (most recent call last):\n#   <WS>/nested/BUILD.bazel:5:6 in <toplevel>\n#   <WS>/defs/defs.bzl:47:1     in outer\n#   <WS>/defs/defs.bzl:43:10    in _outer_impl\n#   <WS>/defs/defs.bzl:26:1     in plain\n#   <WS>/defs/defs.bzl:24:21    in _plain_impl\n\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:41:10: outer o start\nDEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs\nDEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:41:10: outer o start",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs",
+    "DEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "nested_jsonproto": {
+   "argv": [
+    "query",
+    "//nested:all",
+    "--output=streamed_jsonproto"
+   ],
+   "exit": 0,
+   "stdout": "{\"type\":\"RULE\",\"rule\":{\"name\":\"//nested:a\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/nested/BUILD.bazel:3:10\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"a\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:private\"],\"explicitlySpecified\":false,\"nodep\":true}]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//nested:late_t\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/nested/BUILD.bazel:7:9\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"announce\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"nested/BUILD.bazel:7:9\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"late\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"late_t\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//nested:__pkg__\"],\"explicitlySpecified\":true,\"nodep\":true}]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//nested:o_inner\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/nested/BUILD.bazel:5:6\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"outer\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"nested/BUILD.bazel:5:6\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"o\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"o_inner\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:private\"],\"explicitlySpecified\":false,\"nodep\":true}]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//nested:o_own\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/nested/BUILD.bazel:5:6\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"outer\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"nested/BUILD.bazel:5:6\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"o\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"o_own\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:private\"],\"explicitlySpecified\":false,\"nodep\":true}]}}\n{\"type\":\"RULE\",\"rule\":{\"name\":\"//nested:o_plain_rule\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/nested/BUILD.bazel:5:6\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"outer\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"nested/BUILD.bazel:5:6\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"o\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"o_plain_rule\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//defs:__pkg__\"],\"explicitlySpecified\":true,\"nodep\":true}]}}\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:41:10: outer o start\nDEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs\nDEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]\nDEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:41:10: outer o start",
+    "DEBUG: <WS>/defs/defs.bzl:23:10: plain o_plain runs",
+    "DEBUG: <WS>/defs/defs.bzl:45:10: outer o end sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce late sees [\"a\"]",
+    "DEBUG: <WS>/defs/defs.bzl:35:10: inner o_inner sees [\"a\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "legacy": {
+   "argv": [
+    "query",
+    "//legacy:all",
+    "--output=label_kind"
+   ],
+   "exit": 0,
+   "stdout": "filegroup rule //legacy:w_fin_t\ngenrule rule //legacy:w_gen\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:29:10: announce w_fin sees [\"w_gen\"]\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce w_fin sees [\"w_gen\"]"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "in_macro": {
+   "argv": [
+    "query",
+    "//in_macro:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/in_macro/BUILD.bazel\", line 3, column 16, in <toplevel>\n\t\twraps_finalizer(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 56, column 1, in wraps_finalizer\n\t\twraps_finalizer = macro(implementation = _wraps_finalizer_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 54, column 13, in _wraps_finalizer_impl\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: Cannot instantiate a rule finalizer within a non-finalizer symbolic macro. Rule finalizers may only be instantiated while evaluating a BUILD file, a legacy macro called from a BUILD file, or another rule finalizer.\nERROR: package contains errors: in_macro: Traceback (most recent call last):\n\tFile \"<WS>/in_macro/BUILD.bazel\", line 3, column 16, in <toplevel>\n\t\twraps_finalizer(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 56, column 1, in wraps_finalizer\n\t\twraps_finalizer = macro(implementation = _wraps_finalizer_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 54, column 13, in _wraps_finalizer_impl\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: Cannot instantiate a rule finalizer within a non-finalizer symbolic macro. Rule finalizers may only be instantiated while evaluating a BUILD file, a legacy macro called from a BUILD file, or another rule finalizer.\nERROR: Evaluation of query \"//in_macro:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/in_macro/BUILD.bazel\", line 3, column 16, in <toplevel>\n\t\twraps_finalizer(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 56, column 1, in wraps_finalizer\n\t\twraps_finalizer = macro(implementation = _wraps_finalizer_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 54, column 13, in _wraps_finalizer_impl\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: package contains errors: in_macro: Traceback (most recent call last):\n\tFile \"<WS>/in_macro/BUILD.bazel\", line 3, column 16, in <toplevel>\n\t\twraps_finalizer(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 56, column 1, in wraps_finalizer\n\t\twraps_finalizer = macro(implementation = _wraps_finalizer_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 54, column 13, in _wraps_finalizer_impl\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: Evaluation of query \"//in_macro:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "in_macro_legacy": {
+   "argv": [
+    "query",
+    "//in_macro_legacy:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/in_macro_legacy/BUILD.bazel\", line 3, column 13, in <toplevel>\n\t\twraps_legacy(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 64, column 1, in wraps_legacy\n\t\twraps_legacy = macro(implementation = _wraps_legacy_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 62, column 21, in _wraps_legacy_impl\n\t\t_legacy_announce(name)\n\tFile \"<WS>/defs/defs.bzl\", line 59, column 13, in _legacy_announce\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: Cannot instantiate a rule finalizer within a non-finalizer symbolic macro. Rule finalizers may only be instantiated while evaluating a BUILD file, a legacy macro called from a BUILD file, or another rule finalizer.\nERROR: package contains errors: in_macro_legacy: Traceback (most recent call last):\n\tFile \"<WS>/in_macro_legacy/BUILD.bazel\", line 3, column 13, in <toplevel>\n\t\twraps_legacy(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 64, column 1, in wraps_legacy\n\t\twraps_legacy = macro(implementation = _wraps_legacy_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 62, column 21, in _wraps_legacy_impl\n\t\t_legacy_announce(name)\n\tFile \"<WS>/defs/defs.bzl\", line 59, column 13, in _legacy_announce\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: Cannot instantiate a rule finalizer within a non-finalizer symbolic macro. Rule finalizers may only be instantiated while evaluating a BUILD file, a legacy macro called from a BUILD file, or another rule finalizer.\nERROR: Evaluation of query \"//in_macro_legacy:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/in_macro_legacy/BUILD.bazel\", line 3, column 13, in <toplevel>\n\t\twraps_legacy(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 64, column 1, in wraps_legacy\n\t\twraps_legacy = macro(implementation = _wraps_legacy_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 62, column 21, in _wraps_legacy_impl\n\t\t_legacy_announce(name)\n\tFile \"<WS>/defs/defs.bzl\", line 59, column 13, in _legacy_announce\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: package contains errors: in_macro_legacy: Traceback (most recent call last):\n\tFile \"<WS>/in_macro_legacy/BUILD.bazel\", line 3, column 13, in <toplevel>\n\t\twraps_legacy(name = \"m\")\n\tFile \"<WS>/defs/defs.bzl\", line 64, column 1, in wraps_legacy\n\t\twraps_legacy = macro(implementation = _wraps_legacy_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 62, column 21, in _wraps_legacy_impl\n\t\t_legacy_announce(name)\n\tFile \"<WS>/defs/defs.bzl\", line 59, column 13, in _legacy_announce\n\t\tannounce(name = name + \"_fin\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: Evaluation of query \"//in_macro_legacy:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "macro_existing_rules": {
+   "argv": [
+    "query",
+    "//macro_existing_rules:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/macro_existing_rules/BUILD.bazel\", line 5, column 11, in <toplevel>\n\t\tcalls_peek(name = \"c\")\n\tFile \"<WS>/defs/defs.bzl\", line 74, column 1, in calls_peek\n\t\tcalls_peek = macro(implementation = _calls_peek_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 72, column 9, in _calls_peek_impl\n\t\tpeek(name = name + \"_peek\")\n\tFile \"<WS>/defs/defs.bzl\", line 69, column 1, in peek\n\t\tpeek = macro(implementation = _peek_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 67, column 26, in _peek_impl\n\t\tnative.existing_rules()\nError in existing_rules: existing_rules() can only be used while evaluating a BUILD file, a legacy macro, or a rule finalizer\nERROR: package contains errors: macro_existing_rules: Traceback (most recent call last):\n\tFile \"<WS>/macro_existing_rules/BUILD.bazel\", line 5, column 11, in <toplevel>\n\t\tcalls_peek(name = \"c\")\n\tFile \"<WS>/defs/defs.bzl\", line 74, column 1, in calls_peek\n\t\tcalls_peek = macro(implementation = _calls_peek_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 72, column 9, in _calls_peek_impl\n\t\tpeek(name = name + \"_peek\")\n\tFile \"<WS>/defs/defs.bzl\", line 69, column 1, in peek\n\t\tpeek = macro(implementation = _peek_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 67, column 26, in _peek_impl\n\t\tnative.existing_rules()\nError in existing_rules: existing_rules() can only be used while evaluating a BUILD file, a legacy macro, or a rule finalizer\nERROR: Evaluation of query \"//macro_existing_rules:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/macro_existing_rules/BUILD.bazel\", line 5, column 11, in <toplevel>\n\t\tcalls_peek(name = \"c\")\n\tFile \"<WS>/defs/defs.bzl\", line 74, column 1, in calls_peek\n\t\tcalls_peek = macro(implementation = _calls_peek_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 72, column 9, in _calls_peek_impl\n\t\tpeek(name = name + \"_peek\")\n\tFile \"<WS>/defs/defs.bzl\", line 69, column 1, in peek\n\t\tpeek = macro(implementation = _peek_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 67, column 26, in _peek_impl\n\t\tnative.existing_rules()",
+    "ERROR: package contains errors: macro_existing_rules: Traceback (most recent call last):\n\tFile \"<WS>/macro_existing_rules/BUILD.bazel\", line 5, column 11, in <toplevel>\n\t\tcalls_peek(name = \"c\")\n\tFile \"<WS>/defs/defs.bzl\", line 74, column 1, in calls_peek\n\t\tcalls_peek = macro(implementation = _calls_peek_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 72, column 9, in _calls_peek_impl\n\t\tpeek(name = name + \"_peek\")\n\tFile \"<WS>/defs/defs.bzl\", line 69, column 1, in peek\n\t\tpeek = macro(implementation = _peek_impl)\n\tFile \"<WS>/defs/defs.bzl\", line 67, column 26, in _peek_impl\n\t\tnative.existing_rules()",
+    "ERROR: Evaluation of query \"//macro_existing_rules:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "legacy_in_finalizer": {
+   "argv": [
+    "query",
+    "//legacy_in_finalizer:all"
+   ],
+   "exit": 0,
+   "stdout": "//legacy_in_finalizer:a\n//legacy_in_finalizer:l\n//legacy_in_finalizer:z\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:79:10: legacy view in l: [\"a\", \"z\"], a is filegroup\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:79:10: legacy view in l: [\"a\", \"z\"], a is filegroup"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "fail": {
+   "argv": [
+    "query",
+    "//fail:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom x runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nERROR: package contains errors: fail: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nERROR: Evaluation of query \"//fail:all\" failed\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:96:10: boom x runs"
+   ],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: package contains errors: fail: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: Evaluation of query \"//fail:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "fail_keep_going": {
+   "argv": [
+    "query",
+    "--keep_going",
+    "//fail:all"
+   ],
+   "exit": 3,
+   "stdout": "//fail:a\n//fail:x_before\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom x runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nERROR: package contains errors: fail: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nWARNING: --keep_going specified, ignoring errors. Results may be inaccurate\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:96:10: boom x runs"
+   ],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: package contains errors: fail: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)"
+   ],
+   "outputs": {}
+  },
+  "fail_build": {
+   "argv": [
+    "build",
+    "//fail:a"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom x runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nWARNING: Target pattern parsing failed.\nERROR: Skipping '//fail:a': Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nERROR: Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nINFO: Elapsed time: 0.901s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:96:10: boom x runs"
+   ],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: Skipping '//fail:a': Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors",
+    "ERROR: Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "outputs": {}
+  },
+  "skipped_on_error": {
+   "argv": [
+    "query",
+    "//skipped_on_error:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:29:10: announce f sees []\nERROR: //skipped_on_error:m: missing value for mandatory attribute 'needed' in 'mandatory' macro\nERROR: Evaluation of query \"//skipped_on_error:all\" failed due to BUILD file errors\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:29:10: announce f sees []"
+   ],
+   "errors": [
+    "ERROR: //skipped_on_error:m: missing value for mandatory attribute 'needed' in 'mandatory' macro",
+    "ERROR: Evaluation of query \"//skipped_on_error:all\" failed due to BUILD file errors"
+   ],
+   "outputs": {}
+  },
+  "skipped_on_rule_error": {
+   "argv": [
+    "query",
+    "//skipped_on_rule_error:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: <WS>/skipped_on_rule_error/BUILD.bazel:5:10: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'\nERROR: package contains errors: skipped_on_rule_error: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'\nERROR: Evaluation of query \"//skipped_on_rule_error:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: <WS>/skipped_on_rule_error/BUILD.bazel:5:10: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'",
+    "ERROR: package contains errors: skipped_on_rule_error: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'",
+    "ERROR: Evaluation of query \"//skipped_on_rule_error:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "attrs": {
+   "argv": [
+    "query",
+    "//attrs:all",
+    "--output=build"
+   ],
+   "exit": 0,
+   "stdout": "# <WS>/attrs/BUILD.bazel:3:10\nfilegroup(\n  name = \"a\",\n)\n# Rule a instantiated at (most recent call last):\n#   <WS>/attrs/BUILD.bazel:3:10 in <toplevel>\n\n# <WS>/attrs/BUILD.bazel:5:10\nfilegroup(\n  name = \"x\",\n  visibility = [\"//visibility:public\"],\n  generator_name = \"x\",\n  generator_function = \"attrs_fin\",\n  generator_location = \"attrs/BUILD.bazel:5:10\",\n  srcs = [\"//attrs:a\", \"//basic:a\"],\n)\n# Rule x instantiated at (most recent call last):\n#   <WS>/attrs/BUILD.bazel:5:10 in <toplevel>\n#   <WS>/defs/defs.bzl:111:1    in attrs_fin\n#   <WS>/defs/defs.bzl:109:21   in _attrs_impl\n\n# <WS>/attrs/BUILD.bazel:13:10\nfilegroup(\n  name = \"y\",\n  visibility = [\"//attrs:__pkg__\"],\n  generator_name = \"y\",\n  generator_function = \"attrs_fin\",\n  generator_location = \"attrs/BUILD.bazel:13:10\",\n  srcs = [],\n)\n# Rule y instantiated at (most recent call last):\n#   <WS>/attrs/BUILD.bazel:13:10 in <toplevel>\n#   <WS>/defs/defs.bzl:111:1     in attrs_fin\n#   <WS>/defs/defs.bzl:109:21    in _attrs_impl\n\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:108:10: attrs x: visibility=[Label(\"//visibility:public\")] deps=select({\"//conditions:default\": [Label(\"//attrs:a\"), Label(\"//basic:a\")]}) msg=\"hi\" flag=select({\"//conditions:default\": True}) opt=select({\"//conditions:default\": Label(\"//attrs:a\")}) count=select({\"//conditions:default\": 3})\nDEBUG: <WS>/defs/defs.bzl:108:10: attrs y: visibility=[Label(\"//attrs:__pkg__\")] deps=select({\"//conditions:default\": []}) msg=\"\" flag=select({\"//conditions:default\": True}) opt=None count=select({\"//conditions:default\": 3})\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:108:10: attrs x: visibility=[Label(\"//visibility:public\")] deps=select({\"//conditions:default\": [Label(\"//attrs:a\"), Label(\"//basic:a\")]}) msg=\"hi\" flag=select({\"//conditions:default\": True}) opt=select({\"//conditions:default\": Label(\"//attrs:a\")}) count=select({\"//conditions:default\": 3})",
+    "DEBUG: <WS>/defs/defs.bzl:108:10: attrs y: visibility=[Label(\"//attrs:__pkg__\")] deps=select({\"//conditions:default\": []}) msg=\"\" flag=select({\"//conditions:default\": True}) opt=None count=select({\"//conditions:default\": 3})"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "attrs_jsonproto": {
+   "argv": [
+    "query",
+    "//attrs:x",
+    "--output=streamed_jsonproto"
+   ],
+   "exit": 0,
+   "stdout": "{\"type\":\"RULE\",\"rule\":{\"name\":\"//attrs:x\",\"ruleClass\":\"filegroup\",\"location\":\"<WS>/attrs/BUILD.bazel:5:10\",\"attribute\":[{\"name\":\"$config_dependencies\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\":action_listener\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"aspect_hints\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"data\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"deprecation\",\"type\":\"STRING\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"distribs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"features\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"generator_function\",\"type\":\"STRING\",\"stringValue\":\"attrs_fin\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_location\",\"type\":\"STRING\",\"stringValue\":\"attrs/BUILD.bazel:5:10\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"generator_name\",\"type\":\"STRING\",\"stringValue\":\"x\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"licenses\",\"type\":\"LICENSE\",\"license\":{\"licenseType\":[\"NONE\"]},\"explicitlySpecified\":false},{\"name\":\"name\",\"type\":\"STRING\",\"stringValue\":\"x\",\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"output_group\",\"type\":\"STRING\",\"stringValue\":\"\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"output_licenses\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"package_metadata\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"restricted_to\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"srcs\",\"type\":\"LABEL_LIST\",\"stringListValue\":[\"//attrs:a\",\"//basic:a\"],\"explicitlySpecified\":true,\"nodep\":false},{\"name\":\"tags\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"target_compatible_with\",\"type\":\"LABEL_LIST\",\"explicitlySpecified\":false,\"nodep\":false},{\"name\":\"testonly\",\"type\":\"BOOLEAN\",\"intValue\":0,\"stringValue\":\"false\",\"explicitlySpecified\":false,\"booleanValue\":false},{\"name\":\"transitive_configs\",\"type\":\"STRING_LIST\",\"explicitlySpecified\":false,\"nodep\":true},{\"name\":\"visibility\",\"type\":\"STRING_LIST\",\"stringListValue\":[\"//visibility:public\"],\"explicitlySpecified\":true,\"nodep\":true}],\"ruleInput\":[\"//attrs:a\",\"//basic:a\"]}}\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:108:10: attrs x: visibility=[Label(\"//visibility:public\")] deps=select({\"//conditions:default\": [Label(\"//attrs:a\"), Label(\"//basic:a\")]}) msg=\"hi\" flag=select({\"//conditions:default\": True}) opt=select({\"//conditions:default\": Label(\"//attrs:a\")}) count=select({\"//conditions:default\": 3})\nDEBUG: <WS>/defs/defs.bzl:108:10: attrs y: visibility=[Label(\"//attrs:__pkg__\")] deps=select({\"//conditions:default\": []}) msg=\"\" flag=select({\"//conditions:default\": True}) opt=None count=select({\"//conditions:default\": 3})\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:108:10: attrs x: visibility=[Label(\"//visibility:public\")] deps=select({\"//conditions:default\": [Label(\"//attrs:a\"), Label(\"//basic:a\")]}) msg=\"hi\" flag=select({\"//conditions:default\": True}) opt=select({\"//conditions:default\": Label(\"//attrs:a\")}) count=select({\"//conditions:default\": 3})",
+    "DEBUG: <WS>/defs/defs.bzl:108:10: attrs y: visibility=[Label(\"//attrs:__pkg__\")] deps=select({\"//conditions:default\": []}) msg=\"\" flag=select({\"//conditions:default\": True}) opt=None count=select({\"//conditions:default\": 3})"
+   ],
+   "errors": [],
+   "outputs": {}
+  },
+  "recursion": {
+   "argv": [
+    "query",
+    "//recursion:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:124:10: selfrec r runs\nERROR: macro 'r_again' is a direct recursive call of 'r'. Macro instantiation traceback (most recent call last):\n\tPackage //recursion, macro 'r' of type //defs:defs.bzl%selfrec\n\tPackage //recursion, macro 'r_again' of type //defs:defs.bzl%selfrec\nERROR: package contains errors: recursion: macro 'r_again' is a direct recursive call of 'r'. Macro instantiation traceback (most recent call last):\n\tPackage //recursion, macro 'r' of type //defs:defs.bzl%selfrec\n\tPackage //recursion, macro 'r_again' of type //defs:defs.bzl%selfrec\nERROR: Evaluation of query \"//recursion:all\" failed\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:124:10: selfrec r runs"
+   ],
+   "errors": [
+    "ERROR: macro 'r_again' is a direct recursive call of 'r'. Macro instantiation traceback (most recent call last):\n\tPackage //recursion, macro 'r' of type //defs:defs.bzl%selfrec\n\tPackage //recursion, macro 'r_again' of type //defs:defs.bzl%selfrec",
+    "ERROR: package contains errors: recursion: macro 'r_again' is a direct recursive call of 'r'. Macro instantiation traceback (most recent call last):\n\tPackage //recursion, macro 'r' of type //defs:defs.bzl%selfrec\n\tPackage //recursion, macro 'r_again' of type //defs:defs.bzl%selfrec",
+    "ERROR: Evaluation of query \"//recursion:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "conflict": {
+   "argv": [
+    "query",
+    "//conflict:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/conflict/BUILD.bazel\", line 3, column 11, in <toplevel>\n\t\tmake_taken(name = \"t\")\n\tFile \"<WS>/defs/defs.bzl\", line 132, column 1, in make_taken\n\t\tmake_taken = macro(implementation = _make_taken_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 130, column 21, in _make_taken_impl\n\t\tnative.filegroup(name = \"taken\")\nError in filegroup: filegroup rule 'taken' conflicts with existing filegroup rule, defined at <WS>/conflict/BUILD.bazel:5:10\nERROR: package contains errors: conflict: Traceback (most recent call last):\n\tFile \"<WS>/conflict/BUILD.bazel\", line 3, column 11, in <toplevel>\n\t\tmake_taken(name = \"t\")\n\tFile \"<WS>/defs/defs.bzl\", line 132, column 1, in make_taken\n\t\tmake_taken = macro(implementation = _make_taken_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 130, column 21, in _make_taken_impl\n\t\tnative.filegroup(name = \"taken\")\nError in filegroup: filegroup rule 'taken' conflicts with existing filegroup rule, defined at <WS>/conflict/BUILD.bazel:5:10\nERROR: Evaluation of query \"//conflict:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/conflict/BUILD.bazel\", line 3, column 11, in <toplevel>\n\t\tmake_taken(name = \"t\")\n\tFile \"<WS>/defs/defs.bzl\", line 132, column 1, in make_taken\n\t\tmake_taken = macro(implementation = _make_taken_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 130, column 21, in _make_taken_impl\n\t\tnative.filegroup(name = \"taken\")",
+    "ERROR: package contains errors: conflict: Traceback (most recent call last):\n\tFile \"<WS>/conflict/BUILD.bazel\", line 3, column 11, in <toplevel>\n\t\tmake_taken(name = \"t\")\n\tFile \"<WS>/defs/defs.bzl\", line 132, column 1, in make_taken\n\t\tmake_taken = macro(implementation = _make_taken_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 130, column 21, in _make_taken_impl\n\t\tnative.filegroup(name = \"taken\")",
+    "ERROR: Evaluation of query \"//conflict:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "conflict_macro": {
+   "argv": [
+    "query",
+    "//conflict_macro:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/conflict_macro/BUILD.bazel\", line 5, column 10, in <toplevel>\n\t\tfilegroup(name = \"f\")\nError in filegroup: target 'f' conflicts with an existing macro (and was not created by it)\nERROR: package contains errors: conflict_macro: Traceback (most recent call last):\n\tFile \"<WS>/conflict_macro/BUILD.bazel\", line 5, column 10, in <toplevel>\n\t\tfilegroup(name = \"f\")\nError in filegroup: target 'f' conflicts with an existing macro (and was not created by it)\nERROR: Evaluation of query \"//conflict_macro:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/conflict_macro/BUILD.bazel\", line 5, column 10, in <toplevel>\n\t\tfilegroup(name = \"f\")",
+    "ERROR: package contains errors: conflict_macro: Traceback (most recent call last):\n\tFile \"<WS>/conflict_macro/BUILD.bazel\", line 5, column 10, in <toplevel>\n\t\tfilegroup(name = \"f\")",
+    "ERROR: Evaluation of query \"//conflict_macro:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "vis_fin": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//vis_fin:f"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //vis_fin:f (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nINFO: Elapsed time: 1.444s, Critical Path: 0.00s\nINFO: 0 processes.\nINFO: Build completed successfully, 0 total actions\n",
+   "debug": [],
+   "errors": [],
+   "outputs": {}
+  },
+  "vis_plain": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//vis_plain:p"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: in filegroup rule //vis_plain:p: Visibility error:\ntarget '//vis_dep:secret' is not visible from\ntarget '//vis_plain:p'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: Analysis of target '//vis_plain:p' (config: a7a71fd) failed\nERROR: Analysis of target '//vis_plain:p' failed; build aborted\nINFO: Elapsed time: 1.349s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
+   "debug": [],
+   "errors": [
+    "ERROR: <WS>/vis_plain/BUILD.bazel:3:11: in filegroup rule //vis_plain:p: Visibility error:",
+    "ERROR: <WS>/vis_plain/BUILD.bazel:3:11: Analysis of target '//vis_plain:p' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//vis_plain:p' failed; build aborted",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "outputs": {}
+  },
+  "returns": {
+   "argv": [
+    "query",
+    "//returns:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/returns/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\treturns(name = \"r\")\n\tFile \"<WS>/defs/defs.bzl\", line 148, column 1, in returns\n\t\treturns = macro(implementation = _returns_impl, finalizer = True)\nError: macro 'r' may not return a non-None value (got 1)\nERROR: package contains errors: returns: Traceback (most recent call last):\n\tFile \"<WS>/returns/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\treturns(name = \"r\")\n\tFile \"<WS>/defs/defs.bzl\", line 148, column 1, in returns\n\t\treturns = macro(implementation = _returns_impl, finalizer = True)\nError: macro 'r' may not return a non-None value (got 1)\nERROR: Evaluation of query \"//returns:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/returns/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\treturns(name = \"r\")\n\tFile \"<WS>/defs/defs.bzl\", line 148, column 1, in returns\n\t\treturns = macro(implementation = _returns_impl, finalizer = True)",
+    "ERROR: package contains errors: returns: Traceback (most recent call last):\n\tFile \"<WS>/returns/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\treturns(name = \"r\")\n\tFile \"<WS>/defs/defs.bzl\", line 148, column 1, in returns\n\t\treturns = macro(implementation = _returns_impl, finalizer = True)",
+    "ERROR: Evaluation of query \"//returns:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "glob": {
+   "argv": [
+    "query",
+    "//glob:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/glob/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\tglobber(name = \"g\")\n\tFile \"<WS>/defs/defs.bzl\", line 153, column 1, in globber\n\t\tglobber = macro(implementation = _globber_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 151, column 16, in _globber_impl\n\t\tnative.glob([\"*.txt\"], allow_empty = True)\nError in glob: glob() can only be used while evaluating a BUILD file or a legacy macro\nERROR: package contains errors: glob: Traceback (most recent call last):\n\tFile \"<WS>/glob/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\tglobber(name = \"g\")\n\tFile \"<WS>/defs/defs.bzl\", line 153, column 1, in globber\n\t\tglobber = macro(implementation = _globber_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 151, column 16, in _globber_impl\n\t\tnative.glob([\"*.txt\"], allow_empty = True)\nError in glob: glob() can only be used while evaluating a BUILD file or a legacy macro\nERROR: Evaluation of query \"//glob:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/glob/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\tglobber(name = \"g\")\n\tFile \"<WS>/defs/defs.bzl\", line 153, column 1, in globber\n\t\tglobber = macro(implementation = _globber_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 151, column 16, in _globber_impl\n\t\tnative.glob([\"*.txt\"], allow_empty = True)",
+    "ERROR: package contains errors: glob: Traceback (most recent call last):\n\tFile \"<WS>/glob/BUILD.bazel\", line 3, column 8, in <toplevel>\n\t\tglobber(name = \"g\")\n\tFile \"<WS>/defs/defs.bzl\", line 153, column 1, in globber\n\t\tglobber = macro(implementation = _globber_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 151, column 16, in _globber_impl\n\t\tnative.glob([\"*.txt\"], allow_empty = True)",
+    "ERROR: Evaluation of query \"//glob:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "positional": {
+   "argv": [
+    "query",
+    "//positional:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/positional/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(\"f\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: unexpected positional arguments\nERROR: package contains errors: positional: Traceback (most recent call last):\n\tFile \"<WS>/positional/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(\"f\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: unexpected positional arguments\nERROR: Evaluation of query \"//positional:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/positional/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(\"f\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: package contains errors: positional: Traceback (most recent call last):\n\tFile \"<WS>/positional/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(\"f\")\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: Evaluation of query \"//positional:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "unknown_attr": {
+   "argv": [
+    "query",
+    "//unknown_attr:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/unknown_attr/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(name = \"f\", nope = 1)\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: no such attribute 'nope' in 'announce' macro\nERROR: package contains errors: unknown_attr: Traceback (most recent call last):\n\tFile \"<WS>/unknown_attr/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(name = \"f\", nope = 1)\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)\nError: no such attribute 'nope' in 'announce' macro\nERROR: Evaluation of query \"//unknown_attr:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/unknown_attr/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(name = \"f\", nope = 1)\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: package contains errors: unknown_attr: Traceback (most recent call last):\n\tFile \"<WS>/unknown_attr/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tannounce(name = \"f\", nope = 1)\n\tFile \"<WS>/defs/defs.bzl\", line 32, column 1, in announce\n\t\tannounce = macro(implementation = _announce_impl, finalizer = True)",
+    "ERROR: Evaluation of query \"//unknown_attr:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "outputs_build": {
+   "argv": [
+    "build",
+    "//outputs:gen"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //outputs:gen (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //outputs:gen up-to-date:\n  bazel-bin/outputs/gen.out\nINFO: Elapsed time: 1.576s, Critical Path: 0.03s\nINFO: 2 processes: 1 internal, 1 processwrapper-sandbox.\nINFO: Build completed successfully, 2 total actions\n",
+   "debug": [],
+   "errors": [],
+   "outputs": {
+    "outputs/gen.out": "finalized\n"
+   }
+  }
+ }
+}

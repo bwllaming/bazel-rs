@@ -1,0 +1,13 @@
+load("//defs:defs.bzl", "attrs_fin")
+
+filegroup(name = "a")
+
+attrs_fin(
+    name = "x",
+    deps = [":a", "//basic:a"],
+    msg = "hi",
+    opt = select({"//conditions:default": ":a"}),
+    visibility = ["//visibility:public"],
+)
+
+attrs_fin(name = "y")

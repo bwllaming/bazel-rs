@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "hard_plain")
+
+hard_plain(name = "p")

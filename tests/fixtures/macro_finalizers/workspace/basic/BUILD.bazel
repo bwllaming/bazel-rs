@@ -1,0 +1,13 @@
+load("//defs:defs.bzl", "collect", "plain")
+
+genrule(name = "a", outs = ["a.txt"], cmd = "echo a > $@")
+
+print("build: before finalizer")
+
+collect(name = "collected", visibility = ["//visibility:public"])
+
+print("build: after finalizer")
+
+plain(name = "p")
+
+genrule(name = "b", outs = ["b.txt"], cmd = "echo b > $@")

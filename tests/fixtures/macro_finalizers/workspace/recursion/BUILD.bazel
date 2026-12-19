@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "selfrec")
+
+selfrec(name = "r")
