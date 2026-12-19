@@ -1,0 +1,617 @@
+{
+ "schema": "startup-javabase-reference-receipt/v1",
+ "purpose": "Genuine Bazel 9.3.1 consoles of the --[no]autodetect_server_javabase startup option and the client JAVA_HOME check it controls, replayed by tests/startup_javabase.rs.",
+ "reference": {
+  "binary": "bazel-9.3.1-linux-x86_64",
+  "sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
+  "startup": "--nosystem_rc --nohome_rc --output_user_root=<ROOT> --max_idle_secs=120 --host_jvm_args=-Xmx2g (capture only), then the case startup options",
+  "env": "env -i PATH=/usr/bin:/bin, private HOME and TMPDIR, plus the case env; <SCRATCH>/jdk/bin/javac is an executable file",
+  "system_javabase": "<SYSTEM_JAVABASE>"
+ },
+ "script": "tests/fixtures/startup_javabase/capture.py",
+ "script_sha256": "33dfb5874305cfe769973b5949162cec20c2486fc9492099041c5592821ab9ce",
+ "workspace": {
+  "MODULE.bazel": "module(name = \"javabasews\")\n",
+  "BUILD.bazel": "genrule(\n    name = \"x\",\n    outs = [\"x.txt\"],\n    cmd = \"echo x > $@\",\n)\n"
+ },
+ "cases": [
+  {
+   "name": "batch_version_autodetect",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--autodetect_server_javabase"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "Extracting Bazel installation...\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_version_noautodetect",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_build_autodetect",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--autodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nComputing main repo mapping: \nComputing main repo mapping: \nComputing main repo mapping: \nComputing main repo mapping: \nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 2 processes: 1 internal, 1 processwrapper-sandbox.\nINFO: Build completed successfully, 2 total actions\n"
+  },
+  {
+   "name": "batch_build_noautodetect",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_quiet_build_noautodetect",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--quiet",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "rc_startup_noautodetect",
+   "rc": "startup --noautodetect_server_javabase\n",
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "rc_startup_linux_autodetect_command_line_no",
+   "rc": "startup:linux --autodetect_server_javabase\n",
+   "startup": [
+    "--batch",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_value_error",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--autodetect_server_javabase=false"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 2,
+   "stdout": "",
+   "stderr": "[FATAL <TIME> src/main/cpp/blaze.cc:1275] In argument '--autodetect_server_javabase=false': option '--autodetect_server_javabase' does not take a value.\n"
+  },
+  {
+   "name": "rc_value_error",
+   "rc": "startup --noautodetect_server_javabase=1\n",
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 2,
+   "stdout": "",
+   "stderr": "INFO: Reading 'startup' options from <WS>/.bazelrc: --noautodetect_server_javabase=1\n[INFO 02:53:48.047 src/main/cpp/option_processor.cc:437] Looking for the following rc files: <WS>/.bazelrc\n[INFO 02:53:48.047 src/main/cpp/rc_file.cc:94] Parsing the RcFile <WS>/.bazelrc\n[FATAL <TIME> src/main/cpp/blaze.cc:1275] In argument '--noautodetect_server_javabase=1': option '--noautodetect_server_javabase' does not take a value.\n"
+  },
+  {
+   "name": "batch_java_home_jre_build",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_autodetect_build",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--autodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_noautodetect_build",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_rc_noautodetect_build",
+   "rc": "startup --noautodetect_server_javabase\n",
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_quiet_build",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--quiet"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_ignored_rc_warning",
+   "rc": null,
+   "startup": [
+    "--ignore_all_rc_files",
+    "--bazelrc=x",
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Value of --bazelrc is ignored, since --ignore_all_rc_files is on.\nWARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_jre_version",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_java_home_jre_noautodetect_version",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_java_home_jre_rc_noautodetect_version",
+   "rc": "startup --noautodetect_server_javabase\n",
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_java_home_jre_help",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "help"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "                                                           [bazel release 9.3.1]\nUsage: bazel <command> <options> ...\n\nAvailable commands:\n  aquery              Analyzes the given targets and queries the action graph.\n  build               Builds the specified targets.\n  canonicalize-flags  Canonicalizes a list of bazel options.\n  clean               Removes output files and optionally stops the server.\n  coverage            Generates code coverage report for specified test targets.\n  cquery              Loads, analyzes, and queries the specified targets w/ configurations.\n  dump                Dumps the internal state of the bazel server process.\n  fetch               Fetches external repositories that are prerequisites to the targets.\n  help                Prints help for commands, or the index.\n  info                Displays runtime info about the bazel server.\n  license             Prints the license of this software.\n  mobile-install      Installs targets to mobile devices.\n  mod                 Queries the Bzlmod external dependency graph\n  print_action        Prints the command line args for compiling a file.\n  query               Executes a dependency graph query.\n  run                 Runs the specified target.\n  shutdown            Stops the bazel server.\n  test                Builds and runs the specified test targets.\n  vendor              Fetches external repositories into a folder specified by the flag --vendor_dir.\n  version             Prints version information for bazel.\n\nGetting more help:\n  bazel help <command>\n                   Prints help and options for <command>.\n  bazel help startup_options\n                   Options for the JVM hosting bazel.\n  bazel help target-syntax\n                   Explains the syntax for specifying targets.\n  bazel help info-keys\n                   Displays a list of keys used by the info command.\n",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_java_home_jre_query",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "query",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "//:x\n",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nLoading: 0 packages loaded\n"
+  },
+  {
+   "name": "batch_java_home_jre_option_error",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "--zzqqxx",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 2,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nERROR: --zzqqxx :: Unrecognized option: --zzqqxx\n"
+  },
+  {
+   "name": "batch_java_home_jre_startup_error",
+   "rc": null,
+   "startup": [
+    "--batch",
+    "--bogus"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 2,
+   "stdout": "",
+   "stderr": "[FATAL <TIME> src/main/cpp/blaze.cc:1275] Unknown startup option: '--bogus'.\n  For more info, run 'bazel help startup_options'.\n"
+  },
+  {
+   "name": "batch_java_home_jre_shutdown",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "shutdown"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nWARNING: Running command \"shutdown\" in batch mode.  Batch mode is triggered\nwhen not running Bazel within a workspace. If you intend to shutdown an\nexisting Bazel server, run \"bazel shutdown\" from the directory where\nit was started.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n"
+  },
+  {
+   "name": "batch_java_home_jdk_build",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "<SCRATCH>/jdk"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_relative_jre_build",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "jdk"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nOpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "batch_java_home_empty_build",
+   "rc": null,
+   "startup": [
+    "--batch"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": ""
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "nobatch_build_noautodetect",
+   "rc": null,
+   "startup": [
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "Starting local Bazel server (9.3.1) and connecting to it...\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "nobatch_build_autodetect",
+   "rc": null,
+   "startup": [
+    "--autodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Running Bazel server needs to be killed, because the following startup options are different:\n  - Only in old server: \n  - Only in new server: --default_system_javabase=<SYSTEM_JAVABASE>\nStarting local Bazel server (9.3.1) and connecting to it...\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "nobatch_java_home_jre_build",
+   "rc": null,
+   "startup": [],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (0 packages loaded, 0 targets configured)\nAnalyzing: target //:x (0 packages loaded, 0 targets configured)\n\nINFO: Analyzed target //:x (0 packages loaded, 0 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "nobatch_java_home_jre_quiet_build",
+   "rc": null,
+   "startup": [
+    "--quiet"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "Target //:x up-to-date:\n  bazel-bin/x.txt\n"
+  },
+  {
+   "name": "nobatch_java_home_jre_version",
+   "rc": null,
+   "startup": [],
+   "command": [
+    "version"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\n"
+  },
+  {
+   "name": "nobatch_java_home_jre_help",
+   "rc": null,
+   "startup": [],
+   "command": [
+    "help"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "                                                           [bazel release 9.3.1]\nUsage: bazel <command> <options> ...\n\nAvailable commands:\n  aquery              Analyzes the given targets and queries the action graph.\n  build               Builds the specified targets.\n  canonicalize-flags  Canonicalizes a list of bazel options.\n  clean               Removes output files and optionally stops the server.\n  coverage            Generates code coverage report for specified test targets.\n  cquery              Loads, analyzes, and queries the specified targets w/ configurations.\n  dump                Dumps the internal state of the bazel server process.\n  fetch               Fetches external repositories that are prerequisites to the targets.\n  help                Prints help for commands, or the index.\n  info                Displays runtime info about the bazel server.\n  license             Prints the license of this software.\n  mobile-install      Installs targets to mobile devices.\n  mod                 Queries the Bzlmod external dependency graph\n  print_action        Prints the command line args for compiling a file.\n  query               Executes a dependency graph query.\n  run                 Runs the specified target.\n  shutdown            Stops the bazel server.\n  test                Builds and runs the specified test targets.\n  vendor              Fetches external repositories into a folder specified by the flag --vendor_dir.\n  version             Prints version information for bazel.\n\nGetting more help:\n  bazel help <command>\n                   Prints help and options for <command>.\n  bazel help startup_options\n                   Options for the JVM hosting bazel.\n  bazel help target-syntax\n                   Explains the syntax for specifying targets.\n  bazel help info-keys\n                   Displays a list of keys used by the info command.\n",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\n"
+  },
+  {
+   "name": "nobatch_java_home_jre_noautodetect_build",
+   "rc": null,
+   "startup": [
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "build",
+    "//:x"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Running Bazel server needs to be killed, because the following startup options are different:\n  - Only in old server: --default_system_javabase=<SYSTEM_JAVABASE>\n  - Only in new server: \nStarting local Bazel server (9.3.1) and connecting to it...\nComputing main repo mapping: \nLoading: \nLoading: 0 packages loaded\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\nAnalyzing: target //:x (5 packages loaded, 6 targets configured)\n\nINFO: Analyzed target //:x (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //:x up-to-date:\n  bazel-bin/x.txt\nINFO: Elapsed time: <T>s, Critical Path: <T>s\nINFO: 1 process: 1 action cache hit, 1 internal.\nINFO: Build completed successfully, 1 total action\n"
+  },
+  {
+   "name": "nobatch_version_noautodetect",
+   "rc": null,
+   "startup": [
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {},
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": ""
+  },
+  {
+   "name": "nobatch_java_home_jre_noautodetect_version",
+   "rc": null,
+   "startup": [
+    "--noautodetect_server_javabase"
+   ],
+   "command": [
+    "version"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "Build label: 9.3.1\nBuild target: @@//src/main/java/com/google/devtools/build/lib/bazel:BazelServer\nBuild time: Wed Oct 21 00:49:41 2026 (1792543781)\nBuild timestamp: 1792543781\nBuild timestamp as int: 1792543781\n",
+   "stderr": ""
+  },
+  {
+   "name": "server_shutdown_java_home_jre",
+   "rc": null,
+   "startup": [],
+   "command": [
+    "shutdown"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "WARNING: Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.\nWARNING: Running Bazel server needs to be killed, because the following startup options are different:\n  - Only in old server: \n  - Only in new server: --default_system_javabase=<SYSTEM_JAVABASE>\n"
+  },
+  {
+   "name": "no_server_shutdown_java_home_jre",
+   "rc": null,
+   "startup": [],
+   "command": [
+    "shutdown"
+   ],
+   "env": {
+    "JAVA_HOME": "/nonexistent-jre"
+   },
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": ""
+  }
+ ]
+}
