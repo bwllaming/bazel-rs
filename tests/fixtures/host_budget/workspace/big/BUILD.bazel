@@ -1,0 +1,14 @@
+load(":defs.bzl", "big_files", "big_group", "big_strings", "json_roundtrip")
+
+big_files(name = "files")
+
+big_strings(name = "strings")
+
+big_group(name = "group")
+
+json_roundtrip()
+
+filegroup(
+    name = "shared",
+    visibility = [":group"],
+)
