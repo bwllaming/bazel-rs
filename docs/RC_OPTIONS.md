@@ -162,7 +162,7 @@ registration. Implementation: `src/download_options.rs`, `src/rc_options.rs`,
 | `load("@local_config_platform//…")` (B12) | Bazel 9 removed the repository; a load from a non-visible repository is a package loading error | **Implemented** genuine's message: `Unable to find package for @@[unknown repo 'local_config_platform' requested from @@R]//:constraints.bzl: The repository '…' could not be resolved: No repository visible as '@local_config_platform' from …`. |
 | `--incompatible_check_testonly_for_output_files` (protobuf) | CoreOptions (:690-701), CommonPrerequisiteValidator.validateDirectPrerequisiteForTestOnly (:730-770) | **Implemented** (configuration option, propagated to exec configurations): a non-testonly rule depending on an output file of a testonly rule fails with genuine's `depends on the output file … of a testonly rule …` message (receipt `tests/fixtures/corpus_parity2`). |
 | `--incompatible_enable_apple_toolchain_resolution` (protobuf) | AppleCommandLineOptions (:328-336); read only by the Apple rules | **Configuration value** (config_setting; propagated to exec configurations, builtin_exec_platforms.bzl:180): the native profile analyses no Apple rules. |
-| `--incompatible_exclude_starlark_flags_from_exec_config` (old name `experimental_…`; protobuf's bazel9.bazelrc) | CoreOptions (:150-160), FunctionTransitionUtil.getExecPropagatingStarlarkFlags (:231-290) | **Implemented**: the exec transition keeps only the Starlark flags whose rule explicitly sets `scope = "universal"` or `"project"`. `--experimental_propagate_custom_flag` is not modelled. |
+| `--incompatible_exclude_starlark_flags_from_exec_config` (old name `experimental_…`; protobuf's bazel9.bazelrc) | CoreOptions (:150-160), FunctionTransitionUtil.getExecPropagatingStarlarkFlags (:231-290) | **Implemented**: the exec transition keeps only the Starlark flags whose rule explicitly sets `scope = "universal"` or `"project"`. So does a flag `--experimental_propagate_custom_flag` names (labels, `//pkg/...` prefixes; `--define` keys with `--experimental_exclude_defines_from_exec_config`), unless scoped `target` (docs/CONFIGURATION.md, "Composed transitions and custom propagation"). |
 | `--explicit_java_test_deps` (rules_jvm_external) | JavaOptions (:191-200), JavaConfiguration.explicitJavaTestDepsStarlark (:347-350) | **Implemented**: `ctx.fragments.java.enforce_explicit_java_test_deps()` (private API, rules_java) returns it; not propagated to exec configurations. |
 | `--incompatible_no_implicit_file_export` (rules_python) | BuildLanguageOptions (:485-494), Package.createAssumedInputFiles (:893-960) | **Implemented**: source files not named by `exports_files` are private (PrivateVisibilityInputFile); shown by `info starlark-semantics`. |
 | `--[no]experimental_check_output_files` (rules_zig CI) | PackageOptions (:181-191): false stops a server from checking the previous build's outputs for outside modifications | **Accepted without effect**: native commands verify outputs against the action cache (a modified output re-executes its action); the results equal genuine's unless outputs are edited by hand, which genuine then misses. |
@@ -328,7 +328,6 @@ rejection of any value.
 | `--experimental_enable_skyfocus` | other | build,test,run,cquery |
 | `--experimental_enable_thread_dump` | other | build,test,run,query,cquery |
 | `--experimental_enforce_transitive_visibility` | other | build,test,run,query,cquery |
-| `--experimental_exclude_defines_from_exec_config` | other | build,test,run,query,cquery |
 | `--experimental_execution_graph_include_change_pruned_actions` | other | build,test,run,cquery |
 | `--experimental_execution_graph_log_path=x` | other | build,test,run,cquery |
 | `--experimental_explicit_aspects` | other | cquery |
@@ -360,7 +359,6 @@ rejection of any value.
 | `--experimental_persistent_aar_extractor` | other | build,test,run,cquery |
 | `--experimental_platforms_api` | other | build,test,run,query,cquery |
 | `--experimental_process_wrapper_graceful_sigterm` | other | build,test,run,cquery |
-| `--experimental_propagate_custom_flag=x` | other | build,test,run,query,cquery |
 | `--experimental_publish_package_metrics_in_bep` | other | build,test,run,query,cquery |
 | `--experimental_py_binaries_include_label` | other | build,test,run,cquery |
 | `--experimental_record_metrics_for_all_mnemonics` | other | build,test,run,query,cquery |

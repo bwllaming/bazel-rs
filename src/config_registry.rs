@@ -669,7 +669,23 @@ pub fn exec_transition(
         flag_aliases: from.native.flag_aliases.clone(),
         compilation_mode: from.native.host_compilation_mode,
         stamp: false,
-        define: from.native.define.clone(),
+        // --experimental_exclude_defines_from_exec_config keeps only the
+        // keys --experimental_propagate_custom_flag names
+        // (FunctionTransitionUtil.java:210-224).
+        define: if from
+            .native
+            .value("experimental_exclude_defines_from_exec_config")
+            == Some(crate::configuration::OptionValue::Bool(true))
+        {
+            from.native
+                .define
+                .iter()
+                .filter(|(key, _)| from.native.propagate_custom_flags.contains(key))
+                .cloned()
+                .collect()
+        } else {
+            from.native.define.clone()
+        },
         strip: "always",
         force_pic: defaults.force_pic,
         platforms: vec![execution_platform],
@@ -692,6 +708,8 @@ pub fn exec_transition(
         // JavaOptions.java:351-353: plugins are built in exec configuration;
         // propagating the flag would introduce cycles.
         plugins: Vec::new(),
+        // builtin_exec_platforms.bzl:266.
+        propagate_custom_flags: from.native.propagate_custom_flags.clone(),
         // An exec edge of a no-config target has no execution platform and
         // never reaches here (ExecutionTransitionFactory.java:192-197).
         no_config: false,

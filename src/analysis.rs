@@ -619,10 +619,7 @@ fn item_file(item: &crate::starlark_types::Item) -> Option<File> {
 /// Whether `spec`'s `cfg` is a Starlark transition (an
 /// analysis_test_transition included).
 pub(crate) fn starlark_transition(spec: &AttrSpec) -> bool {
-    matches!(
-        spec.declaration.cfg,
-        crate::rule_declarations::Cfg::Starlark { .. }
-    )
+    spec.declaration.cfg.is_split()
 }
 
 /// The consuming rule of a prerequisite in RuleContext messages: its rule
@@ -1234,12 +1231,10 @@ fn rule_surface(
             .declaration
             .explicit
             .contains("resource_strip_prefix"),
-        split_transition_attribute: invocation.schema.values().any(|spec| {
-            matches!(
-                spec.declaration.cfg,
-                crate::rule_declarations::Cfg::Starlark { .. }
-            )
-        }),
+        split_transition_attribute: invocation
+            .schema
+            .values()
+            .any(|spec| spec.declaration.cfg.is_split()),
         skylark_testable: invocation.declaration.skylark_testable,
         mapping: repositories
             .shared_mapping(&rule.label.repository)

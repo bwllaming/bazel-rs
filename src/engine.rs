@@ -2304,6 +2304,21 @@ enum EdgeCfg {
     Starlark(String),
 }
 
+/// Whether `edge` applies an exec transition (TransitionFactory.isTool):
+/// an exec edge, or a Starlark-transition edge whose attribute's `cfg` is a
+/// composition with an exec element (`config.exec().and_then(t)`).
+fn edge_is_tool(rule: &Rule, edge: &Edge) -> bool {
+    match &edge.cfg {
+        EdgeCfg::Exec(_) => true,
+        EdgeCfg::Starlark(attribute) => rule
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.schema.get(attribute))
+            .is_some_and(|spec| spec.declaration.cfg.is_tool()),
+        _ => false,
+    }
+}
+
 /// A dependency edge of a configured rule: the label text, its attribute
 /// and transition.
 struct Edge {
@@ -3030,9 +3045,7 @@ fn attribute_edges(rule: &Rule) -> Vec<Edge> {
                         // (DeclaredExecGroup.DEFAULT_EXEC_GROUP_NAME).
                         .filter(|group| group != "default-exec-group"),
                 ),
-                Some(crate::rule_declarations::Cfg::Starlark { .. }) => {
-                    EdgeCfg::Starlark(name.clone())
-                }
+                Some(cfg) if cfg.is_split() => EdgeCfg::Starlark(name.clone()),
                 _ => EdgeCfg::Target,
             };
             // As crate::package::custom_dependency_labels, per attribute.
@@ -5912,9 +5925,7 @@ impl Engine {
                     .clone()
                     .filter(|g| g != crate::exec_groups::DEFAULT_EXEC_GROUP_NAME),
             ),
-            Some(crate::rule_declarations::Cfg::Starlark { .. }) => {
-                EdgeCfg::Starlark(name.to_owned())
-            }
+            Some(cfg) if cfg.is_split() => EdgeCfg::Starlark(name.to_owned()),
             _ => EdgeCfg::Target,
         };
         let edge_configs = self.analyzed_edge_configurations(key, &edge_cfg)?;
@@ -6387,7 +6398,7 @@ impl Engine {
                     .get(&(key.clone(), group.clone()))
                     .copied()
                     .unwrap_or(config),
-                crate::rule_declarations::Cfg::Starlark { .. } => cx.engine()
+                cfg if cfg.is_split() => cx.engine()
                     .edge_configs
                     .get(key)
                     .and_then(|configs| configs.get(name))

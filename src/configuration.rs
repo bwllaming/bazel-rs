@@ -228,6 +228,22 @@ pub const OPTIONS: &[OptionDef] = &[
             "Tests select an execution platform matching all constraints of the target platform by default. Instead of using this flag, make sure that all test target platform are registered as execution platforms.",
         ),
     },
+    // CoreOptions.customFlagsToPropagate (CoreOptionConverters.CustomFlagConverter):
+    // the Starlark flags (labels, `//pkg/...` prefixes) and `--define` keys
+    // the exec transition keeps under
+    // `--incompatible_exclude_starlark_flags_from_exec_config` and
+    // `--experimental_exclude_defines_from_exec_config` ([`custom_flag`]).
+    OptionDef {
+        name: "experimental_propagate_custom_flag",
+        old_name: None,
+        abbrev: None,
+        kind: OptionKind::String,
+        default: "null",
+        allow_multiple: true,
+        non_configurable: false,
+        source: "build/lib/analysis/config/CoreOptions.java:121-134",
+        deprecation: None,
+    },
     // JavaOptions (N28b): the Java runtime/language version strings that
     // rules_java's toolchain config_settings select on. Not CoreOptions, so
     // `query` does not accept them (QueryCommand.java:59-67).
@@ -1142,6 +1158,25 @@ pub const VALUE_OPTIONS: &[ValueOption] = &[
         command_line: true,
         exec: ExecValue::Propagate,
         exec_source: "builtin_exec_platforms.bzl:265",
+    },
+    // CoreOptions.excludeDefinesFromExecConfig: the exec transition keeps
+    // only the `--define`s `--experimental_propagate_custom_flag` names
+    // (FunctionTransitionUtil.java:210-224). Propagated to exec configurations.
+    ValueOption {
+        option: OptionDef {
+            name: "experimental_exclude_defines_from_exec_config",
+            old_name: None,
+            abbrev: None,
+            kind: OptionKind::Bool,
+            default: "false",
+            allow_multiple: false,
+            non_configurable: false,
+            source: "build/lib/analysis/config/CoreOptions.java:136-147",
+            deprecation: None,
+        },
+        command_line: true,
+        exec: ExecValue::Propagate,
+        exec_source: "builtin_exec_platforms.bzl:264",
     },
     // JavaOptions.explicitJavaTestDeps (`--explicit_java_test_deps`,
     // rules_jvm_external's .bazelrc): read by rules_java through
@@ -2348,6 +2383,12 @@ pub struct NativeOptions {
         serialize_with = "serialize_labels"
     )]
     pub plugins: Vec<Label>,
+    /// `--experimental_propagate_custom_flag` values as converted
+    /// ([`custom_flag`]), in input order; propagated to exec
+    /// configurations (builtin_exec_platforms.bzl:266). Omitting the empty
+    /// default preserves every existing configuration ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub propagate_custom_flags: Vec<String>,
     /// The no-config configuration of NoConfigTransition
     /// (analysis/config/transitions/NoConfigTransition.java:52-55):
     /// CommonOptions.EMPTY_OPTIONS (analysis/config/CommonOptions.java:32-42),
@@ -2608,6 +2649,7 @@ impl Default for NativeOptions {
             platform_suffix: None,
             java: JavaVersions::default(),
             plugins: Vec::new(),
+            propagate_custom_flags: Vec::new(),
             no_config: false,
             cpu: None,
             host_cpu: None,
@@ -3661,6 +3703,12 @@ impl CommandLineOptions {
                 ("define", OptionValue::Assignments(entries)) => defines.extend(entries),
                 ("platforms", OptionValue::Labels(labels)) => platforms = labels,
                 ("plugin", OptionValue::Labels(labels)) => native.plugins.extend(labels),
+                ("experimental_propagate_custom_flag", OptionValue::String(text)) => {
+                    native.propagate_custom_flags.push(
+                        custom_flag(&text, labels)
+                            .map_err(|error| format!("While parsing option {form}: {error}"))?,
+                    )
+                }
                 ("host_platform", OptionValue::Label(label)) => native.host_platform = label,
                 ("use_target_platform_for_tests", OptionValue::Bool(value)) => {
                     native.use_target_platform_for_tests = value
@@ -3801,6 +3849,42 @@ pub fn unknown_repository_name(label: &Label) -> Option<&str> {
 }
 
 /// FragmentOptions.normalizeEntries then sortEntries (CoreOptions.java:1199-1208).
+/// CoreOptionConverters.CustomFlagConverter.convert (analysis/config/CoreOptionConverters.java:275-302):
+/// a value starting with neither `//` nor `@` is a `--define` key, as
+/// given; otherwise a label converted with the main repository mapping to
+/// its unambiguous canonical form (`@@//pkg:name`), a `/...` suffix kept
+/// (as `:__subpackages__` through the conversion, so `//...` is the
+/// invalid package `/`).
+pub(crate) fn custom_flag(text: &str, labels: &LabelParser<'_>) -> Result<String, String> {
+    if !text.starts_with("//") && !text.starts_with('@') {
+        return Ok(text.to_owned());
+    }
+    const SUBPACKAGES: &str = "/...";
+    let (escaped, pattern) = match text.strip_suffix(SUBPACKAGES) {
+        Some(prefix) => (format!("{prefix}:__subpackages__"), true),
+        None => (text.to_owned(), false),
+    };
+    let label = labels(&escaped)?;
+    let canonical = format!("@@{}//{}:{}", label.repository, label.package, label.name);
+    Ok(match canonical.strip_suffix(":__subpackages__") {
+        Some(prefix) if pattern => format!("{prefix}{SUBPACKAGES}"),
+        _ => canonical,
+    })
+}
+
+/// Whether the exec transition keeps the Starlark flag `label` by
+/// `--experimental_propagate_custom_flag` (FunctionTransitionUtil.getExecPropagatingStarlarkFlags,
+/// :253-290): its unambiguous canonical form is a value, or starts with the
+/// text before a `/...` pattern's suffix (a string prefix: `@@//a/b/...`
+/// also covers `@@//a/bc:x`).
+pub fn propagates_custom_flag(values: &[String], label: &Label) -> bool {
+    let canonical = format!("@@{}//{}:{}", label.repository, label.package, label.name);
+    values.iter().any(|value| match value.strip_suffix("/...") {
+        Some(prefix) => canonical.starts_with(prefix),
+        None => *value == canonical,
+    })
+}
+
 pub(crate) fn normalize_defines(entries: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut normalized: Vec<(String, String)> = Vec::new();
     for (key, value) in entries {
@@ -4371,6 +4455,47 @@ mod tests {
     }
 
     #[test]
+    fn custom_flags_convert_and_match_like_bazel() {
+        let labels = |text: &str| parse_canonical_option_label(text);
+        // CustomFlagConverter: a define key as given, labels canonical,
+        // `/...` kept; `//...` is the package `/`.
+        assert_eq!(custom_flag("a", &labels).unwrap(), "a");
+        assert_eq!(
+            custom_flag("//flags:kept", &labels).unwrap(),
+            "@@//flags:kept"
+        );
+        assert_eq!(
+            custom_flag("@@//flags:kept", &labels).unwrap(),
+            "@@//flags:kept"
+        );
+        assert_eq!(custom_flag("//flags", &labels).unwrap(), "@@//flags:flags");
+        assert_eq!(
+            custom_flag("//flags/sub/...", &labels).unwrap(),
+            "@@//flags/sub/..."
+        );
+        assert!(custom_flag("//...", &labels).is_err());
+        // getExecPropagatingStarlarkFlags: a pattern is a string prefix.
+        let subtle = Label::parse_canonical("//flags/subtle:y").unwrap();
+        assert!(propagates_custom_flag(
+            &["@@//flags/sub/...".into()],
+            &subtle
+        ));
+        assert!(!propagates_custom_flag(
+            &["@@//flags/subtle:x".into()],
+            &subtle
+        ));
+        assert!(propagates_custom_flag(
+            &["@@//flags/subtle:y".into()],
+            &subtle
+        ));
+        assert!(!propagates_custom_flag(&["y".into()], &subtle));
+        // A value is part of the configuration and copied to exec.
+        let options = parsed(&["--experimental_propagate_custom_flag=//flags:kept"]).unwrap();
+        assert_eq!(options.native.propagate_custom_flags, ["@@//flags:kept"]);
+        assert_ne!(options.id, Configuration::default().id);
+    }
+
+    #[test]
     fn plugin_lists_accumulate_in_order_without_rekeying_default_configurations() {
         let default = Configuration::default();
         assert_eq!(default.id, parsed(&["--plugin="]).unwrap().id);
@@ -4695,6 +4820,7 @@ mod tests {
                 "minimum_os_version",
                 "incompatible_enable_apple_toolchain_resolution",
                 "incompatible_exclude_starlark_flags_from_exec_config",
+                "experimental_exclude_defines_from_exec_config",
                 "explicit_java_test_deps",
                 "fission",
                 "build_test_dwp",

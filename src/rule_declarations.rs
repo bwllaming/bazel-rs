@@ -69,6 +69,13 @@ pub enum Cfg {
         #[serde(skip)]
         id: u64,
     },
+    /// `transition.and_then` (ComposedConfigurationTransition, materialized
+    /// by ComposedTransitionMaterializer.fold and ComposingTransitionFactory.of):
+    /// the elements applied in order, each to the previous one's result,
+    /// flattened, without `config.target()` elements, at least two, at most
+    /// one exec transition. An attribute's Starlark elements are retained
+    /// as its transition value (crate::starlark_transitions).
+    Composed(Vec<Cfg>),
 }
 
 impl Cfg {
@@ -78,13 +85,33 @@ impl Cfg {
 
     /// Attribute.hasAnalysisTestTransition (StarlarkAttrModule.java:486-495).
     pub(crate) fn is_analysis_test(&self) -> bool {
-        matches!(
-            self,
-            Self::Starlark {
-                analysis_test: true,
-                ..
-            }
-        )
+        match self {
+            Self::Starlark { analysis_test, .. } => *analysis_test,
+            Self::Composed(elements) => elements.iter().any(Self::is_analysis_test),
+            _ => false,
+        }
+    }
+
+    /// Whether dependencies through it are configured by a Starlark
+    /// `transition()` (TransitionFactory.isSplit of a StarlarkAttributeTransitionProvider,
+    /// alone or composed, ComposingTransitionFactory.isSplit): the attribute's
+    /// configurations are computed per edge (crate::starlark_transitions) and
+    /// its `ctx.attr` value is a list.
+    pub(crate) fn is_split(&self) -> bool {
+        match self {
+            Self::Starlark { .. } => true,
+            Self::Composed(elements) => elements.iter().any(Self::is_split),
+            _ => false,
+        }
+    }
+
+    /// TransitionFactory.isTool: an exec transition, alone or composed.
+    pub(crate) fn is_tool(&self) -> bool {
+        match self {
+            Self::Exec(_) => true,
+            Self::Composed(elements) => elements.iter().any(Self::is_tool),
+            _ => false,
+        }
     }
 
     pub(crate) fn describe(&self) -> String {
@@ -99,6 +126,14 @@ impl Cfg {
                 ..
             } => format!("analysis_test_transition from {definition}"),
             Self::Starlark { definition, .. } => format!("transition from {definition}"),
+            Self::Composed(elements) => {
+                elements
+                    .iter()
+                    .map(Self::describe)
+                    .collect::<Vec<_>>()
+                    .join(".and_then(")
+                    + &")".repeat(elements.len().saturating_sub(1))
+            }
         }
     }
 }
@@ -147,39 +182,89 @@ mod values {
     #[starlark_value(type = "ExecTransitionFactory")]
     impl<'v> StarlarkValue<'v> for ExecTransition {
         fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-            and_then(name, heap, "ExecTransitionFactory")
+            and_then(name, heap, "ExecTransitionFactory", || {
+                heap.alloc(self.clone())
+            })
         }
         fn dir_attr(&self) -> Vec<String> {
             vec!["and_then".to_owned()]
         }
     }
 
-    /// `transition.and_then` (ConfigurationTransitionApi.java:37-56): the method
-    /// shape exists; composing transitions is not implemented natively.
-    #[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, StarlarkPagablePanic)]
-    pub(crate) struct AndThen {
+    /// `transition.and_then` (ConfigurationTransitionApi.java:37-56): a
+    /// method bound to its receiver (a copy of it: the transition values
+    /// compare by value or by their `id`).
+    #[derive(
+        Debug,
+        ProvidesStaticType,
+        NoSerialize,
+        Allocative,
+        Trace,
+        Freeze,
+        Coerce,
+        StarlarkPagablePanic,
+    )]
+    #[repr(C)]
+    pub(crate) struct AndThenGen<V> {
+        pub transition: V,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
         #[allocative(skip)]
         pub receiver: &'static str,
     }
-    starlark_simple_value!(AndThen);
+    starlark_complex_value!(pub(crate) AndThen);
 
-    impl fmt::Display for AndThen {
+    impl<V> fmt::Display for AndThenGen<V> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "<built-in method and_then of {} value>", self.receiver)
         }
     }
 
     #[starlark_value(type = "builtin_function_or_method")]
-    impl<'v> StarlarkValue<'v> for AndThen {
+    impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for AndThenGen<V>
+    where
+        Self: ProvidesStaticType<'v>,
+    {
         fn invoke(
             &self,
             _me: Value<'v>,
-            _args: &Arguments<'v, '_>,
-            _eval: &mut Evaluator<'v, '_, '_>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
         ) -> starlark::Result<Value<'v>> {
-            Err(starlark::Error::new_other(anyhow!(
-                "transition.and_then() composition is not implemented in the native profile"
-            )))
+            // @Param(name = "transition"): positional or named.
+            let positional: Vec<Value<'v>> = args.positions(eval.heap())?.collect();
+            let named = args.names_map()?;
+            let second = match (positional.as_slice(), named.len()) {
+                ([value], 0) => *value,
+                ([], 1) if named.keys().any(|key| key.as_str() == "transition") => {
+                    *named.values().next().expect("one named argument")
+                }
+                _ => {
+                    return Err(starlark::Error::new_other(anyhow!(
+                        "and_then() takes exactly one argument (transition)"
+                    )));
+                }
+            };
+            if !is_transition(second) {
+                return Err(starlark::Error::new_other(anyhow!(
+                    "in call to and_then(), parameter 'transition' got value of type '{}', want 'transition'",
+                    second.get_type()
+                )));
+            }
+            let mut elements = Vec::new();
+            for value in [self.transition.to_value(), second] {
+                match ComposedTransition::from_value(value) {
+                    Some(composed) => {
+                        elements.extend(composed.elements.iter().map(|v| v.to_value()))
+                    }
+                    None => elements.push(value),
+                }
+            }
+            let location = super::call_lparen_location(eval);
+            Ok(eval.heap().alloc(ComposedTransitionGen {
+                elements,
+                location: super::absolute_location(eval, &location),
+            }))
         }
     }
 
@@ -187,8 +272,70 @@ mod values {
         name: &str,
         heap: Heap<'v>,
         receiver: &'static str,
+        this: impl FnOnce() -> Value<'v>,
     ) -> Option<Value<'v>> {
-        (name == "and_then").then(|| heap.alloc(AndThen { receiver }))
+        (name == "and_then").then(|| {
+            heap.alloc(AndThenGen {
+                transition: this(),
+                receiver,
+            })
+        })
+    }
+
+    /// ConfigurationTransitionApi values: the composable transitions.
+    pub(crate) fn is_transition(value: Value<'_>) -> bool {
+        ExecTransition::from_value(value).is_some()
+            || NoOpTransition::from_value(value).is_some()
+            || FeatureFlagTransition::from_value(value).is_some()
+            || Transition::from_value(value).is_some()
+            || ComposedTransition::from_value(value).is_some()
+    }
+
+    /// `a.and_then(b)` (ComposedConfigurationTransition): the flattened
+    /// chain of non-composed transitions and the location of the `and_then`
+    /// call that produced it (`LABEL:LINE:COLUMN`).
+    #[derive(
+        Debug,
+        ProvidesStaticType,
+        NoSerialize,
+        Allocative,
+        Trace,
+        Freeze,
+        Coerce,
+        StarlarkPagablePanic,
+    )]
+    #[repr(C)]
+    pub(crate) struct ComposedTransitionGen<V> {
+        pub elements: Vec<V>,
+        #[trace(unsafe_ignore)]
+        #[freeze(identity)]
+        pub location: String,
+    }
+    starlark_complex_value!(pub(crate) ComposedTransition);
+
+    impl<V> fmt::Display for ComposedTransitionGen<V> {
+        // ComposedConfigurationTransition.repr.
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("<transition object>")
+        }
+    }
+
+    #[starlark_value(type = "transition")]
+    impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for ComposedTransitionGen<V>
+    where
+        Self: ProvidesStaticType<'v>,
+    {
+        fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+            and_then(name, heap, "transition", || {
+                heap.alloc(ComposedTransitionGen {
+                    elements: self.elements.iter().map(|v| v.to_value()).collect(),
+                    location: self.location.clone(),
+                })
+            })
+        }
+        fn dir_attr(&self) -> Vec<String> {
+            vec!["and_then".to_owned()]
+        }
     }
 
     /// `config.target()` / `config.none()` (NoTransition.Factory / NoConfigTransition.Factory).
@@ -229,7 +376,7 @@ mod values {
             Ok(Self::from_value(other) == Some(self))
         }
         fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-            and_then(name, heap, "transition")
+            and_then(name, heap, "transition", || heap.alloc(self.clone()))
         }
         fn dir_attr(&self) -> Vec<String> {
             vec!["and_then".to_owned()]
@@ -275,7 +422,7 @@ mod values {
             Ok(Self::from_value(other) == Some(self))
         }
         fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-            and_then(name, heap, "transition")
+            and_then(name, heap, "transition", || heap.alloc(self.clone()))
         }
         fn dir_attr(&self) -> Vec<String> {
             vec!["and_then".to_owned()]
@@ -351,7 +498,20 @@ mod values {
         Self: ProvidesStaticType<'v>,
     {
         fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-            and_then(name, heap, "transition")
+            and_then(name, heap, "transition", || {
+                heap.alloc(TransitionGen {
+                    implementation: self.implementation.to_value(),
+                    settings: self.settings.to_value(),
+                    analysis_test: self.analysis_test,
+                    inputs: self.inputs.clone(),
+                    outputs: self.outputs.clone(),
+                    definition: self.definition.clone(),
+                    canonical_inputs: self.canonical_inputs.clone(),
+                    canonical_outputs: self.canonical_outputs.clone(),
+                    location: self.location.clone(),
+                    id: self.id,
+                })
+            })
         }
         fn dir_attr(&self) -> Vec<String> {
             vec!["and_then".to_owned()]
@@ -673,9 +833,9 @@ mod values {
     }
 }
 pub(crate) use values::{
-    Aspect, AspectGen, ExecTransition, FeatureFlagTransition, FrozenAspect, NoOpTransition,
-    OutputGroupInfoConstructor, SelectorList, SelectorListGen, TestingProvider, Transition,
-    TransitionGen,
+    Aspect, AspectGen, ComposedTransition, ExecTransition, FeatureFlagTransition, FrozenAspect,
+    FrozenComposedTransition, NoOpTransition, OutputGroupInfoConstructor, SelectorList,
+    SelectorListGen, TestingProvider, Transition, TransitionGen,
 };
 
 /// Owned `aspect()` metadata (StarlarkRuleClassFunctions.java:1323-1520).
@@ -1180,12 +1340,96 @@ pub(crate) fn attribute_cfg(value: Value<'_>, disable_host: bool) -> anyhow::Res
             _ => {}
         }
     }
+    if let Some(composed) = ComposedTransition::from_value(value) {
+        return fold_composed(
+            composed,
+            |element| attribute_cfg(element, disable_host),
+            "it contains a native transition that can only be used as a rule transition",
+        );
+    }
     if let Some(cfg) = transition_cfg(value) {
         return Ok(cfg);
     }
     bail!(
         "cfg must be either 'target', 'exec' or a starlark defined transition defined by the exec() or transition() functions."
     )
+}
+
+/// ComposedTransitionMaterializer.fold (analysis/starlark/ComposedTransitionMaterializer.java:43-72)
+/// with ComposingTransitionFactory.of (analysis/config/transitions/ComposingTransitionFactory.java:49-76):
+/// each element converted for the context (`incompatible` names a failure),
+/// two exec transitions rejected, `config.target()` elements dropped.
+fn fold_composed(
+    composed: &ComposedTransition<'_>,
+    convert: impl Fn(Value<'_>) -> anyhow::Result<Cfg>,
+    incompatible: &str,
+) -> anyhow::Result<Cfg> {
+    let invalid = |message: &str| {
+        anyhow!(
+            "invalid composed transition for `cfg`: {message} (composed at {})",
+            composed.location
+        )
+    };
+    let mut elements: Vec<Cfg> = Vec::new();
+    let mut tool = false;
+    for element in &composed.elements {
+        let cfg = convert(element.to_value()).map_err(|_| invalid(incompatible))?;
+        if cfg.is_tool() {
+            if tool {
+                return Err(invalid("can't compose two exec transitions"));
+            }
+            tool = true;
+        }
+        if !cfg.is_target() {
+            elements.push(cfg);
+        }
+    }
+    Ok(match elements.len() {
+        0 => Cfg::Target,
+        1 => elements.pop().expect("one element"),
+        _ => Cfg::Composed(elements),
+    })
+}
+
+/// [`starlark_elements`] of a retained (frozen) `cfg` value, each owned.
+pub(crate) fn retained_starlark_elements(
+    value: &starlark::values::OwnedFrozenValue,
+) -> Vec<starlark::values::OwnedFrozenValue> {
+    let Some(composed) = value.value().downcast_ref::<FrozenComposedTransition>() else {
+        return Transition::from_value(value.value().to_value())
+            .map(|_| value.clone())
+            .into_iter()
+            .collect();
+    };
+    (0..composed.elements.len())
+        .filter(|index| Transition::from_value(composed.elements[*index].to_value()).is_some())
+        .map(|index| {
+            value.map(|frozen| {
+                frozen
+                    .downcast_ref::<FrozenComposedTransition>()
+                    .expect("a composed transition")
+                    .elements[index]
+            })
+        })
+        .collect()
+}
+
+/// The Starlark `transition()` elements of a retained `cfg` value, in
+/// application order: the value itself, or a composition's (the order of
+/// a [`Cfg::Composed`]'s `Starlark` elements).
+pub(crate) fn starlark_elements(value: Value<'_>) -> Vec<Value<'_>> {
+    match ComposedTransition::from_value(value) {
+        Some(composed) => composed
+            .elements
+            .iter()
+            .map(|element| element.to_value())
+            .filter(|element| Transition::from_value(*element).is_some())
+            .collect(),
+        None => Transition::from_value(value)
+            .map(|_| value)
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// Classify a rule `cfg` value (StarlarkRuleClassFunctions.convertConfig, :1240-1277).
@@ -1200,6 +1444,13 @@ pub(crate) fn rule_cfg(value: Value<'_>) -> anyhow::Result<Cfg> {
     // ([`feature_flag_transition_attribute`]).
     if FeatureFlagTransition::from_value(value).is_some() {
         return Ok(Cfg::Target);
+    }
+    if let Some(composed) = ComposedTransition::from_value(value) {
+        return fold_composed(
+            composed,
+            rule_cfg,
+            "it contains a native transition that can only be used as an attribute transition, such as the exec transition",
+        );
     }
     match transition_cfg(value) {
         Some(cfg @ (Cfg::Target | Cfg::NoConfig | Cfg::Starlark { .. })) => Ok(cfg),
@@ -1240,7 +1491,9 @@ pub(crate) fn feature_flag_transition_attribute(value: Value<'_>) -> Option<Stri
 /// `analysis_test_transition`): the transition value an attribute or rule
 /// retains for analysis (crate::starlark_transitions).
 pub(crate) fn is_starlark_transition(value: Value<'_>) -> bool {
-    Transition::from_value(value).is_some_and(|t| !t.analysis_test)
+    starlark_elements(value)
+        .into_iter()
+        .any(|element| Transition::from_value(element).is_some_and(|t| !t.analysis_test))
 }
 
 /// Whether a retained transition is an `analysis_test_transition`.
@@ -1252,13 +1505,74 @@ pub(crate) fn is_analysis_test_transition(value: &starlark::values::OwnedFrozenV
 /// `analysis_test_transition` (StarlarkAttributeTransitionProvider): the
 /// transition value an attribute retains for analysis.
 pub(crate) fn is_any_starlark_transition(value: Value<'_>) -> bool {
-    Transition::from_value(value).is_some()
+    !starlark_elements(value).is_empty()
 }
 
 /// A fresh transition identity.
 fn next_transition_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A `LABEL:LINE:COLUMN` location as Java's Location.toString of a `.bzl`
+/// file prints it: the file's path below its repository root.
+fn absolute_location(eval: &Evaluator<'_, '_, '_>, location: &str) -> String {
+    let mut parts = location.rsplitn(3, ':');
+    let (Some(column), Some(line), Some(label)) = (parts.next(), parts.next(), parts.next()) else {
+        return location.to_owned();
+    };
+    let Ok(label) = crate::label::Label::parse_canonical(label) else {
+        return location.to_owned();
+    };
+    let Some(root) = crate::loading::repositories(eval).and_then(|repositories| {
+        repositories
+            .root(&label.repository)
+            .ok()
+            .map(|root| root.to_path_buf())
+    }) else {
+        return location.to_owned();
+    };
+    let path = root.join(&*label.package).join(&*label.name);
+    let shown = crate::debug_print::displayed_path(&label.repository, &root, &path);
+    format!("{}:{line}:{column}", shown.display())
+}
+
+/// The location of the current call's own left parenthesis,
+/// `FILE:LINE:COLUMN` (CallExpression.getLparenLocation): the parenthesis
+/// matching the call's closing one, so a chained callee's calls
+/// (`config.exec().and_then(...)`) are skipped.
+fn call_lparen_location(eval: &Evaluator<'_, '_, '_>) -> String {
+    let Some(location) = eval.call_stack_top_location() else {
+        return String::new();
+    };
+    let source = location.file.source().as_bytes();
+    let begin = location.span.begin().get() as usize;
+    let end = (location.span.end().get() as usize).min(source.len());
+    let mut depth = 0usize;
+    let mut lparen = begin;
+    for index in (begin..end).rev() {
+        match source[index] {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    lparen = index;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let position = starlark::codemap::Pos::new(lparen as u32);
+    let resolved = location
+        .file
+        .resolve_span(starlark::codemap::Span::new(position, position));
+    format!(
+        "{}:{}:{}",
+        location.filename(),
+        resolved.begin.line + 1,
+        resolved.begin.column + 1
+    )
 }
 
 /// The location of the current call's left parenthesis, `FILE:LINE:COLUMN`

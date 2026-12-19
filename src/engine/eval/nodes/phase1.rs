@@ -9,6 +9,12 @@ use super::host::Host;
 use crate::config_registry::ExecPlatform;
 use crate::engine::*;
 
+/// The exec configuration of a composed transition's exec element
+/// (Phase1::composed_attribute_transition): its exec group, the chain's
+/// current configuration.
+pub(crate) type ExecOf<'a, H> =
+    dyn FnMut(&mut H, &Option<String>, ConfigId) -> Result<ConfigId, String> + 'a;
+
 pub(crate) trait Phase1: Host {
     fn resolve_rule_src(&self, rule: &Rule, text: &str) -> Result<Label, String> {
         if matches!(rule.kind, RuleKind::Custom)
@@ -470,9 +476,7 @@ pub(crate) trait Phase1: Host {
                 .custom
                 .as_ref()
                 .is_some_and(|custom| custom.schema.contains_key("license_kinds"));
-            let exec_edge = edges
-                .iter()
-                .any(|edge| matches!(edge.cfg, EdgeCfg::Exec(_)));
+            let exec_edge = edges.iter().any(|edge| edge_is_tool(&rule, edge));
             if matches!(rule.kind, RuleKind::Genrule)
                 || custom_exec
                 || (exec_edge && !has_license_kinds)
@@ -557,7 +561,62 @@ pub(crate) trait Phase1: Host {
                 // attribute (its values do not depend on the edge).
                 EdgeCfg::Starlark(attribute) => {
                     let dependency = self.resolve_rule_src(&rule, &edge.label)?;
-                    let id = self.attribute_transition(&rule, config, attribute, &dependency)?;
+                    let composed = rule
+                        .custom
+                        .as_ref()
+                        .and_then(|custom| custom.schema.get(attribute))
+                        .and_then(|spec| match &spec.declaration.cfg {
+                            crate::rule_declarations::Cfg::Composed(elements) => {
+                                Some(elements.clone())
+                            }
+                            _ => None,
+                        });
+                    let id = match composed {
+                        None => self.attribute_transition(&rule, config, attribute, &dependency)?,
+                        Some(elements) => {
+                            // The exec configuration of an exec element from
+                            // the chain's current configuration: the rule's
+                            // (or the named group's) execution platform, a
+                            // no-op without one (as the Exec edges above).
+                            let mut exec_of =
+                                |this: &mut Self,
+                                 group: &Option<String>,
+                                 from: ConfigId|
+                                 -> Result<ConfigId, String> {
+                                    if !uses_toolchains {
+                                        return Ok(from);
+                                    }
+                                    let context = match group.as_deref().filter(|group| {
+                                    *group != crate::exec_groups::DEFAULT_EXEC_GROUP_NAME
+                                }) {
+                                    None => toolchain_context.clone(),
+                                    Some(group) => exec_groups
+                                        .groups
+                                        .iter()
+                                        .find(|item| item.name == group)
+                                        .map(|item| item.context.clone())
+                                        .ok_or_else(|| {
+                                            located(
+                                                rule.location.as_deref(),
+                                                format!(
+                                                    "Attr '{}' declares a transition for non-existent exec group '{group}'",
+                                                    native_attribute_name(attribute)
+                                                ),
+                                            )
+                                        })?,
+                                };
+                                    this.exec_configuration(&rule, from, context.as_ref())
+                                };
+                            self.composed_attribute_transition(
+                                &rule,
+                                config,
+                                attribute,
+                                &dependency,
+                                &elements,
+                                &mut exec_of,
+                            )?
+                        }
+                    };
                     attribute_configs.insert(attribute.clone(), Arc::clone(&id));
                     EdgeConfigurations::Transition(id)
                 }
@@ -578,7 +637,7 @@ pub(crate) trait Phase1: Host {
                         } else {
                             &edge.attribute
                         },
-                        matches!(edge.cfg, EdgeCfg::Exec(_)),
+                        edge_is_tool(&rule, &edge),
                         false,
                     );
                 }
@@ -2063,18 +2122,20 @@ pub(crate) trait Phase1: Host {
             .collect::<BTreeSet<_>>();
         labels.extend(self.configuration(config).starlark.keys().cloned());
         // --incompatible_exclude_starlark_flags_from_exec_config: only the
-        // flags explicitly scoped "universal" or "project" propagate
-        // (FunctionTransitionUtil.getExecPropagatingStarlarkFlags, :253-290;
-        // `--experimental_propagate_custom_flag` is not modelled).
-        let exclude = self
-            .configuration(config)
-            .native
-            .value("incompatible_exclude_starlark_flags_from_exec_config")
+        // flags explicitly scoped "universal" or "project", or (unless
+        // scoped "target") named by --experimental_propagate_custom_flag,
+        // propagate (FunctionTransitionUtil.getExecPropagatingStarlarkFlags,
+        // :253-290).
+        let native = &self.configuration(config).native;
+        let exclude = native.value("incompatible_exclude_starlark_flags_from_exec_config")
             == Some(crate::configuration::OptionValue::Bool(true));
+        let custom = native.propagate_custom_flags.clone();
         let mut flags = BTreeSet::new();
         for label in labels {
             let reset = if exclude {
-                !self.flag_propagates_when_excluded(&label)?
+                !(self.flag_propagates_when_excluded(&label)?
+                    || (crate::configuration::propagates_custom_flag(&custom, &label)
+                        && !self.flag_scope(&label)?))
             } else {
                 self.flag_scope(&label)?
             };
@@ -2478,6 +2539,116 @@ pub(crate) trait Phase1: Host {
             ));
             lines.join("\n")
         })
+    }
+
+    /// The configurations of `attribute`'s dependencies when its `cfg` is a
+    /// composition (`transition.and_then`, Cfg::Composed):
+    /// ComposingTransitionFactory.ComposingTransition.apply
+    /// (analysis/config/transitions/ComposingTransitionFactory.java:139-176),
+    /// each element applied to every configuration the previous one gave,
+    /// split keys joined by `,` (composeKeys, :221-229: a patch key `""`
+    /// drops out). An exec element is `exec_of` (the rule's execution
+    /// platform), a Starlark element the attribute's retained transition.
+    /// Failures are reported like [`Self::attribute_transition`]'s.
+    ///
+    /// Genuine 9.3.1 crashes (`VerifyException: No scope info available for
+    /// Starlark flag`, FunctionTransitionUtil.java:234) when a Starlark
+    /// element composed with an exec transition reads or writes a Starlark
+    /// build setting: bazel-rs fails such a composition explicitly.
+    fn composed_attribute_transition(
+        &mut self,
+        rule: &Rule,
+        config: ConfigId,
+        attribute: &str,
+        dependency: &Label,
+        elements: &[crate::rule_declarations::Cfg],
+        exec_of: &mut ExecOf<'_, Self>,
+    ) -> Result<TransitionConfigurations, String> {
+        let _shared = incremental::SharedScope::enter("attribute_transition");
+        let edge = |message: String| {
+            located(
+                rule.location.as_deref(),
+                format!(
+                    "on dependency edge {} ({}) -|{}|-> {}: {message}",
+                    crate::rule_declarations::canonical_form(&rule.label),
+                    &config.to_string()[..7],
+                    native_attribute_name(attribute),
+                    crate::rule_declarations::canonical_form(dependency),
+                ),
+            )
+        };
+        let retained = rule
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.transitions.get(attribute))
+            .map(crate::rule_declarations::retained_starlark_elements)
+            .unwrap_or_default();
+        let mut defs = Vec::with_capacity(retained.len());
+        for value in &retained {
+            defs.push(crate::starlark_transitions::TransitionDef::of(value)?);
+        }
+        let tool = elements.iter().any(crate::rule_declarations::Cfg::is_tool);
+        if tool
+            && let Some(setting) = defs
+                .iter()
+                .find_map(|def| def.starlark_settings().first().cloned())
+        {
+            return Err(edge(format!(
+                "a Starlark transition composed with an exec transition (transition.and_then) reads or writes the Starlark build setting {}, which genuine Bazel 9.3.1 cannot apply (it crashes: VerifyException: No scope info available for Starlark flag); not supported by the native profile",
+                crate::rule_declarations::canonical_form(&setting)
+            )));
+        }
+        let attributes = configured_attributes::transition_attributes(rule, None, &[]);
+        let mut defs = defs.iter();
+        let mut current: Vec<(String, ConfigId)> = vec![(String::new(), config)];
+        for element in elements {
+            let def = match element {
+                crate::rule_declarations::Cfg::Starlark { .. } => Some(defs.next().ok_or_else(|| {
+                    format!(
+                        "{}: attribute '{attribute}' declares a composed transition whose Starlark elements the native profile did not retain; {}",
+                        rule.label,
+                        crate::rule_declarations::NOT_ANALYZED
+                    )
+                })?),
+                _ => None,
+            };
+            let mut next = Vec::new();
+            for (key, from) in current {
+                let results: Vec<(String, ConfigId)> = match (element, def) {
+                    (crate::rule_declarations::Cfg::Exec(group), _) => {
+                        vec![(String::new(), exec_of(self, group, from)?)]
+                    }
+                    (crate::rule_declarations::Cfg::NoConfig, _) => {
+                        vec![(String::new(), self.intern_no_config())]
+                    }
+                    (_, Some(def)) => self
+                        .apply_transition(
+                            def,
+                            crate::starlark_transitions::Kind::Attribute,
+                            &rule.label,
+                            from,
+                            &attributes,
+                        )
+                        .map_err(|failure| {
+                            let mut lines = failure.events;
+                            lines.push(edge(failure.message));
+                            lines.join("\n")
+                        })?
+                        .to_vec(),
+                    _ => vec![(String::new(), from)],
+                };
+                for (second, id) in results {
+                    let composed = match (key.as_str(), second.as_str()) {
+                        ("", second) => second.to_owned(),
+                        (first, "") => first.to_owned(),
+                        (first, second) => format!("{first},{second}"),
+                    };
+                    next.push((composed, id));
+                }
+            }
+            current = next;
+        }
+        Ok(current.into())
     }
 
     /// A missing dependency edge (missing_edge), preceded by the target

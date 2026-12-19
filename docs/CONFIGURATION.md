@@ -450,7 +450,7 @@ options:
 | `stamp` | `false` | `:226` |
 | `strip` | `always` | `:291-348` (CppOptions) |
 | `force_pic` | default (`false`) | not propagated |
-| `define` | carried (`--experimental_exclude_defines_from_exec_config` is false) | `FunctionTransitionUtil.java:210-223` |
+| `define` | carried; with `--experimental_exclude_defines_from_exec_config` only the keys `--experimental_propagate_custom_flag` names | `FunctionTransitionUtil.java:210-223` |
 | `platforms` | `[execution platform]` | `ExecutionTransitionFactory.java:203-207` |
 | `host_platform`, `extra_execution_platforms`, `extra_toolchains` | carried | `builtin_exec_platforms.bzl:411-419` (PlatformOptions) |
 | `is exec configuration` | `true` | `:224` |
@@ -460,7 +460,10 @@ options:
 the exec configuration's registered toolchains include them. Starlark flags
 are carried unless their scope is `target`
 (`--incompatible_exclude_starlark_flags_from_exec_config` is false,
-`FunctionTransitionUtil.getExecPropagatingStarlarkFlags`, `:231-251`). The
+`FunctionTransitionUtil.getExecPropagatingStarlarkFlags`, `:231-251`); with
+it, only those scoped `universal` or `project` and, unless scoped `target`,
+those `--experimental_propagate_custom_flag` names (`:253-290`, "Composed
+transitions and custom propagation" below). The
 scope is the explicitly specified string `scope` attribute of the setting's
 rule (skylib's settings, `label_flag`/`label_setting`); an omitted `scope` is
 DEFAULT whatever the attribute's default
@@ -475,6 +478,65 @@ scope is reported whatever the order (paired capture B1/project_and_bogus). Feat
 (dropped by the finalizer, `:209-221`) do not exist natively. The transition
 is idempotent: the exec configuration of an exec configuration with the same
 execution platform is itself.
+
+**Composed transitions and custom propagation.** `transition.and_then(t)`
+(ConfigurationTransitionApi.andThen, `starlarkbuildapi/config/ConfigurationTransitionApi.java:37-56`;
+ComposedConfigurationTransition) composes any two transitions
+(`config.exec(...)`, `config.target()`, `config.none()`, `transition()`,
+`analysis_test_transition()`, compositions: flattened). Its value is
+`<transition object>` of type `transition` with its own `and_then`; a
+non-transition argument is `in call to and_then(), parameter 'transition'
+got value of type 'string', want 'transition'`. Used as a `cfg`, it is
+materialized like Bazel (`analysis/starlark/ComposedTransitionMaterializer.java:43-72`,
+`analysis/config/transitions/ComposingTransitionFactory.java:49-76`):
+each element converted for its context (an attribute: `invalid composed
+transition for `cfg`: it contains a native transition that can only be
+used as a rule transition (composed at FILE:L:C)`; a rule: `... such as the
+exec transition (composed at ...)`, the `and_then` call's left
+parenthesis), `can't compose two exec transitions`, `config.target()`
+elements dropped (one left is that transition). At analysis an
+attribute's composition applies its elements in order, each to every
+configuration the previous one gave (ComposingTransition.apply, `:139-176`):
+an exec element is the exec transition of the current configuration with
+the rule's (or the named group's) execution platform (a no-op without
+one), a Starlark element is applied like the attribute's own transition,
+and split keys join with `,` (`composeKeys`, `:221-229`; `ctx.split_attr`
+of `split.and_then(t)` has `a` and `b`). So `config.exec().and_then(t)` is
+an exec configuration patched by `t`: with `compilation_mode = "dbg"` its
+root is `p-dbg-exec`, with another option an `-ST-` hash over the exec
+baseline (`p-opt-exec-ST-cecf67c2a108` for a `--copt`); `select()` in the
+tool sees the patched options. A rule's composition of Starlark
+transitions is applied step by step like rule(parent=...)'s (an inherited
+transition after all of them). `cquery --output=transitions` names a
+composition `(FIRST + SECOND)`, folded from the left. Genuine 9.3.1 crashes
+(`VerifyException: No scope info available for Starlark flag`, exit 37)
+when a Starlark element composed with an exec transition (before or after
+it) reads or writes a Starlark build setting; bazel-rs fails such an edge
+explicitly (`... which genuine Bazel 9.3.1 cannot apply ...`, exit 1). Not
+modelled: a composition with `config.none()` (an attribute's fails as an
+unanalyzed transition, a rule's at `rule()`).
+
+`--experimental_propagate_custom_flag` (CoreOptions.customFlagsToPropagate,
+allowMultiple, `CoreOptionConverters.CustomFlagConverter`, `:275-302`;
+propagated to exec configurations, part of the configuration): a value
+starting with neither `//` nor `@` is a `--define` key; otherwise a label,
+converted with the main repository mapping to `@@//pkg:name`, a `/...`
+suffix kept (`//...` is genuine's converter error `invalid package name
+'/'`). Under `--incompatible_exclude_starlark_flags_from_exec_config` the
+exec transition keeps a flag whose canonical form is a value or starts with
+a pattern's text before `/...` (a string prefix: `//flags/sub/...` also
+keeps `//flags/subtle:y`), unless the flag is scoped `target`; universal
+and project flags are kept anyway. Under
+`--experimental_exclude_defines_from_exec_config` (modelled, propagated)
+only the `--define`s whose key is a value are kept. Without the exclusions
+the option changes nothing. Not modelled: genuine converts a label of an
+unknown repository at parse time and fails at the first exec transition
+(`OptionsParsingError ... builtin_exec_platforms.bzl:461`); bazel-rs fails at
+parse time. Genuine capture: `tests/fixtures/exec_and_then/` (capture.py,
+workspace, reference_receipt.json: 47 cases, outputs below `bazel-out`,
+`cquery` and its transitions output, the errors), replayed by
+`tests/exec_and_then.rs`. Ported from Otter-man/bazel-rs `ultimate-build`
+bfb2f3d9, generalized.
 
 **Exec configurations** are interned in the build's `Configurations` and
 analyzed like any other: select() sees the exec options (`config_setting`
@@ -1541,7 +1603,7 @@ inputs/outputs. Query records declarations without applying MODULE aliases.
   `--incompatible_exclude_starlark_flags_from_exec_config`. Option names are loaded with the native target-pattern subset
   (`//pkg:all`, `//pkg/...` must then match exactly one rule: `user-defined
   flags must reference exactly one target`).
-* attribute-level `config.none()`, `transition.and_then`, Starlark
+* attribute-level `config.none()` (also composed with `and_then`), Starlark
   transitions on native options outside the modelled ones (writing
   `objccopt`, `compiler`, `grte_top`, `--features`, `action_env` or any
   other unmodelled option, also `host_cpu`;

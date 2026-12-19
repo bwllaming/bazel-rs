@@ -171,6 +171,43 @@ impl Engine {
         }
     }
 
+    /// ComposingTransition.getName (ComposingTransitionFactory.java:182-185)
+    /// of an attribute's composed transition: `(FIRST + SECOND)`, folded
+    /// from the left; its Starlark elements are the attribute's retained
+    /// value's.
+    fn composed_transition_name(
+        &self,
+        rule: &Rule,
+        attribute: &str,
+        elements: &[crate::rule_declarations::Cfg],
+    ) -> Option<String> {
+        let custom = rule.custom.as_ref()?;
+        let value = custom.transitions.get(attribute)?;
+        let mut starlark = crate::rule_declarations::starlark_elements(value.value())
+            .into_iter()
+            .map(|element| {
+                crate::rule_declarations::Transition::from_value(element).map(|transition| {
+                    format!(
+                        "Starlark transition:{}",
+                        self.absolute_location(&transition.location)
+                    )
+                })
+            });
+        let mut names = Vec::new();
+        for element in elements {
+            names.push(match element {
+                crate::rule_declarations::Cfg::Exec(_) => "exec".to_owned(),
+                crate::rule_declarations::Cfg::NoConfig => "NoConfigTransition".to_owned(),
+                crate::rule_declarations::Cfg::Starlark { .. } => starlark.next()??,
+                crate::rule_declarations::Cfg::Target
+                | crate::rule_declarations::Cfg::Composed(_) => "NoTransition".to_owned(),
+            });
+        }
+        let mut names = names.into_iter();
+        let first = names.next()?;
+        Some(names.fold(first, |left, right| format!("({left} + {right})")))
+    }
+
     /// The retained Starlark transition of a rule (`""`) or attribute.
     fn starlark_transition(
         &self,
@@ -227,6 +264,16 @@ impl Engine {
     /// The rule class's transition name (RuleClass.getTransitionFactory().create().getName()).
     fn class_transition_name(&self, rule: &Rule) -> String {
         if let Some((name, _, _)) = self.starlark_transition(rule, "") {
+            // A composed rule transition (`rule(cfg = a.and_then(b))`,
+            // rule(parent=...)): its later steps, folded from the left.
+            let mut name = name;
+            for step in 1.. {
+                let key = crate::custom_rule::composed_rule_transition_key(step);
+                let Some((next, _, _)) = self.starlark_transition(rule, &key) else {
+                    break;
+                };
+                name = format!("({name} + {next})");
+            }
             return name;
         }
         if matches!(
@@ -263,6 +310,9 @@ impl Engine {
                     crate::rule_declarations::Cfg::Starlark { .. } => self
                         .starlark_transition(rule, name)
                         .map(|(name, _, _)| name),
+                    crate::rule_declarations::Cfg::Composed(elements) => {
+                        self.composed_transition_name(rule, name, elements)
+                    }
                     crate::rule_declarations::Cfg::Target => None,
                 };
                 if let Some(transition) = transition {

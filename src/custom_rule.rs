@@ -251,12 +251,23 @@ impl AttrDeclaration {
         // The exec transition and Starlark `transition()`s are modelled
         // (crate::engine, crate::starlark_transitions, docs/CONFIGURATION.md);
         // config.none() and analysis_test_transition are not.
-        if !matches!(
-            self.cfg,
-            crate::rule_declarations::Cfg::Target
-                | crate::rule_declarations::Cfg::Exec(_)
-                | crate::rule_declarations::Cfg::Starlark { .. }
-        ) {
+        // A composition (`and_then`) of them is, when a Starlark element
+        // configures its edges (Cfg::is_split).
+        let modelled = |cfg: &crate::rule_declarations::Cfg| {
+            matches!(
+                cfg,
+                crate::rule_declarations::Cfg::Target
+                    | crate::rule_declarations::Cfg::Exec(_)
+                    | crate::rule_declarations::Cfg::Starlark { .. }
+            )
+        };
+        let supported = match &self.cfg {
+            crate::rule_declarations::Cfg::Composed(elements) => {
+                self.cfg.is_split() && elements.iter().all(modelled)
+            }
+            cfg => modelled(cfg),
+        };
+        if !supported {
             features.push(format!(
                 "attribute '{name}' cfg={} (configuration transition)",
                 self.cfg.describe()
@@ -4567,6 +4578,17 @@ fn dependency_descriptor<'v>(
         .and_then(|extra| extra.downcast_ref::<crate::loading::ExtensionContext>())
         .is_some_and(|context| context.repositories.disable_starlark_host_transitions());
     declaration.cfg = crate::rule_declarations::attribute_cfg(options.cfg, disable_host)?;
+    // A composition that folds to one Starlark transition
+    // (`config.target().and_then(t)`) retains that transition.
+    let retained_cfg = match &declaration.cfg {
+        crate::rule_declarations::Cfg::Starlark { .. } => {
+            crate::rule_declarations::starlark_elements(options.cfg)
+                .first()
+                .copied()
+                .unwrap_or(options.cfg)
+        }
+        _ => options.cfg,
+    };
     declaration.aspects = crate::rule_declarations::aspects_list(options.aspects, "aspects")?;
     declaration.aspect_definitions = crate::rule_declarations::query_aspects(options.aspects);
     let declaration = declaration.clone();
@@ -4575,8 +4597,8 @@ fn dependency_descriptor<'v>(
     crate::repository_budget::HostBudget::default()
         .spec(&descriptor.0)
         .map_err(anyhow::Error::msg)?;
-    let transition = if crate::rule_declarations::is_any_starlark_transition(options.cfg) {
-        Some(options.cfg)
+    let transition = if crate::rule_declarations::is_any_starlark_transition(retained_cfg) {
+        Some(retained_cfg)
     } else {
         None
     };
@@ -5408,6 +5430,20 @@ fn define_rule<'v>(
         bail!("Build setting rules cannot use the `cfg` param to apply transitions to themselves.");
     }
     let mut rule_cfg = crate::rule_declarations::rule_cfg(cfg)?;
+    // A composed rule transition (`cfg = a.and_then(b)`) of Starlark
+    // transitions is applied like rule(parent=...)'s: each step to the
+    // previous one's result (the retained keys below).
+    if let crate::rule_declarations::Cfg::Composed(elements) = &rule_cfg {
+        if !elements
+            .iter()
+            .all(|element| matches!(element, crate::rule_declarations::Cfg::Starlark { .. }))
+        {
+            bail!(
+                "rule(cfg = ...) composing `config.none()` with another transition (and_then) is not supported by the native profile"
+            );
+        }
+        rule_cfg = elements[0].clone();
+    }
     if let Some(parent) = parent {
         // The parent's rule transition composed after the child's
         // (ComposingTransitionFactory.of(child, parent),
@@ -5426,15 +5462,18 @@ fn define_rule<'v>(
     }
     if crate::rule_declarations::is_starlark_transition(cfg) {
         function_transitions = true;
-        // An inherited rule transition applies after the child's: it moves
-        // one step down the composition.
+        // An inherited rule transition applies after the child's (all of
+        // its composed steps): it moves down the composition.
+        let steps = crate::rule_declarations::starlark_elements(cfg);
         for key in &mut transition_keys {
             if let Some(step) = composed_rule_transition_step(key) {
-                *key = composed_rule_transition_key(step + 1);
+                *key = composed_rule_transition_key(step + steps.len());
             }
         }
-        transition_keys.push(String::new());
-        transitions.push(cfg);
+        for (step, element) in steps.into_iter().enumerate() {
+            transition_keys.push(composed_rule_transition_key(step));
+            transitions.push(element);
+        }
     }
     if let Some(parent) = parent {
         // RuleClass.Builder(parent): the parent's fragments, toolchain

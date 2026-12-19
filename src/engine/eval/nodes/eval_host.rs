@@ -21,8 +21,8 @@ use crate::toolchains::{RegisteredToolchains, ToolchainContextKey, UnloadedToolc
 use crate::visibility::Visibility;
 
 use super::super::super::{
-    AspectToolchains, ConfiguredNode, ConfiguredTargetKey, EdgeCfg, ExecutionPlatforms,
-    PlatformError, Registration, ResolutionError, RunUnderEdge, Target, TransitionCacheKey,
+    AspectToolchains, ConfiguredNode, ConfiguredTargetKey, ExecutionPlatforms, PlatformError,
+    Registration, ResolutionError, RunUnderEdge, Target, TransitionCacheKey,
     TransitionConfigurations, TransitionDetails, check_macro_namespace, cquery,
     uses_toolchain_resolution,
 };
@@ -1827,7 +1827,7 @@ pub(crate) fn exec_edges(rule: &Rule, edges: &[super::super::super::Edge]) -> bo
         || (!license_kinds
             && edges
                 .iter()
-                .any(|edge| matches!(edge.cfg, EdgeCfg::Exec(_))))
+                .any(|edge| crate::engine::edge_is_tool(rule, edge)))
 }
 
 /// The evaluator's loading services for a registration pattern expansion.
