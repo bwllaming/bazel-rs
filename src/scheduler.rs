@@ -22,7 +22,7 @@ use crate::shared_path::SharedPath;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -802,7 +802,9 @@ struct Estimates {
     chain: Vec<u64>,
     /// The nodes, consumers before producers; the dispatched ones are
     /// dropped at each reprioritization (their chains are not read again:
-    /// the consumers of an undispatched node are undispatched).
+    /// the consumers of an undispatched node are undispatched, except a
+    /// runfiles consumer that tolerated a producer failed under
+    /// `--keep_going` (B50), whose stale chain only affects priority).
     order: Vec<usize>,
     /// Executed process actions: total µs and count.
     processes: (u64, u64),
@@ -848,15 +850,16 @@ impl Estimates {
     /// The estimates before any execution, for `nodes` with their
     /// `consumers` and `topological` order.
     fn new(nodes: &[PlannedAction], consumers: &[Vec<usize>], topological: &[usize]) -> Self {
-        let mut names: crate::fast_hash::FxHashMap<&str, u32> = Default::default();
+        // A class per mnemonic and kind: one mnemonic can name native
+        // transforms and processes alike.
+        let mut names: crate::fast_hash::FxHashMap<(&str, bool), u32> = Default::default();
         let mut classes: Vec<EstimateClass> = Vec::new();
         let class = nodes
             .iter()
             .map(|node| {
                 let mnemonic = crate::profile::mnemonic(&node.action);
-                *names.entry(mnemonic).or_insert_with(|| {
-                    let native =
-                        node.action.write.is_some() || node.action.extra.transform.is_some();
+                let native = node.action.write.is_some() || node.action.extra.transform.is_some();
+                *names.entry((mnemonic, native)).or_insert_with(|| {
                     let class = EstimateClass {
                         native,
                         total: 0,
@@ -994,6 +997,7 @@ impl Graph {
         if !estimates.stale || estimates.since < estimates.gate {
             return;
         }
+        let pass = std::time::Instant::now();
         estimates.stale = false;
         estimates.since = 0;
         for class in &mut estimates.classes {
@@ -1009,7 +1013,34 @@ impl Graph {
             .into_iter()
             .map(|(_, _, pos)| self.ready_key(pos))
             .collect();
+        note_reprioritization(pass.elapsed());
     }
+}
+
+/// Reprioritization passes of this process: count, total and longest µs
+/// ([`report_reprioritizations`]).
+static REPRIORITIZED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn note_reprioritization(took: std::time::Duration) {
+    let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+    REPRIORITIZED[0].fetch_add(1, Ordering::Relaxed);
+    REPRIORITIZED[1].fetch_add(micros, Ordering::Relaxed);
+    REPRIORITIZED[2].fetch_max(micros, Ordering::Relaxed);
+}
+
+/// The `PERF-STAGE reprioritize` line when `BAZEL_RS_TIMING` is set: how
+/// often the ready order was recomputed (docs/SCHEDULER.md) and what it cost
+/// the dispatcher.
+pub fn report_reprioritizations() {
+    if !crate::diagnostic_switch(std::env::var_os("BAZEL_RS_TIMING")) {
+        return;
+    }
+    let [passes, micros, longest] = REPRIORITIZED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    crate::snapshot::diag::line_fmt(format_args!(
+        "PERF-STAGE reprioritize {:.3}s passes={passes} longest={:.3}s",
+        micros as f64 / 1e6,
+        longest as f64 / 1e6
+    ));
 }
 
 fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
@@ -1311,7 +1342,8 @@ struct Completion {
     pos: usize,
     outcome: Option<Result<ActionResult, String>>,
     interrupted: bool,
-    /// How long an executed action (not a cache hit) held its job
+    /// How long an executed action (not a local action-cache hit; a remote
+    /// or disk cache hit counts its fetch) held its job
     /// ([`Graph::learn`]).
     executed: Option<std::time::Duration>,
 }
@@ -1855,7 +1887,11 @@ where
                                     graph.ready.insert(key);
                                 }
                             }
-                            graph.reprioritize();
+                            // After a fail-fast failure nothing more is
+                            // dispatched: no pass.
+                            if !failed.is_set() {
+                                graph.reprioritize();
+                            }
                             lane.completed(pos);
                         }
                         Some(Err(error)) => {

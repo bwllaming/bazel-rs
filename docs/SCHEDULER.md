@@ -124,8 +124,11 @@ Before any execution both terms order like the chain length (the length is
 at least the number of process actions on the chain), so P2 keeps its
 order. As actions execute, a chain of a few slow actions (next.js's
 `TsProject`s and `JsRunBinary`) passes a longer chain of fast ones (the
-hooks). Cache hits teach nothing (their time is not an execution's); a
-fully cached build keeps the chain-length order.
+hooks). Local action-cache hits teach nothing (their time is not an
+execution's); a remote or disk cache hit teaches its fetch time (how long it
+held the job, as the critical path counts it). A build whose every action
+hits the local action cache keeps the chain-length order. Actions are
+classed by mnemonic and kind (native or process).
 
 `Estimates` (per node: the mnemonic's class, the estimated chain; per
 class: the measured total and count). A completion of an executed action
@@ -136,8 +139,13 @@ estimate in use moved by 1.5× and 10 ms, at most once per `n / 512`
 completions of an `n`-action graph, so a graph is walked at most about 512
 times (24–100 in the five builds). Memory: 20 bytes per action.
 
-The order stays deterministic for a given sequence of completions; it
-depends on the measured times, which the completion order already does.
+The order is deterministic for a given sequence of completions and their
+measured times (the start order already depended on the completion order).
+Outputs and the content of console lines do not depend on it; the order of
+those lines, and which actions ran before a fail-fast failure, do, as
+before. With one job the order is the planned id order. No pass runs after
+a fail-fast failure. `BAZEL_RS_TIMING` prints `PERF-STAGE reprioritize`
+(passes, their total and longest time).
 
 ## Measured
 
