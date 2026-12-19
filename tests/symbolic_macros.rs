@@ -628,22 +628,15 @@ fn symbolic_macro_constructor_and_invocation_validate_before_callback() {
         );
         ws.untouched();
     }
-    for (option, diagnostic) in [
-        (
-            "inherit_attrs='common'",
-            "If inherit_attrs is set, implementation function must have a **kwargs parameter",
-        ),
-        ("finalizer=True", "macro finalizer=True is unsupported"),
-    ] {
-        let ws = Workspace::new(
-            &format!(
-                "def _impl(name,visibility):\n    pass\nm=macro(implementation=_impl,{option})\n"
-            ),
-            &format!("{LOAD}m(name='demo')\n"),
-        );
-        rejected(&ws.run(&["query", "//:all"]), diagnostic);
-        ws.untouched();
-    }
+    let ws = Workspace::new(
+        "def _impl(name,visibility):\n    pass\nm=macro(implementation=_impl,inherit_attrs='common')\n",
+        &format!("{LOAD}m(name='demo')\n"),
+    );
+    rejected(
+        &ws.run(&["query", "//:all"]),
+        "If inherit_attrs is set, implementation function must have a **kwargs parameter",
+    );
+    ws.untouched();
     let ws = Workspace::new(
         "def _impl(name,visibility,value):\n    pass\nm=macro(implementation=_impl,attrs={'value':attr.string()})\n",
         &format!("{LOAD}m(name='demo',value='v')\n"),
@@ -779,4 +772,25 @@ fn symbolic_macro_non_none_nested_and_native_phase_failures_never_execute() {
             ws.untouched();
         }
     }
+}
+
+#[test]
+fn finalizers_share_the_pre_finalization_rule_table() {
+    let ws = Workspace::new(
+        r#"def _impl(name, visibility):
+    rules = native.existing_rules()
+    if "later" not in rules or "first" in rules:
+        fail("wrong finalizer snapshot")
+    native.filegroup(name=name, visibility=visibility, srcs=[":later"])
+m = macro(implementation=_impl, finalizer=True)
+"#,
+        &format!("{LOAD}m(name='first')\nm(name='second')\nfilegroup(name='later')\n"),
+    );
+    let result = ws.run(&["query", "//:all"]);
+    assert!(result.status.success(), "{}", errors(&result));
+    let out = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        out.contains("//:first") && out.contains("//:second"),
+        "{out}"
+    );
 }

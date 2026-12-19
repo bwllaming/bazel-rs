@@ -2,8 +2,8 @@
 
 This profile implements real macro expansion and declaration ownership, not a
 loading-only `macro` placeholder: user-defined attributes, attribute
-inheritance (`inherit_attrs`) and nested symbolic macros are supported;
-finalizers are not (an invocation fails explicitly).
+inheritance (`inherit_attrs`), nested symbolic macros and rule finalizers
+(`finalizer = True`, "Finalizers" below) are supported.
 
 ## Construction and execution
 
@@ -25,9 +25,8 @@ docs/NATIVE_BUILD_RULES.md), an exported macro (its attributes, including
 attributes skip `name`, `visibility`, undocumented `generator_*`, private
 attributes and every key of `attrs`; an optional inherited attribute's
 default is `None`. With `inherit_attrs` the implementation needs `**kwargs`.
-Finalizers load (documented by `starlark_doc_extract`,
-docs/STARLARK_DOC_EXTRACT.md) but an invocation fails explicitly (`macro
-finalizer=True is unsupported`).
+Finalizers are documented by `starlark_doc_extract`
+(docs/STARLARK_DOC_EXTRACT.md).
 
 The first global assignment establishes export identity, including a private
 underscore-prefixed assignment. Aliases and reexports preserve it. A descriptor
@@ -36,7 +35,8 @@ macro, its definition package belongs to the initializing `.bzl` file, not the
 factory implementation's lexical package.
 
 Invocation takes keyword arguments only (MacroClass.instantiateMacro,
-:178-280): an unknown one fails (`no such attribute 'x' in 'm' macro`, with
+:178-280; a positional one fails with `unexpected positional arguments`,
+StarlarkRuleClassFunctions.java:1616-1618): an unknown one fails (`no such attribute 'x' in 'm' macro`, with
 did-you-mean), `None` means unset, a `_x` attribute cannot be set. The
 implementation receives `name`, `visibility` and every attribute, in schema
 order. A given value is converted like Bazel's populated attribute:
@@ -94,8 +94,11 @@ when the macro that declared the consumer was given the dependency's label
 attributes, select() branch values included, the check moves to that
 macro's own declaration — its caller's macro definition package, or the
 BUILD package at top level — recursively (protobuf's `rust_proto_library`
-passing `deps` to `rust_cc_proto_library`). Finalizers' extra BUILD-package
-grant is not modelled. Generated outputs inherit their generating rule's ownership.
+passing `deps` to `rust_cc_proto_library`). A target a rule finalizer
+declares also has the privileges of its package's BUILD file
+(CommonPrerequisiteValidator.java:278-284): it may depend on what the BUILD
+file could, when the finalizer's definition package could not.
+Generated outputs inherit their generating rule's ownership.
 
 Existence is checked separately from access. A macro-generated rule cannot create
 an implicit source target merely by referencing a physical file (a top-level
@@ -128,10 +131,68 @@ an invalid generating rule. Checks precede analysis memoization, so root order
 cannot hide an invalid requested output. Dynamic action artifact filenames are
 not independently declared package targets and are not subject to this check.
 
-`glob()` and `package()` are forbidden inside ordinary symbolic macros, including
-through legacy helpers. `native.package_name()` continues to identify the physical
+`glob()` and `package()` are forbidden inside symbolic macros, finalizers
+included, also through legacy helpers (`glob() can only be used while
+evaluating a BUILD file or a legacy macro`, Package.java:691-700). `native.package_name()` continues to identify the physical
 caller package. In-macro `exports_files()` is explicitly unsupported by this
 profile, although Bazel allows it. Ordinary legacy helper behavior is unchanged.
+
+## Finalizers
+
+`macro(finalizer = True)` declares a rule finalizer (MacroClass.isFinalizer;
+StarlarkRuleClassFunctions.MacroFunction.call, :1598-1646;
+Package.Builder.expandAllRemainingMacros, packages/Package.java:1247-1284,
+called by PackageFunction after the BUILD file, :1224-1236):
+
+* A call is an ordinary macro instantiation (attribute conversion, name
+  reservation and conflicts, visibility, generator name), but the
+  implementation runs only after the BUILD file finished. Inside a
+  non-finalizer symbolic macro (also through a legacy macro it calls) the call
+  fails: `Cannot instantiate a rule finalizer within a non-finalizer symbolic
+  macro. Rule finalizers may only be instantiated while evaluating a BUILD
+  file, a legacy macro called from a BUILD file, or another rule finalizer.`
+* Finalizers run in declaration order. A finalizer instantiated by a running
+  finalizer runs after every earlier one; a non-finalizer macro instantiated
+  by a finalizer runs at once, as anywhere. A recursive finalizer is the
+  package error of any recursive macro, reported when it would run, and the
+  remaining finalizers still run.
+* They do not run when the package already has errors from the BUILD file
+  (a failed evaluation, a rule's duplicate label, a recursive macro); a
+  macro attribute's population error (`missing value for mandatory
+  attribute`) is not such an error.
+* `native.existing_rules()` and `native.existing_rule(name)` work in a
+  finalizer and in the legacy macros it calls, never in a non-finalizer
+  macro (`existing_rules() can only be used while evaluating a BUILD file, a
+  legacy macro, or a rule finalizer`). Every finalizer sees the same
+  snapshot: the rules declared by the BUILD file and its macros before the
+  first finalizer ran, none a finalizer (or a macro it called) declared.
+* A finalizer's failure (`fail()`, a name conflict with a target the BUILD
+  file declared later, a non-`None` return) is the package's error and stops
+  the remaining finalizers; the targets declared so far stay (`query
+  --keep_going` lists them). The traceback starts at the finalizer's BUILD
+  call.
+* Its declarations are located at its BUILD call (`Rule.getLocation()`,
+  `query` locations), their call stack starts there, and their generator
+  attributes name it, as for an eagerly expanded macro; a nested
+  finalizer's name the outermost BUILD call.
+* A target a finalizer declares also has the visibility privileges of the
+  package's BUILD file ("Visibility and source existence" above).
+
+Not modelled: `--experimental_lazy_macro_expansion_packages` (undocumented,
+experimental; rejected like other unmodelled options).
+
+Genuine capture: `tests/fixtures/macro_finalizers/` (capture.py, the
+workspace, reference_receipt.json: order and snapshots, nesting, legacy
+callers, every error, `query --output=build`/`streamed_jsonproto`, builds
+and the visibility grant), replayed by `tests/macro_finalizers.rs`. Declared
+differences there, none of them the finalizers' (each the same for any macro
+on main): the `--output=build` call-stack comment layout (below), the
+`visibility` value of a macro-declared rule in `query` output (natively the
+effective visibility, with the macro's definition package), and a package
+error reported after the BUILD file (a macro attribute's population error,
+a recursive macro, a duplicate label), which fails `query` with exit 1 and
+without genuine's `Evaluation of query ... failed` summary (genuine: exit 7).
+Ported from Otter-man/bazel-rs `ultimate-build` 1f4f9dc4, reworked.
 
 ## Evidence and limits
 

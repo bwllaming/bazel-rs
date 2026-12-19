@@ -155,10 +155,9 @@ fn starlark_doc_extract_errors_match_genuine() {
     }
 }
 
-/// A documented macro with attributes is invocable; a finalizer (doc-only)
-/// fails explicitly.
+/// Both documented macro kinds can be called.
 #[test]
-fn macro_with_attributes_invokes_and_finalizer_is_unsupported() {
+fn macro_with_attributes_and_finalizer_invoke() {
     let ws = Workspace::new();
     fs::write(
         ws.0.path().join("pkg/BUILD"),
@@ -178,9 +177,5 @@ fn macro_with_attributes_invokes_and_finalizer_is_unsupported() {
     .unwrap();
     let output = ws.build(&["//pkg:all"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("macro finalizer=True is unsupported"),
-        "{stderr}"
-    );
+    assert!(output.status.success(), "{stderr}");
 }

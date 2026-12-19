@@ -38,6 +38,29 @@ pub(crate) trait Phase1: Host {
         self.visible(&visibility, declaring, requesting)
     }
 
+    /// Whether `visibility` (of a target declared at `declaring`) lets
+    /// `rule` depend on `dependency` (CommonPrerequisiteValidator.isVisibleToConsumer,
+    /// :244-288): the BUILD file's privileges of a rule finalizer's
+    /// declaration ([`finalizer_location`]), then [`consumer_location`].
+    fn visible_to_consumer(
+        &mut self,
+        visibility: &Visibility,
+        declaring: &PackageId,
+        rule: &Rule,
+        dependency: &Label,
+    ) -> Result<bool, String> {
+        if let Some(package) = finalizer_location(rule, dependency)
+            && self.visible(visibility, declaring, Some(&package))?
+        {
+            return Ok(true);
+        }
+        self.visible(
+            visibility,
+            declaring,
+            Some(&consumer_location(rule, dependency)),
+        )
+    }
+
     /// Resolve every effective group reference, even when a pure scope or the
     /// same-authority fast path would already grant access. Roots pass None:
     /// their outgoing visibility dependencies are validated, not access-checked.
@@ -706,19 +729,23 @@ pub(crate) trait Phase1: Host {
                             ));
                         }
                         late_bound
-                            || self.visible(
+                            || self.visible_to_consumer(
                                 &dep.visibility,
                                 &rule_authority(&dep),
-                                Some(&consumer_location(&rule, &dependency)),
+                                &rule,
+                                &dependency,
                             )?
                     }
                     Target::Source(_) => {
-                        late_bound
-                            || self.visible_source(
-                                &dependency,
+                        late_bound || {
+                            let visibility = self.source_visibility(&dependency);
+                            self.visible_to_consumer(
+                                &visibility,
                                 &dependency.package_id(),
-                                Some(&consumer_location(&rule, &dependency)),
+                                &rule,
+                                &dependency,
                             )?
+                        }
                     }
                 };
             if !forwarding {
@@ -844,10 +871,11 @@ pub(crate) trait Phase1: Host {
                 &actual
             };
             if let Target::Rule(dep) = self.target(checked)?
-                && !self.visible(
+                && !self.visible_to_consumer(
                     &dep.visibility,
                     &rule_authority(&dep),
-                    Some(&consumer_location(&rule, &dependency)),
+                    &rule,
+                    &dependency,
                 )?
             {
                 let description = if standard_policy {
@@ -2845,13 +2873,21 @@ pub(crate) trait Phase1: Host {
                     "in {attribute} attribute of config_setting rule {shown}: {error}"
                 ));
             }
-            let location = consumer_location(rule, &dependency);
             let visible = match self.target(&dependency)? {
-                Target::Rule(dep) | Target::Output(dep, _) => {
-                    self.visible(&dep.visibility, &rule_authority(&dep), Some(&location))?
-                }
+                Target::Rule(dep) | Target::Output(dep, _) => self.visible_to_consumer(
+                    &dep.visibility,
+                    &rule_authority(&dep),
+                    rule,
+                    &dependency,
+                )?,
                 Target::Source(_) => {
-                    self.visible_source(&dependency, &dependency.package_id(), Some(&location))?
+                    let visibility = self.source_visibility(&dependency);
+                    self.visible_to_consumer(
+                        &visibility,
+                        &dependency.package_id(),
+                        rule,
+                        &dependency,
+                    )?
                 }
             };
             // Formatted only for a reported error.
@@ -2972,13 +3008,21 @@ pub(crate) trait Phase1: Host {
                 if let Some(error) = type_error {
                     errors.push(format!("{prefix}{error}"));
                 }
-                let location = consumer_location(rule, dependency);
                 let visible = match self.target(dependency)? {
-                    Target::Rule(dep) | Target::Output(dep, _) => {
-                        self.visible(&dep.visibility, &rule_authority(&dep), Some(&location))?
-                    }
+                    Target::Rule(dep) | Target::Output(dep, _) => self.visible_to_consumer(
+                        &dep.visibility,
+                        &rule_authority(&dep),
+                        rule,
+                        dependency,
+                    )?,
                     Target::Source(_) => {
-                        self.visible_source(dependency, &dependency.package_id(), Some(&location))?
+                        let visibility = self.source_visibility(dependency);
+                        self.visible_to_consumer(
+                            &visibility,
+                            &dependency.package_id(),
+                            rule,
+                            dependency,
+                        )?
                     }
                 };
                 // Formatted only for a reported error.

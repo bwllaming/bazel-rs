@@ -220,8 +220,9 @@ analyze and build: `attr.label_keyed_string_dict` rule values, `allow_rules`,
 provides the compatibility version only in MODULE-loaded native bindings.
 [Extension introspection](EXISTING_RULES.md) enforces active-callback phase
 checks and preserves genuine `maybe()` duplicate-declaration behavior.
-[Symbolic macros](SYMBOLIC_MACROS.md) have a bounded name/visibility-only
-profile with real expansion, definition ownership and source/visibility checks.
+[Symbolic macros](SYMBOLIC_MACROS.md) have real expansion with user attributes,
+inheritance, nesting and rule finalizers, definition ownership and
+source/visibility checks.
 [Labels and target patterns](LABEL_SYNTAX.md) follow Bazel 9.3's full
 label grammar and error texts, `@repo` shorthand, `//...`/`:all`/`:*` patterns,
 negative build patterns and package discovery over invalid directory names.

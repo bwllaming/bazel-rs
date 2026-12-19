@@ -99,8 +99,8 @@ of this enters serialized schemas or keys (the attribute fields are
 symbolic macros keep `configurable = False` as non-configurable, repository
 rules and tag classes accept it like the reference. `macro()` with user
 attributes, `inherit_attrs` or `finalizer = True` loads (documented);
-invoking a finalizer still fails explicitly (`macro finalizer=True is
-unsupported`, docs/SYMBOLIC_MACROS.md).
+a finalizer runs after the BUILD file (docs/SYMBOLIC_MACROS.md,
+"Finalizers").
 
 The vendored interpreter gains one read-only accessor,
 `starlark::eval::def_documentation` (a `def`/`lambda`'s raw docstring,

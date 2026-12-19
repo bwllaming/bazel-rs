@@ -14410,6 +14410,21 @@ fn consumer_location(rule: &Rule, dependency: &Label) -> PackageId {
     rule.label.package_id()
 }
 
+/// The second location of [`consumer_location`]'s check
+/// (CommonPrerequisiteValidator.isVisibleToConsumer, :278-284): when the
+/// macro whose declaration decides is a rule finalizer, the package of its
+/// BUILD file, whose privileges a finalizer also has.
+fn finalizer_location(rule: &Rule, dependency: &Label) -> Option<PackageId> {
+    let mut owner = rule.macro_owner.as_ref();
+    while let Some(macro_owner) = owner {
+        if !macro_owner.attribute_labels.contains(dependency) {
+            return macro_owner.finalizer.then(|| rule.label.package_id());
+        }
+        owner = macro_owner.parent.as_deref();
+    }
+    None
+}
+
 fn check_macro_namespace(rule: &Rule, target: &Label) -> Result<(), String> {
     if let Some(owner) = &rule.macro_owner {
         let valid = target.name == owner.name
@@ -17839,6 +17854,7 @@ mod tests {
                 name: name.into(),
                 attribute_labels: Arc::default(),
                 parent: None,
+                finalizer: false,
             }),
             native: None,
             unanalyzed: Vec::new(),
@@ -18271,6 +18287,7 @@ mod tests {
             name: "demo".into(),
             attribute_labels: Arc::default(),
             parent: None,
+            finalizer: false,
         });
         let mut engine = test_engine(
             PathBuf::new(),
@@ -18303,6 +18320,7 @@ mod tests {
             name: "demo".into(),
             attribute_labels: Arc::default(),
             parent: None,
+            finalizer: false,
         });
         assert!(
             engine
@@ -19183,6 +19201,7 @@ m = macro(implementation=emit)
             name: "demo".into(),
             attribute_labels: Arc::default(),
             parent: None,
+            finalizer: false,
         });
         let result = engine.build(&[label], &f.0.join("cache")).unwrap();
         assert_eq!(result.executed, 1);

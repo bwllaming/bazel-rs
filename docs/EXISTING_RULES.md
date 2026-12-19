@@ -56,7 +56,11 @@ legacy macro) both functions read the package being evaluated
 - Inside a symbolic macro (also through a legacy macro it calls), at `.bzl`
   top level and in transient callbacks (an implicit-outputs function), both
   fail with `existing_rules() can only be used while evaluating a BUILD file,
-  a legacy macro, or a rule finalizer`. Finalizers are not supported.
+  a legacy macro, or a rule finalizer`. Inside a rule finalizer (also
+  through a legacy macro it calls, not through a non-finalizer macro it
+  instantiates) both work and see a snapshot: every rule declared before the
+  first finalizer ran, none a finalizer declared (docs/SYMBOLIC_MACROS.md,
+  "Finalizers").
 - `--incompatible_existing_rules_immutable_view` is a no-op in 9.3.1, as in
   Bazel.
 

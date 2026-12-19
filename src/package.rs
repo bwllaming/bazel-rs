@@ -17,6 +17,7 @@ use starlark::values::Value;
 use starlark::values::list::ListRef;
 use starlark::values::none::NoneType;
 use starlark::values::structs::AllocStruct;
+use starlark::values::tuple::AllocTuple;
 use starlark::values::tuple::TupleRef;
 use starlark::values::tuple::UnpackTuple;
 
@@ -65,6 +66,10 @@ pub struct MacroOwner {
     pub attribute_labels: Arc<BTreeSet<Label>>,
     /// The macro that declared this macro instance (None at top level).
     pub parent: Option<Arc<MacroOwner>>,
+    /// MacroClass.isFinalizer: a rule finalizer's own declarations also get
+    /// the visibility privileges of the package's BUILD file
+    /// (CommonPrerequisiteValidator.isVisibleToConsumer, :278-284).
+    pub finalizer: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -316,6 +321,11 @@ mod collector {
         /// Package errors reported while evaluation continues (symbolic
         /// macro attribute population, macro recursion).
         pub deferred_errors: RefCell<Vec<String>>,
+        /// Package.Builder.containsErrors of a deferred error: a recursive
+        /// macro sets it (MacroClass.executeMacroImplementation, :399-404),
+        /// a macro attribute's population error is an event only
+        /// (MacroInstance.reportError). Finalizers run unless it is set.
+        pub contains_errors: Cell<bool>,
         /// See [`super::Package::macro_inputs`].
         pub macro_inputs: RefCell<BTreeSet<Label>>,
         pub macro_names: RefCell<BTreeSet<String>>,
@@ -343,6 +353,20 @@ mod collector {
         pub subpackages: RefCell<crate::glob::SubpackagesCache>,
         /// The rule table `native.existing_rule(s)` reads (crate::existing_rules).
         pub existing: crate::existing_rules::Tracker,
+        /// Instantiated rule finalizers not yet run, in declaration order
+        /// (Package.Builder.unexpandedMacros, packages/Package.java:1110-1120).
+        pub finalizers: RefCell<std::collections::VecDeque<super::PendingFinalizer>>,
+        /// How many finalizers were instantiated (their module slots).
+        pub finalizer_count: Cell<usize>,
+        /// During finalizer expansion: the length of the rule table when it
+        /// began, `native.existing_rule(s)`'s snapshot of every rule not
+        /// instantiated by a finalizer (Package.Builder
+        /// rulesSnapshotViewForFinalizers, packages/Package.java:1103-1108).
+        pub finalizer_snapshot: Cell<Option<usize>>,
+        /// The BUILD-file origin of the running finalizer (its call
+        /// location and parent call stack), which its thread's own call
+        /// stack lacks.
+        pub deferred_origin: RefCell<Option<super::DeferredOrigin>>,
     }
 
     /// REPO.bazel evaluation state (packages/RepoThreadContext.java).
@@ -559,7 +583,9 @@ impl Declarations {
 
     fn forbid_in_macro(&self, function: &str) -> anyhow::Result<()> {
         if self.active_macro.borrow().is_some() {
-            bail!("{function}() is not allowed inside a symbolic macro");
+            // Package.AbstractBuilder.fromOrFailAllowBuildOnly
+            // (packages/Package.java:691-700, TargetDefinitionContext.java:226-248).
+            bail!("{function}() can only be used while evaluating a BUILD file or a legacy macro");
         }
         Ok(())
     }
@@ -738,7 +764,12 @@ fn rule_origin(
     name: &str,
 ) -> (Option<String>, Option<Generator>) {
     let site = call_site(eval, &context.calls);
-    let location = site.as_ref().map(|site| site.location.clone());
+    // A running finalizer's thread starts at its implementation: its
+    // declarations are located at its BUILD call (MacroInstance.getBuildFileLocation).
+    let location = match context.deferred_origin.borrow().as_ref() {
+        Some(origin) => origin.location.clone(),
+        None => site.as_ref().map(|site| site.location.clone()),
+    };
     let generator_site = if context.active_macro.borrow().is_some() {
         context.macro_site.borrow().clone()
     } else {
@@ -764,11 +795,27 @@ fn rule_origin(
 /// are `(callee, call site in the caller)`; Java locations are call left
 /// parentheses (CallExpression.getLparenLocation) and `.bzl` files print as
 /// paths.
+///
+/// In a deferred macro (a running finalizer) the thread's stack starts at
+/// the implementation: the instance's [`DeferredOrigin`] stack comes first
+/// (TargetDefinitionContext.createRule, :543-559).
 pub(crate) fn java_call_stack(eval: &Evaluator<'_, '_, '_>) -> Vec<(String, String)> {
+    java_call_stack_parts(eval).0
+}
+
+/// [`java_call_stack`] and the name of the innermost frame (the callee of
+/// its last entry).
+fn java_call_stack_parts(eval: &Evaluator<'_, '_, '_>) -> (Vec<(String, String)>, String) {
     let repositories = crate::loading::repositories(eval);
     let frames = eval.call_stack().frames;
-    let mut stack = Vec::new();
-    let mut caller = "<toplevel>".to_owned();
+    let origin = eval
+        .extra
+        .and_then(|extra| extra.downcast_ref::<Declarations>())
+        .and_then(|context| context.deferred_origin.borrow().clone());
+    let (mut stack, mut caller) = match origin {
+        Some(origin) => (origin.stack, origin.caller),
+        None => (Vec::new(), "<toplevel>".to_owned()),
+    };
     for frame in &frames {
         let Some(span) = frame.location.as_ref() else {
             continue;
@@ -806,7 +853,7 @@ pub(crate) fn java_call_stack(eval: &Evaluator<'_, '_, '_>) -> Vec<(String, Stri
             ),
         ));
     }
-    stack
+    (stack, caller)
 }
 
 /// Starlark-rust frames are `(callee, call site in the caller)`, outermost
@@ -1027,6 +1074,62 @@ impl Drop for MacroStackFrame<'_> {
     }
 }
 
+/// An instantiated rule finalizer waiting for the end of the BUILD file
+/// (StarlarkRuleClassFunctions.MacroFunction.call, :1609-1640: instantiated
+/// and added now, its implementation deferred). Its implementation and
+/// keyword argument values live in the BUILD module's `slot` (a tuple), so
+/// they stay rooted across garbage collections.
+pub(crate) struct PendingFinalizer {
+    slot: String,
+    /// The keyword argument names, in the slot tuple's order after the
+    /// implementation.
+    names: Vec<String>,
+    owner: MacroOwner,
+    /// The generator call site (`macro_site`) its declarations get.
+    site: Option<CallSite>,
+    origin: DeferredOrigin,
+    /// The macro stack when it was instantiated (its ancestors, outermost
+    /// first): the recursion check and nested naming.
+    ancestors: Vec<MacroStackEntry>,
+    entry: MacroStackEntry,
+}
+
+/// Where a deferred macro instance came from (MacroInstance
+/// getBuildFileLocation and reconstructParentCallStack,
+/// packages/MacroInstance.java:200-222): what a rule it declares records as
+/// its location and the start of its call stack
+/// (TargetDefinitionContext.createRule, :543-559).
+#[derive(Clone, Debug)]
+pub(crate) struct DeferredOrigin {
+    /// The outermost macro call in the BUILD file (`Rule.getLocation()`).
+    location: Option<String>,
+    /// [`java_call_stack`] at the instantiation.
+    stack: Vec<(String, String)>,
+    /// The frame name the implementation's first call is attributed to
+    /// (the macro callable, as in an eagerly expanded macro's stack).
+    caller: String,
+}
+
+struct DeferredOriginFrame<'a> {
+    slot: &'a RefCell<Option<DeferredOrigin>>,
+    previous: Option<DeferredOrigin>,
+}
+
+impl<'a> DeferredOriginFrame<'a> {
+    fn enter(slot: &'a RefCell<Option<DeferredOrigin>>, origin: DeferredOrigin) -> Self {
+        Self {
+            slot,
+            previous: slot.replace(Some(origin)),
+        }
+    }
+}
+
+impl Drop for DeferredOriginFrame<'_> {
+    fn drop(&mut self) {
+        self.slot.replace(self.previous.take());
+    }
+}
+
 /// TargetRecorder.MACRO_NAMING_RULES (packages/TargetRecorder.java:48-50).
 const MACRO_NAMING_RULES: &str = "Name must be the same as the macro's name, or the macro's name followed by '_' (recommended), '-', or '.', and a non-empty string.";
 
@@ -1056,6 +1159,7 @@ pub(crate) fn invoke_symbolic_macro<'v>(
     exported: Option<&str>,
     implementation: Value<'v>,
     attrs: &[crate::symbolic_macro::MacroAttr],
+    finalizer: bool,
     args: &Arguments<'v, '_>,
 ) -> anyhow::Result<Value<'v>> {
     // Copy the independent extra reference: never borrow eval or a RefMut over
@@ -1070,8 +1174,29 @@ pub(crate) fn invoke_symbolic_macro<'v>(
     let Some(class_name) = exported else {
         bail!("symbolic macro must be exported before invocation");
     };
-    args.no_positional_args(eval.heap())
-        .map_err(|e| anyhow!(e.to_string()))?;
+    // MacroFunction.call (StarlarkRuleClassFunctions.java:1609-1614): only
+    // the current macro frame counts, so a legacy macro called by a
+    // non-finalizer macro cannot instantiate one either.
+    if finalizer
+        && context
+            .active_macro
+            .borrow()
+            .as_ref()
+            .is_some_and(|owner| !owner.finalizer)
+    {
+        bail!(
+            "Cannot instantiate a rule finalizer within a non-finalizer symbolic macro. Rule finalizers may only be instantiated while evaluating a BUILD file, a legacy macro called from a BUILD file, or another rule finalizer."
+        );
+    }
+    // MacroFunction.call (StarlarkRuleClassFunctions.java:1616-1618).
+    if args
+        .positions(eval.heap())
+        .map_err(|e| anyhow!(e.to_string()))?
+        .next()
+        .is_some()
+    {
+        bail!("unexpected positional arguments");
+    }
     let named = args.names_map().map_err(|e| anyhow!(e.to_string()))?;
     let mut given: HashMap<&str, Value<'v>> = HashMap::new();
     // MacroClass.instantiateMacro (MacroClass.java:182-205).
@@ -1213,6 +1338,7 @@ pub(crate) fn invoke_symbolic_macro<'v>(
         name: name.to_owned(),
         attribute_labels: Arc::new(attribute_labels),
         parent: context.active_macro.borrow().clone().map(Arc::new),
+        finalizer,
     };
     // TargetRecorder.checkMacroName (packages/TargetRecorder.java:725-745).
     if context.declared_names.borrow().contains(name) {
@@ -1260,6 +1386,52 @@ pub(crate) fn invoke_symbolic_macro<'v>(
         "{}%{class_name}",
         crate::rule_declarations::canonical_form(&definition)
     );
+    let nested = context.active_macro.borrow().is_some();
+    let mut kwargs = vec![("name", heap.alloc(name)), ("visibility", visibility)];
+    kwargs.extend(values);
+    if finalizer {
+        // Instantiated and added now, run after the BUILD file
+        // (expand_finalizers); the recursion check is the run's
+        // (MacroClass.executeMacroImplementation, :396-410).
+        let site = if nested {
+            context.macro_site.borrow().clone()
+        } else {
+            call_site(eval, &context.calls).map(|site| CallSite {
+                function: exported.map(str::to_owned),
+                ..site
+            })
+        };
+        let location = match context.deferred_origin.borrow().as_ref() {
+            Some(origin) => origin.location.clone(),
+            None => call_site(eval, &context.calls).map(|site| site.location),
+        };
+        let (stack, caller) = java_call_stack_parts(eval);
+        let index = context.finalizer_count.get();
+        context.finalizer_count.set(index + 1);
+        // Not a valid Starlark identifier: BUILD assignments cannot overwrite it.
+        let slot = format!("__finalizer${index}");
+        let mut values = vec![implementation];
+        values.extend(kwargs.iter().map(|(_, value)| *value));
+        eval.module().set(&slot, heap.alloc(AllocTuple(values)));
+        context.finalizers.borrow_mut().push_back(PendingFinalizer {
+            slot,
+            names: kwargs.iter().map(|(key, _)| (*key).to_owned()).collect(),
+            owner,
+            site,
+            origin: DeferredOrigin {
+                location,
+                stack,
+                caller,
+            },
+            ancestors: context.macro_stack.borrow().clone(),
+            entry: MacroStackEntry {
+                class,
+                name: name.to_owned(),
+                main_submacro_defined: false,
+            },
+        });
+        return Ok(Value::new_none());
+    }
     // MacroClass.getRecursionErrorMessage (:425-470): reported as a package
     // error; the implementation does not run.
     {
@@ -1286,6 +1458,7 @@ pub(crate) fn invoke_symbolic_macro<'v>(
                 ));
             }
             context.deferred_errors.borrow_mut().push(message);
+            context.contains_errors.set(true);
             return Ok(Value::new_none());
         }
     }
@@ -1293,7 +1466,6 @@ pub(crate) fn invoke_symbolic_macro<'v>(
     // (TargetDefinitionContext.createMacro, packages/TargetDefinitionContext.java:570-595):
     // the outermost macro's BUILD call site, and the macro callable as the
     // interior function.
-    let nested = context.active_macro.borrow().is_some();
     let site = if nested {
         context.macro_site.borrow().clone()
     } else {
@@ -1313,8 +1485,6 @@ pub(crate) fn invoke_symbolic_macro<'v>(
     // Bazel runs the implementation in a new Starlark thread
     // (packages/MacroClass.java:390-420), so the calls that instantiated
     // the macro do not make calls within it recursive.
-    let mut kwargs = vec![("name", heap.alloc(name)), ("visibility", visibility)];
-    kwargs.extend(values);
     let result = eval
         .with_new_recursion_scope(|eval| eval.eval_function(implementation, &[], &kwargs))
         .map_err(|e| anyhow!(e.to_string()))?;
@@ -1325,6 +1495,105 @@ pub(crate) fn invoke_symbolic_macro<'v>(
         );
     }
     Ok(Value::new_none())
+}
+
+/// Package.Builder.expandAllRemainingMacros (packages/Package.java:1247-1284),
+/// called by PackageFunction after the BUILD file (:1224-1236): unless the
+/// package already has errors, run every instantiated finalizer in
+/// declaration order, including those instantiated by a running finalizer
+/// (appended, so they run after every earlier one). Non-finalizer macros a
+/// finalizer instantiates run at once, as anywhere else. `native.existing_rules()`
+/// and `existing_rule()` then see the rules declared before the first
+/// finalizer ran: none a finalizer (or a macro it called) declared.
+/// The first failure stops the expansion and is the package's error; a
+/// recursive finalizer is a package error and the expansion goes on
+/// (MacroClass.executeMacroImplementation, :396-410).
+fn expand_finalizers<'v>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    context: &Declarations,
+) -> starlark::Result<()> {
+    let has_errors = context.contains_errors.get()
+        || context.glob_io_error.borrow().is_some()
+        || context.glob_symlink_issue.borrow().is_some()
+        || context
+            .rules
+            .borrow()
+            .iter()
+            .any(|rule| !duplicate_label_errors(rule).is_empty());
+    if context.finalizers.borrow().is_empty() || has_errors {
+        return Ok(());
+    }
+    let snapshot = context.sync_existing().len();
+    context.finalizer_snapshot.set(Some(snapshot));
+    loop {
+        let Some(pending) = context.finalizers.borrow_mut().pop_front() else {
+            break;
+        };
+        // MacroClass.getRecursionErrorMessage (:425-470).
+        if let Some(index) = pending
+            .ancestors
+            .iter()
+            .rposition(|entry| entry.class == pending.entry.class)
+        {
+            let shown = package_canonical_form(&context.package_id());
+            let mut message = format!(
+                "macro '{}' is {} recursive call of '{}'. Macro instantiation traceback (most recent call last):",
+                pending.entry.name,
+                if index + 1 == pending.ancestors.len() {
+                    "a direct"
+                } else {
+                    "an indirect"
+                },
+                pending.ancestors[index].name
+            );
+            for entry in pending
+                .ancestors
+                .iter()
+                .chain(std::iter::once(&pending.entry))
+            {
+                message.push_str(&format!(
+                    "\n\tPackage {shown}, macro '{}' of type {}",
+                    entry.name, entry.class
+                ));
+            }
+            context.deferred_errors.borrow_mut().push(message);
+            context.contains_errors.set(true);
+            continue;
+        }
+        let values = eval.module().get(&pending.slot).ok_or_else(|| {
+            starlark::Error::new_other(anyhow!("missing finalizer slot {}", pending.slot))
+        })?;
+        let values = TupleRef::from_value(values)
+            .map(|tuple| tuple.content().to_vec())
+            .ok_or_else(|| starlark::Error::new_other(anyhow!("malformed finalizer slot")))?;
+        let (implementation, values) = values
+            .split_first()
+            .ok_or_else(|| starlark::Error::new_other(anyhow!("malformed finalizer slot")))?;
+        let kwargs = pending
+            .names
+            .iter()
+            .map(String::as_str)
+            .zip(values.iter().copied())
+            .collect::<Vec<_>>();
+        let name = pending.entry.name.clone();
+        let mut stack = pending.ancestors;
+        stack.push(pending.entry);
+        let _origin = DeferredOriginFrame::enter(&context.deferred_origin, pending.origin);
+        let _site = MacroSiteFrame::enter(&context.macro_site, pending.site);
+        let _frame = MacroFrame::enter(&context.active_macro, pending.owner);
+        let previous = context.macro_stack.replace(stack);
+        let result =
+            eval.with_new_recursion_scope(|eval| eval.eval_function(*implementation, &[], &kwargs));
+        context.macro_stack.replace(previous);
+        let result = result?;
+        if !result.is_none() {
+            return Err(starlark::Error::new_other(anyhow!(
+                "macro '{name}' may not return a non-None value (got {})",
+                result.to_repr()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The Labels of `package` in a converted macro attribute value (lists,
@@ -1810,7 +2079,11 @@ fn introspection_context<'a>(
         .extra
         .and_then(|extra| extra.downcast_ref::<Declarations>())
         && !context.transient.get()
-        && context.active_macro.borrow().is_none()
+        && context
+            .active_macro
+            .borrow()
+            .as_ref()
+            .is_none_or(|owner| owner.finalizer)
     {
         return Ok(Some(context));
     }
@@ -1819,6 +2092,21 @@ fn introspection_context<'a>(
 }
 
 impl Declarations {
+    /// The rule table `native.existing_rule(s)` read and its visible prefix:
+    /// every rule declared so far, or during finalizer expansion the rules
+    /// declared before it began (Package.Builder.getRulesSnapshotView and
+    /// getNonFinalizerInstantiatedRule, packages/Package.java:1172-1189).
+    fn existing_snapshot(&self) -> (Arc<crate::existing_rules::Table>, usize) {
+        match self.finalizer_snapshot.get() {
+            Some(limit) => (self.existing.table.clone(), limit),
+            None => {
+                let table = self.sync_existing();
+                let limit = table.len();
+                (table, limit)
+            }
+        }
+    }
+
     /// Record the rules declared since the last call in the
     /// `existing_rules` table (declaration order; package groups are not
     /// rules) and return it.
@@ -1881,8 +2169,8 @@ fn package_globals(builder: &mut GlobalsBuilder) {
         match introspection_context(eval, "existing_rule")? {
             None => Ok(Value::new_none()),
             Some(context) => {
-                let table = context.sync_existing();
-                crate::existing_rules::rule_lookup(eval.heap(), &table, name)
+                let (table, limit) = context.existing_snapshot();
+                crate::existing_rules::rule_lookup(eval.heap(), &table, name, limit)
             }
         }
     }
@@ -1892,8 +2180,8 @@ fn package_globals(builder: &mut GlobalsBuilder) {
         match introspection_context(eval, "existing_rules")? {
             None => Ok(starlark::values::FrozenValue::new_empty_dict().to_value()),
             Some(context) => {
-                let table = context.sync_existing();
-                Ok(crate::existing_rules::rules_view(eval.heap(), table))
+                let (table, limit) = context.existing_snapshot();
+                Ok(crate::existing_rules::rules_view(eval.heap(), table, limit))
             }
         }
     }
@@ -2890,6 +3178,7 @@ fn evaluate_at(
         active_macro: RefCell::new(None),
         macro_stack: RefCell::default(),
         deferred_errors: RefCell::default(),
+        contains_errors: Cell::new(false),
         macro_inputs: RefCell::default(),
         macro_names: RefCell::new(BTreeSet::new()),
         declared_names: RefCell::new(BTreeSet::new()),
@@ -2902,6 +3191,10 @@ fn evaluate_at(
         link_policy: std::cell::OnceCell::new(),
         subpackages: RefCell::default(),
         existing: Default::default(),
+        finalizers: RefCell::default(),
+        finalizer_count: Cell::new(0),
+        finalizer_snapshot: Cell::new(None),
+        deferred_origin: RefCell::new(None),
     };
     // Canonical label texts parse once per package evaluation.
     let parse_memo = crate::label::package_parse_memo();
@@ -2923,6 +3216,7 @@ fn evaluate_at(
         // its rules are finished below, and the failure is the result.
         let failure = evaluator
             .eval_module(ast, &globals)
+            .and_then(|_| expand_finalizers(&mut evaluator, &declarations))
             .err()
             .map(|e| format!("{e:#}\n{NATIVE_LOADING_FOOTER}"));
         drop(evaluator);
@@ -4578,11 +4872,11 @@ def legacy():
         for (statement, expected) in [
             (
                 "native.glob(['*'], allow_empty=True)",
-                "glob() is not allowed",
+                "glob() can only be used while evaluating a BUILD file or a legacy macro",
             ),
             (
                 "native.package(default_visibility=['//visibility:public'])",
-                "package() is not allowed",
+                "package() can only be used while evaluating a BUILD file or a legacy macro",
             ),
             (
                 "native.exports_files(['source'])",
@@ -4675,6 +4969,7 @@ def legacy():
                 active_macro: RefCell::new(None),
                 macro_stack: RefCell::default(),
                 deferred_errors: RefCell::default(),
+                contains_errors: Cell::new(false),
                 macro_inputs: RefCell::default(),
                 macro_names: RefCell::new(BTreeSet::new()),
                 declared_names: RefCell::new(BTreeSet::new()),
@@ -4687,6 +4982,10 @@ def legacy():
                 link_policy: std::cell::OnceCell::new(),
                 subpackages: RefCell::default(),
                 existing: Default::default(),
+                finalizers: RefCell::default(),
+                finalizer_count: Cell::new(0),
+                finalizer_snapshot: Cell::new(None),
+                deferred_origin: RefCell::new(None),
             };
             Module::with_temp_heap(|module| {
                 module.set(
@@ -4720,7 +5019,12 @@ def legacy():
                 assert!(context.exports.borrow().is_empty());
                 assert!(context.rules.borrow().is_empty());
                 if body.contains("glob") {
-                    assert!(error.contains("not allowed"), "{error}");
+                    assert!(
+                        error.contains(
+                            "can only be used while evaluating a BUILD file or a legacy macro"
+                        ),
+                        "{error}"
+                    );
                 }
                 eval.eval_module(AstModule::parse("pkg/BUILD", "filegroup(name='ordinary')\npackage(default_visibility=['//visibility:public'])".into(), &Dialect::Standard).unwrap(), &globals).unwrap();
                 assert!(context.rules.borrow()[0].macro_owner.is_none());
@@ -4735,6 +5039,7 @@ def legacy():
             name: "previous".into(),
             attribute_labels: Arc::default(),
             parent: None,
+            finalizer: false,
         };
         let slot = RefCell::new(Some(previous.clone()));
         {

@@ -1,8 +1,10 @@
 //! Exported, closure-owning symbolic macro definitions (packages/MacroClass.java,
 //! StarlarkRuleClassFunctions.macro): user attributes, attributes inherited
 //! from a rule, a macro or the common attributes (`inherit_attrs`), and their
-//! documentation (crate::starlark_doc_extract). Finalizers are retained for
-//! documentation but an invocation of one fails explicitly.
+//! documentation (crate::starlark_doc_extract). A finalizer
+//! (`finalizer = True`) is instantiated like any macro but runs after the
+//! BUILD file (crate::package::invoke_symbolic_macro, docs/SYMBOLIC_MACROS.md
+//! "Finalizers").
 
 use allocative::Allocative;
 use anyhow::{anyhow, bail};
@@ -281,17 +283,13 @@ mod values {
             args: &Arguments<'v, '_>,
             eval: &mut Evaluator<'v, '_, '_>,
         ) -> starlark::Result<Value<'v>> {
-            if self.finalizer {
-                return Err(starlark::Error::new_other(anyhow!(
-                    "macro finalizer=True is unsupported"
-                )));
-            }
             crate::package::invoke_symbolic_macro(
                 eval,
                 &self.definition_label,
                 self.exported.get().map(String::as_str),
                 self.implementation.to_value(),
                 &self.attrs,
+                self.finalizer,
                 args,
             )
             .map_err(starlark::Error::new_other)

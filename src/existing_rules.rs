@@ -381,18 +381,19 @@ fn view_methods(builder: &mut MethodsBuilder) {
 }
 
 /// An `ExistingRulesView` over the first `limit` rules of `table`.
-pub(crate) fn rules_view<'v>(heap: Heap<'v>, table: Arc<Table>) -> Value<'v> {
-    let limit = table.len();
+pub(crate) fn rules_view<'v>(heap: Heap<'v>, table: Arc<Table>, limit: usize) -> Value<'v> {
     heap.alloc_simple(ExistingRulesView { table, limit })
 }
 
-/// `existing_rule(name)`: the rule's view, or `None`.
+/// `existing_rule(name)`: the rule's view, or `None` (also for a rule
+/// beyond the first `limit` entries).
 pub(crate) fn rule_lookup<'v>(
     heap: Heap<'v>,
     table: &Table,
     name: &str,
+    limit: usize,
 ) -> anyhow::Result<Value<'v>> {
-    match table.lookup(name, table.len()) {
+    match table.lookup(name, limit) {
         Some(entry) => rule_view(&entry, heap),
         None => Ok(Value::new_none()),
     }

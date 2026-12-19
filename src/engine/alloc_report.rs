@@ -1239,7 +1239,8 @@ fields!(MacroOwner {
     definition_package,
     name,
     attribute_labels,
-    parent
+    parent,
+    finalizer
 });
 fields!(Generator {
     name,

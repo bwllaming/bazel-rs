@@ -178,9 +178,9 @@ class DiagnosticTests(unittest.TestCase):
                 'visibility': 'bazel-rs: //app:demo is not visible to //app:consumer',
                 'missing-target': 'bazel-rs: source target //app:physical is not declared by exports_files or a rule in its package',
                 'namespace': "bazel-rs: Target //app:outside declared in symbolic macro 'demo' violates macro naming rules and cannot be built.",
-                'positional': 'error: Wrong number of positional arguments, expected 0, got 1',
+                'positional': 'error: unexpected positional arguments',
                 'unexported': 'error: symbolic macro must be exported before invocation',
-                'glob-phase': 'error: glob() is not allowed inside a symbolic macro',
+                'glob-phase': 'error: glob() can only be used while evaluating a BUILD file or a legacy macro',
                 }.items():
             suite.require_rejection(record(text), diagnostic)
             with self.assertRaises(ValueError):
