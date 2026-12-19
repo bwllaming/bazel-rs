@@ -47,6 +47,8 @@ CASES = {
     'fail_build': (['build', '//fail:a'], []),
     'skipped_on_error': (['query', '//skipped_on_error:all'], []),
     'skipped_on_rule_error': (['query', '//skipped_on_rule_error:all'], []),
+    'skipped_on_starlark_rule_error': (['query', '//skipped_on_starlark_rule_error:all'], []),
+    'nested_fail': (['query', '//nested_fail:all'], []),
     'attrs': (['query', '//attrs:all', '--output=build'], []),
     'attrs_jsonproto': (['query', '//attrs:x', '--output=streamed_jsonproto'], []),
     'recursion': (['query', '//recursion:all'], []),

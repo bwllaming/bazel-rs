@@ -1,0 +1,10 @@
+load("//defs:defs.bzl", "announce", "labels_rule")
+
+announce(name = "f")
+
+filegroup(name = "a")
+
+labels_rule(
+    name = "r",
+    deps = [":a", ":a"],
+)

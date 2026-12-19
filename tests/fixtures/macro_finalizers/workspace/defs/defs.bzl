@@ -156,3 +156,13 @@ def _outputs_impl(name, visibility):
     native.genrule(name = name, outs = [name + ".out"], cmd = "echo finalized > $@", visibility = visibility)
 
 outputs = macro(implementation = _outputs_impl, finalizer = True)
+
+def _outer_boom_impl(name, visibility):
+    boom(name = name + "_inner")
+
+outer_boom = macro(implementation = _outer_boom_impl, finalizer = True)
+
+def _labels_impl(ctx):
+    return []
+
+labels_rule = rule(implementation = _labels_impl, attrs = {"deps": attr.label_list()})

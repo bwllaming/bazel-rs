@@ -1,0 +1,3 @@
+load("//defs:defs.bzl", "outer_boom")
+
+outer_boom(name = "o")

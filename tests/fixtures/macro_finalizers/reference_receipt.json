@@ -9,7 +9,7 @@
   "env": "env -i PATH=/usr/bin:/bin HOME=TMPDIR=<private> LANG=C.UTF-8"
  },
  "script": "tests/fixtures/macro_finalizers/capture.py",
- "script_sha256": "e397fd9cdcfa4e6bc6eb11eca031e703434b97c5320686a6c8597fcf072b076f",
+ "script_sha256": "0980f561b14b2b7f01d6afd0c0356c6d9aa395d61ae306ccdd7bd4e96e6933e1",
  "workspace_sha256": {
   "MODULE.bazel": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "attrs/BUILD.bazel": "a051b6701c7e6634ea2462c13ad2eef291644887cb6634eec1d5a40b66324208",
@@ -17,7 +17,7 @@
   "conflict/BUILD.bazel": "d91d111cee01aec0088bb1d999dc13efc059931accdaaa51674d2826f4e65ff4",
   "conflict_macro/BUILD.bazel": "73a3cdb9fb80304e6d1bab80e2a973cbea90e82d66aa7dd331df6e948d8f1606",
   "defs/BUILD.bazel": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "defs/defs.bzl": "87b8e0d11d0b3e515a03d5c9667bb3379d42cc42e6466072fc2a3f81a0d27398",
+  "defs/defs.bzl": "daa01507710eeb12905f68c3ccaa388125f91af506f036d55ac201c9107cef34",
   "fail/BUILD.bazel": "689acb0f318bec6eedba343edca86e5ffdadd06130522aa4308090e7024fe469",
   "glob/BUILD.bazel": "15ec66379428fbe91d6a9171ebc9d22e7e6b64705c5b12a6ec345c8c1429f3ce",
   "in_macro/BUILD.bazel": "c4b0577b6b987fd0621d6cccea2ad94dd0e5e3757029ad5e0a77bfcf56d03e76",
@@ -26,6 +26,7 @@
   "legacy_in_finalizer/BUILD.bazel": "9168933eef3ec0f4a1653d97e2a08fe2f02fc3b11cd3edaee487d647b5777003",
   "macro_existing_rules/BUILD.bazel": "a3da5c9a2803b0deb63bef99e3ec2d71ea9709d6d2481c8ccc11ad3ca7663e79",
   "nested/BUILD.bazel": "b09a7669ea0f84bbeeeba02a3ae8e01f97949fa4d2bb4d9c9616f4b609da7bdb",
+  "nested_fail/BUILD.bazel": "15fb23a95c0263fac2f398c84f0029db88296058797012e646793f7ace1a1df3",
   "order/BUILD.bazel": "1727102d8053716b3b69e7495d9189c53dcc176f768037a9a095106a1faa1378",
   "outputs/BUILD.bazel": "0b03d270ace024e8321193ab3201f1df69bae8383915ccd8d0dd314ceadcb6c0",
   "positional/BUILD.bazel": "14bd1759023c59d5864c3de9f8f13453bcd554002d70b809b015754127c1dd34",
@@ -33,6 +34,7 @@
   "returns/BUILD.bazel": "5a39833e880700c50acf14921eab0f28ed1e529b87dc304ffa3cb3777d99b2d2",
   "skipped_on_error/BUILD.bazel": "92278e3c30717b34381b05b94edc8a4456feb4abcc70be521869ca7f22ecaea9",
   "skipped_on_rule_error/BUILD.bazel": "636bf350840e4292610d06118a6d260fb315a25df8449fc84f6cc18f75d64cfb",
+  "skipped_on_starlark_rule_error/BUILD.bazel": "1ca941c1eaadebc995d122af4d0c2f5118ae97bab0f4866f60e7f7373f8af303",
   "unknown_attr/BUILD.bazel": "074a7708612774db3b5602bb6283fc8f09438e129f83f6a47635ec9cadc4c71d",
   "vis_dep/BUILD.bazel": "08544f3fe3dab1a31e937102c663cc3892a42cb07d7fe878eca40a238aba6db1",
   "vis_fin/BUILD.bazel": "59fbaa731c487f2859871e9c8d74e046dc8581abfc980d2621fcdb067e598683",
@@ -100,7 +102,7 @@
    ],
    "exit": 0,
    "stdout": "",
-   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\nINFO: Analyzed 4 targets (6 packages loaded, 11 targets configured).\nINFO: Found 4 targets...\nINFO: Elapsed time: 2.237s, Critical Path: 0.04s\nINFO: 4 processes: 1 internal, 3 processwrapper-sandbox.\nINFO: Build completed successfully, 4 total actions\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer\nDEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer\nDEBUG: <WS>/defs/defs.bzl:23:10: plain p runs\nDEBUG: <WS>/defs/defs.bzl:11:10: collect collected sees [\"a\", \"b\", \"p_rule\"]\nINFO: Analyzed 4 targets (6 packages loaded, 11 targets configured).\nINFO: Found 4 targets...\nINFO: Elapsed time: 1.952s, Critical Path: 0.05s\nINFO: 4 processes: 1 internal, 3 processwrapper-sandbox.\nINFO: Build completed successfully, 4 total actions\n",
    "debug": [
     "DEBUG: <WS>/basic/BUILD.bazel:5:6: build: before finalizer",
     "DEBUG: <WS>/basic/BUILD.bazel:9:6: build: after finalizer",
@@ -311,7 +313,7 @@
    ],
    "exit": 1,
    "stdout": "",
-   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom x runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nWARNING: Target pattern parsing failed.\nERROR: Skipping '//fail:a': Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nERROR: Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nINFO: Elapsed time: 0.901s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom x runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/fail/BUILD.bazel\", line 5, column 5, in <toplevel>\n\t\tboom(name = \"x\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from x\nWARNING: Target pattern parsing failed.\nERROR: Skipping '//fail:a': Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nERROR: Error evaluating '//fail:a': error loading package 'fail': Package 'fail' contains errors\nINFO: Elapsed time: 0.851s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
    "debug": [
     "DEBUG: <WS>/defs/defs.bzl:96:10: boom x runs"
    ],
@@ -353,6 +355,40 @@
     "ERROR: <WS>/skipped_on_rule_error/BUILD.bazel:5:10: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'",
     "ERROR: package contains errors: skipped_on_rule_error: Label '//skipped_on_rule_error:x.txt' is duplicated in the 'srcs' attribute of rule 'dup'",
     "ERROR: Evaluation of query \"//skipped_on_rule_error:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "skipped_on_starlark_rule_error": {
+   "argv": [
+    "query",
+    "//skipped_on_starlark_rule_error:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: <WS>/skipped_on_starlark_rule_error/BUILD.bazel:7:12: Label '//skipped_on_starlark_rule_error:a' is duplicated in the 'deps' attribute of rule 'r'\nERROR: package contains errors: skipped_on_starlark_rule_error: Label '//skipped_on_starlark_rule_error:a' is duplicated in the 'deps' attribute of rule 'r'\nERROR: Evaluation of query \"//skipped_on_starlark_rule_error:all\" failed\n",
+   "debug": [],
+   "errors": [
+    "ERROR: <WS>/skipped_on_starlark_rule_error/BUILD.bazel:7:12: Label '//skipped_on_starlark_rule_error:a' is duplicated in the 'deps' attribute of rule 'r'",
+    "ERROR: package contains errors: skipped_on_starlark_rule_error: Label '//skipped_on_starlark_rule_error:a' is duplicated in the 'deps' attribute of rule 'r'",
+    "ERROR: Evaluation of query \"//skipped_on_starlark_rule_error:all\" failed"
+   ],
+   "outputs": {}
+  },
+  "nested_fail": {
+   "argv": [
+    "query",
+    "//nested_fail:all"
+   ],
+   "exit": 7,
+   "stdout": "",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nDEBUG: <WS>/defs/defs.bzl:96:10: boom o_inner runs\nERROR: Traceback (most recent call last):\n\tFile \"<WS>/defs/defs.bzl\", line 161, column 9, in _outer_boom_impl\n\t\tboom(name = name + \"_inner\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from o_inner\nERROR: package contains errors: nested_fail: Traceback (most recent call last):\n\tFile \"<WS>/defs/defs.bzl\", line 161, column 9, in _outer_boom_impl\n\t\tboom(name = name + \"_inner\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)\nError in fail: boom from o_inner\nERROR: Evaluation of query \"//nested_fail:all\" failed\n",
+   "debug": [
+    "DEBUG: <WS>/defs/defs.bzl:96:10: boom o_inner runs"
+   ],
+   "errors": [
+    "ERROR: Traceback (most recent call last):\n\tFile \"<WS>/defs/defs.bzl\", line 161, column 9, in _outer_boom_impl\n\t\tboom(name = name + \"_inner\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: package contains errors: nested_fail: Traceback (most recent call last):\n\tFile \"<WS>/defs/defs.bzl\", line 161, column 9, in _outer_boom_impl\n\t\tboom(name = name + \"_inner\")\n\tFile \"<WS>/defs/defs.bzl\", line 100, column 1, in boom\n\t\tboom = macro(implementation = _boom_impl, finalizer = True)\n\tFile \"<WS>/defs/defs.bzl\", line 98, column 9, in _boom_impl\n\t\tfail(\"boom from \" + name)",
+    "ERROR: Evaluation of query \"//nested_fail:all\" failed"
    ],
    "outputs": {}
   },
@@ -446,7 +482,7 @@
    ],
    "exit": 0,
    "stdout": "",
-   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //vis_fin:f (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nINFO: Elapsed time: 1.444s, Critical Path: 0.00s\nINFO: 0 processes.\nINFO: Build completed successfully, 0 total actions\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //vis_fin:f (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nINFO: Elapsed time: 1.174s, Critical Path: 0.00s\nINFO: 0 processes.\nINFO: Build completed successfully, 0 total actions\n",
    "debug": [],
    "errors": [],
    "outputs": {}
@@ -459,7 +495,7 @@
    ],
    "exit": 1,
    "stdout": "",
-   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: in filegroup rule //vis_plain:p: Visibility error:\ntarget '//vis_dep:secret' is not visible from\ntarget '//vis_plain:p'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: Analysis of target '//vis_plain:p' (config: a7a71fd) failed\nERROR: Analysis of target '//vis_plain:p' failed; build aborted\nINFO: Elapsed time: 1.349s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: in filegroup rule //vis_plain:p: Visibility error:\ntarget '//vis_dep:secret' is not visible from\ntarget '//vis_plain:p'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\nERROR: <WS>/vis_plain/BUILD.bazel:3:11: Analysis of target '//vis_plain:p' (config: a7a71fd) failed\nERROR: Analysis of target '//vis_plain:p' failed; build aborted\nINFO: Elapsed time: 1.283s\nINFO: 0 processes.\nERROR: Build did NOT complete successfully\n",
    "debug": [],
    "errors": [
     "ERROR: <WS>/vis_plain/BUILD.bazel:3:11: in filegroup rule //vis_plain:p: Visibility error:",
@@ -540,7 +576,7 @@
    ],
    "exit": 0,
    "stdout": "",
-   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //outputs:gen (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //outputs:gen up-to-date:\n  bazel-bin/outputs/gen.out\nINFO: Elapsed time: 1.576s, Critical Path: 0.03s\nINFO: 2 processes: 1 internal, 1 processwrapper-sandbox.\nINFO: Build completed successfully, 2 total actions\n",
+   "stderr": "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\nINFO: Analyzed target //outputs:gen (6 packages loaded, 8 targets configured).\nINFO: Found 1 target...\nTarget //outputs:gen up-to-date:\n  bazel-bin/outputs/gen.out\nINFO: Elapsed time: 1.490s, Critical Path: 0.02s\nINFO: 2 processes: 1 internal, 1 processwrapper-sandbox.\nINFO: Build completed successfully, 2 total actions\n",
    "debug": [],
    "errors": [],
    "outputs": {
