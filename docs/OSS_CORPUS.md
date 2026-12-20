@@ -3404,7 +3404,9 @@ bug. What is left is performance and the small parity items:
    analysis phase 1 (the evaluation graph).
 3. **P10, the execution order on a busy pool** (examples-frontend's build
    38.6 against 26.9 s in the A/B, 1.4×): the order is improved
-   (p10-ready-order: 38.9 → 31.1 s, genuine 28.0; docs/SCHEDULER.md).
+   (p10-ready-order: 38.9 → 31.1 s, genuine 28.0; docs/SCHEDULER.md;
+   reverted before 0.5.25: no gain, possibly a few percent slower, on
+   bwllaming/code's full build — open again).
    Left: input staging of actions with large node_modules input sets
    (examples-frontend's actions hold their jobs about 1.7× as long as
    genuine's at about the same process time; the next.js action stages

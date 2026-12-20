@@ -1142,7 +1142,6 @@ pub fn execute_with_tests(
     };
     crate::perf_mark("execute.end");
     crate::action::report_staging();
-    crate::scheduler::report_reprioritizations();
     let mut summary = BuildSummary::default();
     if execute {
         summary.skipped_targets = skipped;

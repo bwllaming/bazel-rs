@@ -1,5 +1,15 @@
 # The action scheduler's ready order
 
+> **Status: not in any release; reverted before 0.5.25.** The estimated-chain
+> order below helped examples-frontend (38.9 → 31.1 s) but not
+> bwllaming/code: its full `build //src/... --jobs=16` was 4.4 / 7.2 / 4.0 %
+> slower and 0.3 % faster in four alternating pairs against 0.5.24 (critical
+> path longer in three; host load 30–40), so the ready order is the chain
+> length again (0.5.24's scheduler, byte-identical). To come back, the order
+> must be neutral or better on bwllaming/code's own trace (replayed, and in
+> a quiet A/B).
+
+
 `crate::scheduler` executes the planned action graph: it validates the
 graph, then runs ready actions (every input produced) on a pool of at most
 `--jobs` workers, `bazel test`'s test actions as leaves of the same graph

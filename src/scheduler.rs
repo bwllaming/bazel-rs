@@ -22,7 +22,7 @@ use crate::shared_path::SharedPath;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -765,157 +765,13 @@ struct Graph {
     index: crate::fast_hash::FxHashMap<String, usize>,
     remaining: Vec<usize>,
     consumers: Vec<Vec<usize>>,
-    /// The ready actions, the most urgent first ([`Graph::ready_key`]).
-    ready: BTreeSet<ReadyKey>,
+    /// The ready actions, the most urgent first ([`Graph::ready_key`]):
+    /// `(Reverse(level), id_order, position)`.
+    ready: BTreeSet<(std::cmp::Reverse<u32>, usize, usize)>,
     /// Per node (by planning position): the number of actions on the
     /// longest chain from it to an action nothing consumes, itself
     /// included; all 0 with one job ([`Graph::ready_key`]).
     levels: Vec<u32>,
-    /// What the ready order knows of execution times (P10); `None` with
-    /// one job.
-    estimates: Option<Estimates>,
-}
-
-/// A ready action's place in the order: `(Reverse(urgency in µs),
-/// id_order, position)` ([`Graph::ready_key`]).
-type ReadyKey = (std::cmp::Reverse<u64>, usize, usize);
-
-/// The estimate of an action whose mnemonic has not executed yet in this
-/// graph: a process 1 s, a native write or transform nothing.
-const UNSEEN_PROCESS_MICROS: u64 = 1_000_000;
-
-/// Estimates closer than this (or than 1.5×) to the ones the keys use do
-/// not reorder the ready actions ([`drifted`]).
-const DRIFT_FLOOR_MICROS: u64 = 10_000;
-
-/// Execution-time estimates of the ready order (P10, docs/SCHEDULER.md):
-/// per mnemonic, the mean time the actions of this graph that executed
-/// (not cache hits) held their job, and from it, per node, the estimated
-/// time of the longest chain of dependent actions from it.
-struct Estimates {
-    /// Per node: its mnemonic's index in `classes`.
-    class: Vec<u32>,
-    classes: Vec<EstimateClass>,
-    /// Per node: the estimated time of the longest chain from it to an
-    /// action nothing consumes, its own included (µs), as of the last
-    /// [`Graph::reprioritize`].
-    chain: Vec<u64>,
-    /// The nodes, consumers before producers; the dispatched ones are
-    /// dropped at each reprioritization (their chains are not read again:
-    /// the consumers of an undispatched node are undispatched, except a
-    /// runfiles consumer that tolerated a producer failed under
-    /// `--keep_going` (B50), whose stale chain only affects priority).
-    order: Vec<usize>,
-    /// Executed process actions: total µs and count.
-    processes: (u64, u64),
-    /// The mean executed process time the keys use (µs).
-    process_mean: u64,
-    /// An estimate drifted from the one the keys use ([`drifted`]).
-    stale: bool,
-    /// Executions learnt since the last reprioritization, and how many it
-    /// takes before the next (a reprioritization walks the undispatched
-    /// graph: at most about 512 per graph).
-    since: usize,
-    gate: usize,
-}
-
-/// The executions of one mnemonic ([`Estimates`]).
-struct EstimateClass {
-    /// A native write or transform (no process).
-    native: bool,
-    total: u64,
-    count: u64,
-    /// The estimate the chains use (µs).
-    used: u64,
-}
-
-impl EstimateClass {
-    fn estimate(&self) -> u64 {
-        match self.count {
-            0 if self.native => 0,
-            0 => UNSEEN_PROCESS_MICROS,
-            count => self.total / count,
-        }
-    }
-}
-
-/// Whether an estimate moved far enough from the one in use to reorder:
-/// by at least 1.5× and [`DRIFT_FLOOR_MICROS`].
-fn drifted(now: u64, used: u64) -> bool {
-    let (low, high) = (now.min(used), now.max(used));
-    high - low >= DRIFT_FLOOR_MICROS && high.saturating_mul(2) >= low.saturating_mul(3)
-}
-
-impl Estimates {
-    /// The estimates before any execution, for `nodes` with their
-    /// `consumers` and `topological` order.
-    fn new(nodes: &[PlannedAction], consumers: &[Vec<usize>], topological: &[usize]) -> Self {
-        // A class per mnemonic and kind: one mnemonic can name native
-        // transforms and processes alike.
-        let mut names: crate::fast_hash::FxHashMap<(&str, bool), u32> = Default::default();
-        let mut classes: Vec<EstimateClass> = Vec::new();
-        let class = nodes
-            .iter()
-            .map(|node| {
-                let mnemonic = crate::profile::mnemonic(&node.action);
-                let native = node.action.write.is_some() || node.action.extra.transform.is_some();
-                *names.entry((mnemonic, native)).or_insert_with(|| {
-                    let class = EstimateClass {
-                        native,
-                        total: 0,
-                        count: 0,
-                        used: 0,
-                    };
-                    classes.push(EstimateClass {
-                        used: class.estimate(),
-                        ..class
-                    });
-                    (classes.len() - 1) as u32
-                })
-            })
-            .collect();
-        let mut estimates = Estimates {
-            class,
-            classes,
-            chain: vec![0; nodes.len()],
-            order: topological.iter().rev().copied().collect(),
-            processes: (0, 0),
-            process_mean: UNSEEN_PROCESS_MICROS,
-            stale: false,
-            since: 0,
-            gate: (nodes.len() / 512).max(1),
-        };
-        estimates.chains(consumers);
-        estimates
-    }
-
-    /// The chains of the undispatched nodes from the estimates in use.
-    fn chains(&mut self, consumers: &[Vec<usize>]) {
-        for &pos in &self.order {
-            let below = consumers[pos]
-                .iter()
-                .map(|&consumer| self.chain[consumer])
-                .max()
-                .unwrap_or(0);
-            let own = self.classes[self.class[pos] as usize].used;
-            self.chain[pos] = own.saturating_add(below);
-        }
-    }
-
-    /// Node `pos` executed and held its job for `took`.
-    fn learn(&mut self, pos: usize, took: std::time::Duration) {
-        let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
-        let class = &mut self.classes[self.class[pos] as usize];
-        class.total = class.total.saturating_add(micros);
-        class.count += 1;
-        self.stale |= drifted(class.estimate(), class.used);
-        if !class.native {
-            self.processes.0 = self.processes.0.saturating_add(micros);
-            self.processes.1 += 1;
-            self.stale |= drifted(self.processes.0 / self.processes.1, self.process_mean);
-        }
-        self.since += 1;
-    }
 }
 
 impl Graph {
@@ -949,98 +805,17 @@ impl Graph {
         }
     }
 
-    /// The ready order (docs/SCHEDULER.md): the action heading the
-    /// longest estimated chain of dependent actions first, then by id. The
-    /// estimate is the larger of the chain's actions at their mnemonics'
-    /// measured mean times ([`Estimates`]) and the chain's length in
-    /// actions times the mean executed process time. The length keeps a
-    /// ready action on a long chain (a toolchain builder or standard
-    /// library that many compilations wait for) before a ready leaf of a
-    /// short chain: with ids alone it waited behind every ready C++
-    /// compilation of bazel-gazelle (17 s; docs/OSS_CORPUS.md, P2). The
-    /// measured times put a chain of a few slow actions before a longer
-    /// chain of fast ones: by length alone examples-frontend's next.js
-    /// build waited behind the npm lifecycle hooks (P10). Before any
-    /// execution the order is the length's. Genuine 9.3.1 has no such
-    /// order: its execution-phase work runs on a `--jobs`-thread
-    /// ForkJoinPool in LIFO mode (QuiescingExecutorsImpl,
-    /// NamedForkJoinPool). With one job the order cannot change the wall
-    /// time: ids alone, as before.
-    fn ready_key(&self, pos: usize) -> ReadyKey {
-        let urgency = self.estimates.as_ref().map_or(0, |estimates| {
-            estimates.chain[pos]
-                .max(u64::from(self.levels[pos]).saturating_mul(estimates.process_mean))
-        });
-        (std::cmp::Reverse(urgency), self.id_order[pos], pos)
+    /// The ready order: the action heading the longest chain of dependent
+    /// actions first, then by id. A ready action on the critical path (a
+    /// toolchain builder or standard library that many compilations wait
+    /// for) starts before a ready leaf of a short chain: with ids alone it
+    /// waited behind every ready C++ compilation of bazel-gazelle (17 s;
+    /// docs/OSS_CORPUS.md, P2). Bazel's evaluator orders ready work by
+    /// depth likewise (PriorityTracker). With one job the order cannot
+    /// change the wall time: ids alone, as before.
+    fn ready_key(&self, pos: usize) -> (std::cmp::Reverse<u32>, usize, usize) {
+        (std::cmp::Reverse(self.levels[pos]), self.id_order[pos], pos)
     }
-
-    /// Node `pos` executed (not a cache hit) and held its job for `took`.
-    fn learn(&mut self, pos: usize, took: std::time::Duration) {
-        if let Some(estimates) = self.estimates.as_mut() {
-            estimates.learn(pos, took);
-        }
-    }
-
-    /// Once an estimate drifted and enough executions were learnt since the
-    /// last time: the chains of the undispatched nodes again, and the ready
-    /// actions re-keyed.
-    fn reprioritize(&mut self) {
-        let Graph {
-            nodes,
-            consumers,
-            estimates,
-            ..
-        } = self;
-        let Some(estimates) = estimates.as_mut() else {
-            return;
-        };
-        if !estimates.stale || estimates.since < estimates.gate {
-            return;
-        }
-        let pass = std::time::Instant::now();
-        estimates.stale = false;
-        estimates.since = 0;
-        for class in &mut estimates.classes {
-            class.used = class.estimate();
-        }
-        if let Some(mean) = estimates.processes.0.checked_div(estimates.processes.1) {
-            estimates.process_mean = mean;
-        }
-        estimates.order.retain(|&pos| nodes[pos].is_some());
-        estimates.chains(consumers);
-        let ready = std::mem::take(&mut self.ready);
-        self.ready = ready
-            .into_iter()
-            .map(|(_, _, pos)| self.ready_key(pos))
-            .collect();
-        note_reprioritization(pass.elapsed());
-    }
-}
-
-/// Reprioritization passes of this process: count, total and longest µs
-/// ([`report_reprioritizations`]).
-static REPRIORITIZED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-
-fn note_reprioritization(took: std::time::Duration) {
-    let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
-    REPRIORITIZED[0].fetch_add(1, Ordering::Relaxed);
-    REPRIORITIZED[1].fetch_add(micros, Ordering::Relaxed);
-    REPRIORITIZED[2].fetch_max(micros, Ordering::Relaxed);
-}
-
-/// The `PERF-STAGE reprioritize` line when `BAZEL_RS_TIMING` is set: how
-/// often the ready order was recomputed (docs/SCHEDULER.md) and what it cost
-/// the dispatcher.
-pub fn report_reprioritizations() {
-    if !crate::diagnostic_switch(std::env::var_os("BAZEL_RS_TIMING")) {
-        return;
-    }
-    let [passes, micros, longest] = REPRIORITIZED.each_ref().map(|n| n.load(Ordering::Relaxed));
-    crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE reprioritize {:.3}s passes={passes} longest={:.3}s",
-        micros as f64 / 1e6,
-        longest as f64 / 1e6
-    ));
 }
 
 fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
@@ -1144,7 +919,6 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
             levels[position] = below.saturating_add(1);
         }
     }
-    let estimates = (jobs > 1).then(|| Estimates::new(&nodes, &consumers, &topological));
     let mut graph = Graph {
         nodes: nodes.into_iter().map(Some).collect(),
         ids,
@@ -1154,7 +928,6 @@ fn validate(nodes: Vec<PlannedAction>, jobs: usize) -> Result<Graph, String> {
         consumers,
         ready: BTreeSet::new(),
         levels,
-        estimates,
     };
     graph.ready = ready_positions
         .into_iter()
@@ -1342,10 +1115,6 @@ struct Completion {
     pos: usize,
     outcome: Option<Result<ActionResult, String>>,
     interrupted: bool,
-    /// How long an executed action (not a local action-cache hit; a remote
-    /// or disk cache hit counts its fetch) held its job
-    /// ([`Graph::learn`]).
-    executed: Option<std::time::Duration>,
 }
 
 /// A finished unit of work: an action's completion, or a leaf's (with the
@@ -1407,7 +1176,6 @@ where
             pos,
             outcome: None,
             interrupted: false,
-            executed: None,
         };
     }
     // The progress display's (or plain lines') running-action slot (None
@@ -1526,7 +1294,6 @@ where
             pos,
             outcome: None,
             interrupted: true,
-            executed: None,
         };
     }
     if let Some((started, start_time, dependencies)) = traced {
@@ -1547,12 +1314,10 @@ where
         // flight (crate::interrupt).
         failed.fire();
     }
-    let executed = matches!(&result, Ok(result) if !result.cache_hit).then(|| started.elapsed());
     Completion {
         pos,
         outcome: Some(result),
         interrupted: false,
-        executed,
     }
 }
 
@@ -1567,9 +1332,8 @@ where
 // copies generated inputs or tree listings (the worker assembles them from
 // the shared producer results). Which actions run, in which order and how
 // many at once: ready actions by `Graph::ready_key` (the head of the longest
-// estimated chain first, the estimates learnt from the executions so far;
-// in id order with one job), at most `jobs` in flight, none after a failure
-// is observed.
+// chain first; in id order with one job), at most `jobs` in flight, none
+// after a failure is observed.
 #[cfg(test)]
 fn execute_with<F>(
     cache: &Path,
@@ -1867,7 +1631,6 @@ where
                     pos,
                     outcome,
                     interrupted: stopped,
-                    executed,
                 }) => {
                     assert!(running[pos], "completion from a running job");
                     running[pos] = false;
@@ -1876,9 +1639,6 @@ where
                     match outcome {
                         Some(Ok(result)) => {
                             results[pos] = Some(Arc::new(result));
-                            if let Some(took) = executed {
-                                graph.learn(pos, took);
-                            }
                             let children = &graph.consumers[pos];
                             for &child in children {
                                 graph.remaining[child] -= 1;
@@ -1886,11 +1646,6 @@ where
                                     let key = graph.ready_key(child);
                                     graph.ready.insert(key);
                                 }
-                            }
-                            // After a fail-fast failure nothing more is
-                            // dispatched: no pass.
-                            if !failed.is_set() {
-                                graph.reprioritize();
                             }
                             lane.completed(pos);
                         }
@@ -2166,63 +1921,6 @@ mod tests {
         let levels: Vec<u32> = validated.levels.clone();
         assert_eq!(levels, vec![1, 1, 1, 1, 1, 1, 4, 3, 2, 1]);
         assert_eq!(validate(graph(), 1).unwrap().levels, vec![0; 10]);
-    }
-
-    /// The ready order learns the mnemonics' execution times (P10): a ready
-    /// chain of two slow actions goes before a longer ready chain of fast
-    /// ones once both kinds executed; before that, and for estimates that
-    /// barely moved, the longer chain goes first.
-    #[test]
-    fn measured_times_put_a_chain_of_slow_actions_before_a_longer_fast_one() {
-        let graph = || {
-            let mut graph = Vec::new();
-            // `f0 -> .. -> f4` (Fast), `s0 -> s1` (Slow), and executed
-            // examples of each: `pf0`..`pf7`, `ps`.
-            let mut add = |prefix: &str, mnemonic: &str, count: usize, linked: bool| {
-                for i in 0..count {
-                    let mut action = node(&format!("{prefix}{i}"));
-                    action.action.extra.mnemonic = mnemonic.into();
-                    if linked && i > 0 {
-                        action.dependencies =
-                            vec![dependency(&format!("{prefix}{}", i - 1), 0, "in")];
-                    }
-                    graph.push(action);
-                }
-            };
-            add("f", "Fast", 5, true);
-            add("s", "Slow", 2, true);
-            add("pf", "Fast", 8, false);
-            add("ps", "Slow", 1, false);
-            graph
-        };
-        let position = |graph: &Graph, id: &str| graph.index[id];
-        let first = |graph: &Graph| graph.ids[graph.ready.first().unwrap().2].clone();
-        let mut validated = validate(graph(), 2).unwrap();
-        assert_eq!(first(&validated), "f0");
-        // Each kind measured once, close to the unseen estimate (1 s): no
-        // reordering.
-        let (pf0, ps0) = (position(&validated, "pf0"), position(&validated, "ps0"));
-        validated.learn(pf0, Duration::from_millis(900));
-        validated.reprioritize();
-        assert_eq!(first(&validated), "f0");
-        // Fast actions take about 0.12 s, slow ones 5 s: the slow chain
-        // (10 s) goes before the fast one (5 × the 0.66 s process mean).
-        for i in 1..8 {
-            let pos = position(&validated, &format!("pf{i}"));
-            validated.learn(pos, Duration::from_millis(10));
-        }
-        validated.learn(ps0, Duration::from_secs(5));
-        validated.reprioritize();
-        assert_eq!(first(&validated), "s0");
-        let estimates = validated.estimates.as_ref().unwrap();
-        let s0 = position(&validated, "s0");
-        assert_eq!(estimates.chain[s0], 10_000_000);
-        // One job: ids alone, nothing learnt.
-        let mut single = validate(graph(), 1).unwrap();
-        assert!(single.estimates.is_none());
-        single.learn(ps0, Duration::from_secs(5));
-        single.reprioritize();
-        assert_eq!(first(&single), "f0");
     }
 
     #[test]
