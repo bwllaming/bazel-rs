@@ -128,6 +128,28 @@ CASES = {
     # a transition's own --copt is overridden by them.
     'exec_platform_flags': ('build', ['--platforms=//:p', '--host_platform=//:pf'],
                             ['//t:exec', '//t:exec_patch', '//t:exec_copt_patch'], [], TOOL),
+    # Another execution platform than the host platform, which has flags: the
+    # exec baseline is mapped with the host platform's flags first, then with
+    # the execution platform's (none): the exec configuration differs.
+    'exec_other_platform_host_flags': ('build', ['--platforms=//:p', '--host_platform=//:pf',
+                                                 '--extra_execution_platforms=//:p'],
+                                       ['//t:exec'], [], TOOL),
+    # The top-level platform's flags (a default-scoped Starlark flag, a
+    # --define) reach the exec configuration but not the exec baseline
+    # (adjustForExec of the raw options).
+    'exec_top_platform_flag': ('build', ['--platforms=//:pt_flag', '--host_platform=//:p'],
+                               ['//t:exec'], [], TOOL),
+    'exec_top_platform_define': ('build', ['--platforms=//:pt_define', '--host_platform=//:p'],
+                                 ['//t:exec'], [], TOOL),
+    # config.none() is a tool transition: composed with exec it is a second one.
+    'e_exec_none': ('build', BUILD, ['//e_exec_none:x'], [r'Error|ERROR: .*BUILD|compose'], []),
+    'query_none_deps': ('query', [], ['deps(//none_dep:x)'], [], []),
+    'query_notool_none_deps': ('query', ['--notool_deps'], ['deps(//none_dep:x)'], [], []),
+    # The last configuration-changing element is an exec transition of a rule
+    # without an execution platform: the final options still get the target
+    # platform's flags.
+    'exec_noop_last_platform_flags': ('build', ['--platforms=//:pf', '--host_platform=//:p'],
+                                      ['//nt:setting'], [], TOOL),
     # A later element reads an option the execution platform's flags set.
     'exec_platform_flags_then_patch': ('build', ['--platforms=//:p', '--host_platform=//:pf'],
                                        ['//plat:x'], [], TOOL),

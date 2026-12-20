@@ -4,3 +4,15 @@ platform(
     name = "pf",
     flags = ["--copt=-DFROMPLATFORM"],
 )
+
+# A target platform whose flags set a Starlark flag the exec transition
+# keeps (default scope) and one whose flags set a --define (carried).
+platform(
+    name = "pt_flag",
+    flags = ["--//flags:plain=from-platform"],
+)
+
+platform(
+    name = "pt_define",
+    flags = ["--define=a=from-platform"],
+)

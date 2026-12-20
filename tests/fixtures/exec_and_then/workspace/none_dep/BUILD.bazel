@@ -1,0 +1,11 @@
+load(":defs.bzl", "r")
+
+filegroup(name = "a")
+
+filegroup(name = "b")
+
+r(
+    name = "x",
+    dep = ":a",
+    plain = ":b",
+)

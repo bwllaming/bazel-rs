@@ -44,7 +44,7 @@
     "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
     "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
     "INFO: Found 12 targets...",
-    "INFO: Elapsed time: 7.119s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 7.032s, Critical Path: 0.03s",
     "INFO: 11 processes: 11 internal.",
     "INFO: Build completed successfully, 11 total actions"
    ],
@@ -91,7 +91,7 @@
     "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
     "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
     "INFO: Found 12 targets...",
-    "INFO: Elapsed time: 7.155s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 7.273s, Critical Path: 0.03s",
     "INFO: 11 processes: 11 internal.",
     "INFO: Build completed successfully, 11 total actions"
    ],
@@ -133,7 +133,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//and_then_named:x': error loading package 'and_then_named': initialization of module 'and_then_named/defs.bzl' failed",
     "ERROR: error loading package 'and_then_named': initialization of module 'and_then_named/defs.bzl' failed",
-    "INFO: Elapsed time: 6.461s",
+    "INFO: Elapsed time: 6.328s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -170,7 +170,7 @@
     "INFO: Found 1 target...",
     "Target //t:chain up-to-date:",
     "  bazel-out/k8-dbg-ST-8345e82cad25/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.091s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.830s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -207,7 +207,7 @@
     "INFO: Found 1 target...",
     "Target //t:chain3 up-to-date:",
     "  bazel-out/p-dbg-exec-ST-cecf67c2a108/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.156s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.871s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -244,7 +244,7 @@
     "INFO: Found 1 target...",
     "Target //t:composed up-to-date:",
     "  bazel-bin/t/composed.txt",
-    "INFO: Elapsed time: 7.138s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.094s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -270,12 +270,13 @@
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
     "Loading: ",
     "Loading: 0 packages loaded",
     "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:exec (5 packages loaded, 12 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 6.903s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 7.153s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -306,7 +307,7 @@
     "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 6.936s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 7.052s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -332,13 +333,14 @@
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
     "Loading: ",
     "Loading: 0 packages loaded",
     "Analyzing: target //t:split_chain (2 packages loaded, 1 target configured)",
     "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
     "INFO: Analyzed target //t:split_chain (6 packages loaded, 23 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 7.093s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 7.307s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -371,7 +373,7 @@
     "Analyzing: target //t:chain (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:chain (6 packages loaded, 13 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 7.099s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 6.739s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -404,7 +406,7 @@
     "Analyzing: target //t:composed (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:composed (4 packages loaded, 4 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 7.009s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 6.891s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -437,7 +439,7 @@
     "Analyzing: target //t:exec_group_patch (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:exec_group_patch (6 packages loaded, 13 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 6.933s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 6.976s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -470,7 +472,7 @@
     "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
     "INFO: Analyzed target //t:exec_patch (6 packages loaded, 13 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 7.013s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 7.165s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -504,7 +506,7 @@
     "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
     "INFO: Analyzed target //t:split_chain (6 packages loaded, 23 targets configured).",
     "INFO: Found 1 target...",
-    "INFO: Elapsed time: 7.016s, Critical Path: 0.00s",
+    "INFO: Elapsed time: 6.927s, Critical Path: 0.00s",
     "INFO: 0 processes.",
     "INFO: Build completed successfully, 0 total actions"
    ],
@@ -543,7 +545,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 6.885s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.786s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -583,7 +585,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.062s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.760s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -621,7 +623,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.118s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 6.723s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -657,15 +659,15 @@
     "Analyzing: target //e_analysis_test:x (2 packages loaded, 1 target configured)",
     "Analyzing: target //e_analysis_test:x (2 packages loaded, 1 target configured)",
     "",
-    "Analyzing: target //e_analysis_test:x (3 packages loaded, 2 targets configured)",
+    "Analyzing: target //e_analysis_test:x (4 packages loaded, 2 targets configured)",
     "",
-    "Analyzing: target //e_analysis_test:x (62 packages loaded, 7 targets configured)",
+    "Analyzing: target //e_analysis_test:x (55 packages loaded, 2 targets configured)",
     "",
     "INFO: Analyzed target //e_analysis_test:x (80 packages loaded, 834 targets configured).",
     "INFO: Found 1 test target...",
     "Target //e_analysis_test:x up-to-date:",
     "  bazel-bin/e_analysis_test/x.sh",
-    "INFO: Elapsed time: 9.247s, Critical Path: 0.09s",
+    "INFO: Elapsed time: 9.356s, Critical Path: 0.09s",
     "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
     "INFO: Build completed successfully, 7 total actions"
    ],
@@ -711,7 +713,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_and_then_kw:x': error loading package 'e_and_then_kw': initialization of module 'e_and_then_kw/defs.bzl' failed",
     "ERROR: error loading package 'e_and_then_kw': initialization of module 'e_and_then_kw/defs.bzl' failed",
-    "INFO: Elapsed time: 6.380s",
+    "INFO: Elapsed time: 6.189s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -757,7 +759,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_and_then_noarg:x': error loading package 'e_and_then_noarg': initialization of module 'e_and_then_noarg/defs.bzl' failed",
     "ERROR: error loading package 'e_and_then_noarg': initialization of module 'e_and_then_noarg/defs.bzl' failed",
-    "INFO: Elapsed time: 6.606s",
+    "INFO: Elapsed time: 6.364s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -803,7 +805,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_and_then_two:x': error loading package 'e_and_then_two': initialization of module 'e_and_then_two/defs.bzl' failed",
     "ERROR: error loading package 'e_and_then_two': initialization of module 'e_and_then_two/defs.bzl' failed",
-    "INFO: Elapsed time: 6.555s",
+    "INFO: Elapsed time: 6.334s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -846,7 +848,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_bad_arg:x': error loading package 'e_bad_arg': initialization of module 'e_bad_arg/defs.bzl' failed",
     "ERROR: error loading package 'e_bad_arg': initialization of module 'e_bad_arg/defs.bzl' failed",
-    "INFO: Elapsed time: 6.334s",
+    "INFO: Elapsed time: 6.223s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -892,13 +894,55 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_double_exec:x': error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed",
     "ERROR: error loading package 'e_double_exec': initialization of module 'e_double_exec/defs.bzl' failed",
-    "INFO: Elapsed time: 6.429s",
+    "INFO: Elapsed time: 6.470s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
    "stdout": "",
    "targets": [
     "//e_double_exec:x"
+   ]
+  },
+  "e_exec_none": {
+   "command": "build",
+   "exit": 1,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:p"
+   ],
+   "outputs": {},
+   "stderr": [
+    {
+     "lines": [
+      "Error in label: invalid composed transition for `cfg`: can't compose two exec transitions (composed at <WS>/e_exec_none/defs.bzl:4:90)"
+     ],
+     "pattern": "Error|ERROR: .*BUILD|compose"
+    }
+   ],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/e_exec_none/defs.bzl\", line 4, column 61, in <toplevel>",
+    "\t\tr = rule(implementation = _impl, attrs = {\"tool\": attr.label(cfg = config.exec().and_then(config.none()))})",
+    "Error in label: invalid composed transition for `cfg`: can't compose two exec transitions (composed at <WS>/e_exec_none/defs.bzl:4:90)",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_exec_none:x': error loading package 'e_exec_none': initialization of module 'e_exec_none/defs.bzl' failed",
+    "ERROR: error loading package 'e_exec_none': initialization of module 'e_exec_none/defs.bzl' failed",
+    "INFO: Elapsed time: 6.526s",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "stdout": "",
+   "targets": [
+    "//e_exec_none:x"
    ]
   },
   "e_none": {
@@ -931,7 +975,7 @@
     "INFO: Analyzed target //e_none:x (3 packages loaded, 3 targets configured).",
     "INFO: Found 1 target...",
     "Target //e_none:x up-to-date (nothing to build)",
-    "INFO: Elapsed time: 6.844s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.732s, Critical Path: 0.02s",
     "INFO: 1 process: 1 internal.",
     "INFO: Build completed successfully, 1 total action"
    ],
@@ -974,7 +1018,7 @@
     "WARNING: Target pattern parsing failed.",
     "ERROR: Skipping '//e_rule_exec:x': error loading package 'e_rule_exec': initialization of module 'e_rule_exec/defs.bzl' failed",
     "ERROR: error loading package 'e_rule_exec': initialization of module 'e_rule_exec/defs.bzl' failed",
-    "INFO: Elapsed time: 6.637s",
+    "INFO: Elapsed time: 6.406s",
     "INFO: 0 processes.",
     "ERROR: Build did NOT complete successfully"
    ],
@@ -1012,7 +1056,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.797s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 8.128s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1049,7 +1093,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec_copt_patch up-to-date:",
     "  bazel-out/p-opt-exec-ST-cecf67c2a108/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.057s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.111s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1156,7 +1200,7 @@
     "INFO: Found 1 target...",
     "Target //exec_flag:after up-to-date:",
     "  bazel-out/p-opt-exec-ST-e4ffe5837341/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.076s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.981s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1194,7 +1238,7 @@
     "INFO: Found 1 target...",
     "Target //exec_flag:before up-to-date:",
     "  bazel-out/p-opt-exec-ST-487e1aff4751/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.094s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.707s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1365,13 +1409,88 @@
     "INFO: Found 1 target...",
     "Target //t:exec_group_patch up-to-date:",
     "  bazel-out/p-dbg-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.153s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.118s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
    "stdout": "",
    "targets": [
     "//t:exec_group_patch"
+   ]
+  },
+  "exec_noop_last_platform_flags": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:pf",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "k8-fastbuild/bin/t/tool.txt": "mode=fastbuild\nbin=bazel-out/k8-fastbuild/bin\nselected=default-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //nt:setting (2 packages loaded, 1 target configured)",
+    "Analyzing: target //nt:setting (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //nt:setting (7 packages loaded, 14 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //nt:setting up-to-date:",
+    "  bazel-bin/t/tool.txt",
+    "INFO: Elapsed time: 6.893s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//nt:setting"
+   ]
+  },
+  "exec_other_platform_host_flags": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:p",
+    "--host_platform=//:pf",
+    "--extra_execution_platforms=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec-ST-8156ea972707/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-8156ea972707/bin\nselected=opt-branch\ndefine_a=unset\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 15 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec-ST-8156ea972707/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.645s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
    ]
   },
   "exec_patch": {
@@ -1393,6 +1512,7 @@
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
     "Loading: ",
     "Loading: 0 packages loaded",
     "Analyzing: target //t:exec_patch (2 packages loaded, 1 target configured)",
@@ -1402,7 +1522,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec_patch up-to-date:",
     "  bazel-out/p-dbg-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 6.937s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.206s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1439,7 +1559,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec_patch_fastbuild up-to-date:",
     "  bazel-out/p-fastbuild-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.078s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 7.050s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1475,7 +1595,7 @@
     "",
     "INFO: Analyzed 3 targets (6 packages loaded, 26 targets configured).",
     "INFO: Found 3 targets...",
-    "INFO: Elapsed time: 7.135s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 6.912s, Critical Path: 0.02s",
     "INFO: 3 processes: 3 internal.",
     "INFO: Build completed successfully, 3 total actions"
    ],
@@ -1514,13 +1634,87 @@
     "INFO: Found 1 target...",
     "Target //plat:x up-to-date:",
     "  bazel-out/pf-fastbuild-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.020s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.140s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
    "stdout": "",
    "targets": [
     "//plat:x"
+   ]
+  },
+  "exec_top_platform_define": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:pt_define",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec-ST-796a0b6d8c42/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-796a0b6d8c42/bin\nselected=opt-branch\ndefine_a=from-platform\nplain=plain-default\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (2 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec-ST-796a0b6d8c42/bin/t/tool.txt",
+    "INFO: Elapsed time: 7.069s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
+   ]
+  },
+  "exec_top_platform_flag": {
+   "command": "build",
+   "exit": 0,
+   "flags": [
+    "--platforms=//:pt_flag",
+    "--host_platform=//:p"
+   ],
+   "outputs": {
+    "p-opt-exec-ST-d6691791f74e/bin/t/tool.txt": "mode=opt\nbin=bazel-out/p-opt-exec-ST-d6691791f74e/bin\nselected=opt-branch\ndefine_a=unset\nplain=from-platform\nkept=kept-default\npatched=patched-default\nuniversal=universal-default\ntarget=target-default\nsub=x-default\nsubtle=y-default\n"
+   },
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Computing main repo mapping: ",
+    "Loading: ",
+    "Loading: 0 packages loaded",
+    "Analyzing: target //t:exec (3 packages loaded, 1 target configured)",
+    "Analyzing: target //t:exec (3 packages loaded, 1 target configured)",
+    "",
+    "INFO: Analyzed target //t:exec (5 packages loaded, 13 targets configured).",
+    "INFO: Found 1 target...",
+    "Target //t:exec up-to-date:",
+    "  bazel-out/p-opt-exec-ST-d6691791f74e/bin/t/tool.txt",
+    "INFO: Elapsed time: 6.794s, Critical Path: 0.02s",
+    "INFO: 2 processes: 2 internal.",
+    "INFO: Build completed successfully, 2 total actions"
+   ],
+   "stdout": "",
+   "targets": [
+    "//t:exec"
    ]
   },
   "ff_composed": {
@@ -1543,7 +1737,6 @@
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
     "Computing main repo mapping: ",
-    "Computing main repo mapping: ",
     "Loading: ",
     "Loading: 0 packages loaded",
     "Analyzing: 2 targets (2 packages loaded, 1 target configured)",
@@ -1551,7 +1744,7 @@
     "",
     "INFO: Analyzed 2 targets (4 packages loaded, 5 targets configured).",
     "INFO: Found 2 targets...",
-    "INFO: Elapsed time: 7.812s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.945s, Critical Path: 0.02s",
     "INFO: 3 processes: 3 internal.",
     "INFO: Build completed successfully, 3 total actions"
    ],
@@ -1594,7 +1787,7 @@
     "INFO: Found 1 target...",
     "Target //ff:set up-to-date:",
     "  bazel-bin/ff/set.ff.txt",
-    "INFO: Elapsed time: 6.892s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.910s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1638,7 +1831,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.155s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.883s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1681,7 +1874,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.184s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.938s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1718,7 +1911,7 @@
     "INFO: Found 1 target...",
     "Target //t:patch_exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.080s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 6.883s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1764,7 +1957,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.083s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.020s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1812,7 +2005,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.126s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.652s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1872,7 +2065,7 @@
     "DEBUG: <WS>/t/defs.bzl:67:10: split_chain split keys [\"a\", \"b\"]",
     "INFO: Analyzed 12 targets (6 packages loaded, 103 targets configured).",
     "INFO: Found 12 targets...",
-    "INFO: Elapsed time: 7.078s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.745s, Critical Path: 0.02s",
     "INFO: 11 processes: 11 internal.",
     "INFO: Build completed successfully, 11 total actions"
    ],
@@ -1943,7 +2136,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.164s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.871s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -1989,7 +2182,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.097s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.935s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2034,7 +2227,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.034s, Critical Path: 0.04s",
+    "INFO: Elapsed time: 6.694s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2079,7 +2272,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.038s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.878s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2150,7 +2343,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.276s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.989s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2195,7 +2388,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.087s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.841s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2240,7 +2433,7 @@
     "INFO: Found 1 target...",
     "Target //t:exec_patch up-to-date:",
     "  bazel-out/p-dbg-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.059s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.929s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2284,13 +2477,33 @@
     "INFO: Found 1 target...",
     "Target //t:exec up-to-date:",
     "  bazel-out/p-opt-exec/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.111s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.717s, Critical Path: 0.02s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
    "stdout": "",
    "targets": [
     "//t:exec"
+   ]
+  },
+  "query_none_deps": {
+   "command": "query",
+   "exit": 0,
+   "flags": [],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    "Loading: 0 packages loaded"
+   ],
+   "stdout": "//none_dep:a\n//none_dep:b\n//none_dep:x\n",
+   "targets": [
+    "deps(//none_dep:x)"
    ]
   },
   "query_notool_deps_chain": {
@@ -2362,6 +2575,29 @@
     "deps(//t:exec_patch)"
    ]
   },
+  "query_notool_none_deps": {
+   "command": "query",
+   "exit": 0,
+   "flags": [
+    "--notool_deps"
+   ],
+   "outputs": {},
+   "stderr": [],
+   "stderr_full": [
+    "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    " no actions running",
+    "Loading: 0 packages loaded"
+   ],
+   "stdout": "//none_dep:b\n//none_dep:x\n",
+   "targets": [
+    "deps(//none_dep:x)"
+   ]
+  },
   "query_tool_deps_exec_patch": {
    "command": "query",
    "exit": 0,
@@ -2370,7 +2606,6 @@
    "stderr": [],
    "stderr_full": [
     "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.",
-    " no actions running",
     " no actions running",
     " no actions running",
     " no actions running",
@@ -2422,7 +2657,7 @@
     "INFO: Analyzed target //repr:x (2 packages loaded, 2 targets configured).",
     "INFO: Found 1 target...",
     "Target //repr:x up-to-date (nothing to build)",
-    "INFO: Elapsed time: 6.903s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 6.835s, Critical Path: 0.02s",
     "INFO: 1 process: 1 internal.",
     "INFO: Build completed successfully, 1 total action"
    ],
@@ -2469,7 +2704,7 @@
     "Target //t:split_chain up-to-date:",
     "  bazel-out/k8-dbg-ST-8345e82cad25/bin/t/tool.txt",
     "  bazel-out/k8-fastbuild-ST-e12864e020d8/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.068s, Critical Path: 0.03s",
+    "INFO: Elapsed time: 7.117s, Critical Path: 0.03s",
     "INFO: 3 processes: 3 internal.",
     "INFO: Build completed successfully, 3 total actions"
    ],
@@ -2506,7 +2741,7 @@
     "INFO: Found 1 target...",
     "Target //t:target_patch up-to-date:",
     "  bazel-out/k8-dbg/bin/t/tool.txt",
-    "INFO: Elapsed time: 7.141s, Critical Path: 0.02s",
+    "INFO: Elapsed time: 7.091s, Critical Path: 0.03s",
     "INFO: 2 processes: 2 internal.",
     "INFO: Build completed successfully, 2 total actions"
    ],
@@ -2585,5 +2820,5 @@
  },
  "elf_sha256": "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c",
  "script": "tests/fixtures/exec_and_then/capture.py",
- "script_sha256": "3a8d72a87596e37f9a71e2fb3fe8a5ebdedd4b9af3715e4ec50558b005d490d6"
+ "script_sha256": "565db85db0fc3f276829fdc88398598f17b2c92ed1eacd936c77ca6e7647a740"
 }

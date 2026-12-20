@@ -1,0 +1,7 @@
+load(":defs.bzl", "setting")
+
+setting(
+    name = "setting",
+    build_setting_default = "",
+    tool = "//t:tool",
+)
