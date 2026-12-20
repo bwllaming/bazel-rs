@@ -463,6 +463,11 @@ fn unregister(installed: &Installed) {
         .take()
     {
         let _ = fs::remove_file(&path);
+        // Released explicitly: closing alone leaves the lock held while a
+        // child process forked meanwhile still has the descriptor (until it
+        // execs), and the registration would look live
+        // (crate::action::HeldLock, docs/CACHE_GC.md).
+        let _ = fs2::FileExt::unlock(&file);
         drop(file);
     }
 }
@@ -1356,9 +1361,12 @@ fn collect_at_end(installed: &Installed) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    if held.is_none() {
+    let Some(held) = held else {
         return;
-    }
+    };
+    // Released explicitly (see unregister): a child forked meanwhile would
+    // otherwise keep our shared lock and the exclusive try below fail.
+    let _ = fs2::FileExt::unlock(&held);
     drop(held);
     // This command uses nothing any more: it is no live command of the
     // collection.
@@ -1718,6 +1726,9 @@ mod tests {
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[1].pid, Some(std::process::id()));
         assert_eq!((commands[1].start, commands[1].resolution), (3000, 0));
+        // As unregister does: an explicit release (a child another test
+        // thread forks meanwhile shares the descriptor until it execs).
+        fs2::FileExt::unlock(&file).unwrap();
         drop(file);
         assert!(path.exists());
         assert_eq!(live_commands(cache.path(), Listing::Admitted), vec![first]);
