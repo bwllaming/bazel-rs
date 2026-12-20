@@ -402,7 +402,12 @@ command relies on until it ends, per category:
   check takes the existing locked path, which creates it). Marking and
   validating are thereby atomic with respect to a collector that holds the
   lock exclusively while it re-reads the mark and renames the entry. Linux
-  only (elsewhere there is no concurrent collection).
+  only (elsewhere there is no concurrent collection). Both checks release
+  the entry lock explicitly (`flock(LOCK_UN)`, crate::action's `HeldLock`)
+  before closing it: a child process that another thread forked meanwhile
+  holds an inherited copy of the descriptor until its exec, and a close
+  alone left the lock held through that copy, so the next check of the key
+  found it busy (the shared check skipped) or waited for it.
 * **Symlink outputs key their producer.** An `actions.symlink` output's
   link text is its target's absolute path — for a generated target, the
   producer's entry (`actions/<key>/outputs/...`). The symlink action's key

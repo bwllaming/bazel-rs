@@ -8490,6 +8490,21 @@ fn ensure_cache(cache_root: &Path) -> Result<Arc<CacheDirectories>, String> {
 }
 
 /// Open (creating it) an action's lock file, never through a symlink.
+/// A held advisory lock (flock), released explicitly when dropped. Closing
+/// the descriptor alone does not release it while another descriptor of the
+/// same open file description exists: a child process that another thread
+/// forks meanwhile inherits a copy (close-on-exec closes it only at the
+/// child's exec, which load can delay) and keeps the lock held until then,
+/// so a concurrent check of the same key finds it busy (the shared check
+/// skipped, an exclusive lock waiting).
+struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 fn open_lock(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     crate::fd_budget::retry(|| {
@@ -9845,7 +9860,7 @@ fn execute_with_remote_inner(
             false,
             &stay_remote,
         );
-        drop(shared_lock);
+        drop(HeldLock(shared_lock));
         if let Some((listings, false)) = valid {
             count_check(3, &mut clock);
             CHECKS[4].fetch_add(1, Ordering::Relaxed);
@@ -9880,8 +9895,9 @@ fn execute_with_remote_inner(
         ));
     };
     FileExt::lock_exclusive(&lock).map_err(|e| io_error("cannot lock", &lock_path, e))?;
+    // Released on every success/error path ([`HeldLock`]).
+    let _lock = HeldLock(lock);
     count_check(2, &mut clock);
-    // File drop releases the advisory lock on every success/error path.
     if let Some((listings, _)) = cache_valid(
         &cached,
         key,
@@ -13553,7 +13569,11 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert!(stamps.exists());
         // The unlocked check found the stamps missing, the locked one
         // wrote them: two walks (one elsewhere: only Linux has the
-        // unlocked check, for concurrent collections).
+        // unlocked check, for concurrent collections). The previous
+        // check's lock is released explicitly ([`HeldLock`]): a child
+        // process another test forks meanwhile cannot keep it busy and
+        // skip the unlocked check
+        // (checks_after_a_locked_check_take_the_shared_check_while_threads_spawn).
         assert_eq!(
             tree_walks(),
             walks + if cfg!(target_os = "linux") { 2 } else { 1 }
@@ -13623,6 +13643,81 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert!(execute(&fixture.cache(), &producer).unwrap().cache_hit);
         assert_eq!(tree_walks(), walks);
         crate::dir_stamps::SETTLE_ALL.with(|settle| settle.set(false));
+    }
+
+    /// An action lock is released when its holder drops it, although a
+    /// child process forked meanwhile still shares the descriptor's open
+    /// file description (a `dup` stands in for the inherited copy).
+    #[test]
+    fn held_locks_are_released_although_a_child_shares_the_descriptor() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("key.lock");
+        for explicit in [false, true] {
+            let lock = open_lock(&path).unwrap();
+            FileExt::lock_exclusive(&lock).unwrap();
+            let inherited = lock.try_clone().unwrap();
+            if explicit {
+                drop(HeldLock(lock));
+            } else {
+                drop(lock);
+            }
+            let other = File::open(&path).unwrap();
+            // Only the explicit release frees it while the copy is open.
+            assert_eq!(FileExt::try_lock_shared(&other).is_ok(), explicit);
+            drop(inherited);
+            drop(other);
+        }
+    }
+
+    /// The flake of [`published_trees_are_checked_by_their_directory_stamps`]:
+    /// while other threads spawn processes, a check right after a locked
+    /// one still takes the shared (unlocked) check, so a corrupt stamp
+    /// file costs exactly its two walks (before [`HeldLock`], the previous
+    /// check's exclusive lock, kept by a forked child's inherited
+    /// descriptor until its exec, made the shared check busy in about one
+    /// round of eight).
+    #[test]
+    fn checks_after_a_locked_check_take_the_shared_check_while_threads_spawn() {
+        use std::sync::atomic::AtomicBool;
+        let fixture = Fixture::new();
+        let mut producer = fixture.action();
+        producer.inputs.clear();
+        producer.outputs = vec!["out/tree".into()];
+        producer.extra.tree_outputs = BTreeSet::from([PathBuf::from("out/tree")]);
+        producer.command =
+            "mkdir -p out/tree/sub && printf a > out/tree/a && printf b > out/tree/sub/b".into();
+        let tree = execute(&fixture.cache(), &producer).unwrap().outputs[0].clone();
+        let stamps = tree
+            .ancestors()
+            .nth(3)
+            .unwrap()
+            .join(tree_stamps::FILE_NAME);
+        crate::dir_stamps::SETTLE_ALL.with(|settle| settle.set(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..2)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut counts = Vec::new();
+        for _ in 0..100 {
+            fs::write(&stamps, b"BZRSTSTP corrupt").unwrap();
+            let walks = tree_walks();
+            assert!(execute(&fixture.cache(), &producer).unwrap().cache_hit);
+            counts.push(tree_walks() - walks);
+        }
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        crate::dir_stamps::SETTLE_ALL.with(|settle| settle.set(false));
+        let expected = if cfg!(target_os = "linux") { 2 } else { 1 };
+        assert!(counts.iter().all(|&count| count == expected), "{counts:?}");
     }
 
     #[test]
