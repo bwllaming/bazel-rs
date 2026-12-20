@@ -2392,8 +2392,9 @@ cache), so they compare the two bazel-rs versions only.
   (QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor,
   NamedForkJoinPool with `asyncMode = false`), so an action readied by the
   one that just finished tends to run next on that thread. Hidden in
-  corpus-rerun4 by B98's failing downloads. **Improved (p10-ready-order,
-  docs/SCHEDULER.md):** two causes, measured with per-action timelines of
+  corpus-rerun4 by B98's failing downloads. **Improved on a branch, then
+  reverted before 0.5.25 (no gain on bwllaming/code's full build;
+  docs/SCHEDULER.md, p10-ready-order):** two causes, measured with per-action timelines of
   both tools. (1) The order: by chain length the next.js chain waited
   15.4 s in all behind longer chains of cheap hooks. Ready actions now go
   by an estimated chain time: per mnemonic the mean time its executed
