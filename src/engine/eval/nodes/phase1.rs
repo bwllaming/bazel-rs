@@ -16,6 +16,10 @@ use crate::engine::*;
 pub(crate) type ExecOf<'a, H> =
     dyn FnMut(&mut H, &Option<String>, ConfigId, bool) -> Result<ConfigId, String> + 'a;
 
+/// The error of a Phase1 step whose evaluator attempt stopped
+/// ([`Host::stopped`]); the attempt's result is discarded.
+const STOPPED: &str = "the evaluation stopped at a dependency that is not ready";
+
 pub(crate) trait Phase1: Host {
     fn resolve_rule_src(&self, rule: &Rule, text: &str) -> Result<Label, String> {
         if matches!(rule.kind, RuleKind::Custom)
@@ -477,7 +481,7 @@ pub(crate) trait Phase1: Host {
                 .custom
                 .as_ref()
                 .is_some_and(|custom| custom.schema.contains_key("license_kinds"));
-            let exec_edge = edges.iter().any(|edge| edge_is_tool(&rule, edge));
+            let exec_edge = edges.iter().any(|edge| edge_has_exec(&rule, edge));
             if matches!(rule.kind, RuleKind::Genrule)
                 || custom_exec
                 || (exec_edge && !has_license_kinds)
@@ -586,7 +590,15 @@ pub(crate) trait Phase1: Host {
                                  platform_flags: bool|
                                  -> Result<ConfigId, String> {
                                     if !uses_toolchains {
-                                        return Ok(from);
+                                        // No execution platform: no exec
+                                        // transition, but the chain's final
+                                        // options still get the platform's
+                                        // flags when this element is last.
+                                        return if platform_flags {
+                                            this.with_final_platform_flags(&rule, from)
+                                        } else {
+                                            Ok(from)
+                                        };
                                     }
                                     let context = match group.as_deref().filter(|group| {
                                     *group != crate::exec_groups::DEFAULT_EXEC_GROUP_NAME
@@ -2054,7 +2066,34 @@ pub(crate) trait Phase1: Host {
             baseline = crate::config_registry::with_platform(&baseline, platform);
             baseline = self.with_platform_flags(from, baseline)?;
         }
+        // The registry keeps the first name of an identity: never one an
+        // interrupted attempt computed.
+        if self.stopped() {
+            return Err(STOPPED.to_owned());
+        }
         self.intern_with_baseline(configuration, &baseline)
+    }
+
+    /// `config` with its target platform's `flags` merged, interned: a
+    /// composition's final options whose last configuration-changing
+    /// element changed nothing (BuildConfigurationKeyProducer still runs).
+    fn with_final_platform_flags(
+        &mut self,
+        rule: &Rule,
+        config: ConfigId,
+    ) -> Result<ConfigId, String> {
+        let configuration = self.configuration(config).as_ref().clone();
+        let flagged = self.with_platform_flags(config, configuration)?;
+        if flagged.id == config {
+            return Ok(config);
+        }
+        let target_scoped = self.target_scoped_flags(config)?;
+        if flagged.native.is_exec {
+            self.intern_exec_configuration(config, flagged, &target_scoped)
+        } else {
+            self.intern_derived(flagged, &target_scoped)
+        }
+        .map_err(|error| located(rule.location.as_deref(), error))
     }
 
     /// The exec transition of `config` for `platform` (an `ExecCfg`
@@ -2109,20 +2148,31 @@ pub(crate) trait Phase1: Host {
         {
             return Ok(configuration);
         }
+        // An evaluator attempt that stopped at a dependency not ready yet
+        // (the platform's package, its PlatformInfo) fails instead: a
+        // configuration or exec baseline without flags the platform may set
+        // must not be interned (the registry keeps an identity's first
+        // output directory name).
         let (_, actual) = self.static_alias_chain(&platform);
+        if self.stopped() {
+            return Err(STOPPED.to_owned());
+        }
         let may_set_flags = match self.target(&actual) {
             Ok(Target::Rule(rule)) if matches!(rule.kind, RuleKind::Native("platform")) => {
                 rule.native.as_ref().is_some_and(|native| {
                     !native.strings("flags").is_empty() || !native.labels("parents").is_empty()
                 })
             }
+            Err(_) if self.stopped() => return Err(STOPPED.to_owned()),
             _ => false,
         };
         if !may_set_flags {
             return Ok(configuration);
         }
-        let Ok(info) = self.platform_info(&platform, from) else {
-            return Ok(configuration);
+        let info = match self.platform_info(&platform, from) {
+            Ok(info) => info,
+            Err(_) if self.stopped() => return Err(STOPPED.to_owned()),
+            Err(_) => return Ok(configuration),
         };
         if info.flags.is_empty() {
             return Ok(configuration);
@@ -2182,6 +2232,8 @@ pub(crate) trait Phase1: Host {
             .keys()
             .cloned()
             .collect::<BTreeSet<_>>();
+        // Also the raw top-level options' (the exec baseline's source).
+        labels.extend(self.raw_top_configuration().starlark.keys().cloned());
         labels.extend(self.configuration(config).starlark.keys().cloned());
         // --incompatible_exclude_starlark_flags_from_exec_config: only the
         // flags explicitly scoped "universal" or "project", or (unless
@@ -2676,7 +2728,7 @@ pub(crate) trait Phase1: Host {
         for value in &retained {
             defs.push(crate::starlark_transitions::TransitionDef::of(value)?);
         }
-        let tool = elements.iter().any(crate::rule_declarations::Cfg::is_tool);
+        let tool = elements.iter().any(crate::rule_declarations::Cfg::has_exec);
         let unscoped = || {
             let configuration = self.configuration(config);
             defs.iter().find_map(|def| {

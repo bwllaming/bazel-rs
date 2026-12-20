@@ -266,7 +266,20 @@ through BuildConfigurationKeyProducer too, so the execution platform's
 flags are in it and are no difference: `--host_platform=//:pf` with
 `--copt` flags gives `pf-opt-exec` without an `ST-` hash
 (Phase1::intern_exec_configuration; tests/fixtures/exec_and_then
-`exec_platform_flags`, `exec_platform_flags_then_patch`).
+`exec_platform_flags`, `exec_platform_flags_then_patch`). That baseline
+starts from the raw top-level options (SkyframeExecutor.adjustForExec of
+BuildView.java:280's targetOptions), before the top-level platform's flags
+(`Configurations::raw_top_configuration`), and is mapped with the
+`--host_platform`'s flags first: a top-level platform's Starlark flag or
+`--define` that the exec transition keeps is a difference
+(`exec_top_platform_flag`, `exec_top_platform_define`), and so is a host
+platform's flag when another execution platform is chosen
+(`exec_other_platform_host_flags`, `p-opt-exec-ST-8156ea972707`). An
+evaluator attempt that stops at a platform lookup there (a dependency not
+ready) fails instead of reading "no flags" (`Host::stopped`), so no
+interrupted attempt interns a configuration under a name its baseline
+lacked the flags for (tests/exec_and_then.rs runs that case under eight
+restart seeds).
 
 ## Constraint matching
 

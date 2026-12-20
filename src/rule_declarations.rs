@@ -105,11 +105,23 @@ impl Cfg {
         }
     }
 
-    /// TransitionFactory.isTool: an exec transition, alone or composed.
+    /// TransitionFactory.isTool (Attribute.isToolDependency): an exec or
+    /// no-config transition (NoConfigTransition.Factory.isTool,
+    /// analysis/config/transitions/NoConfigTransition.java:96-99), alone or
+    /// composed (ComposingTransitionFactory.isTool).
     pub(crate) fn is_tool(&self) -> bool {
         match self {
-            Self::Exec(_) => true,
+            Self::Exec(_) | Self::NoConfig => true,
             Self::Composed(elements) => elements.iter().any(Self::is_tool),
+            _ => false,
+        }
+    }
+
+    /// Whether an exec transition is applied, alone or composed.
+    pub(crate) fn has_exec(&self) -> bool {
+        match self {
+            Self::Exec(_) => true,
+            Self::Composed(elements) => elements.iter().any(Self::has_exec),
             _ => false,
         }
     }

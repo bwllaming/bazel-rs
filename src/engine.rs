@@ -2304,9 +2304,10 @@ enum EdgeCfg {
     Starlark(String),
 }
 
-/// Whether `edge` applies an exec transition (TransitionFactory.isTool):
-/// an exec edge, or a Starlark-transition edge whose attribute's `cfg` is a
-/// composition with an exec element (`config.exec().and_then(t)`).
+/// Whether `edge` is a tool edge (TransitionFactory.isTool), as the cquery
+/// capture records it: an exec edge, or a Starlark-transition edge whose
+/// attribute's `cfg` is a composition with an exec or no-config element
+/// (`config.exec().and_then(t)`).
 fn edge_is_tool(rule: &Rule, edge: &Edge) -> bool {
     match &edge.cfg {
         EdgeCfg::Exec(_) => true,
@@ -2315,6 +2316,21 @@ fn edge_is_tool(rule: &Rule, edge: &Edge) -> bool {
             .as_ref()
             .and_then(|custom| custom.schema.get(attribute))
             .is_some_and(|spec| spec.declaration.cfg.is_tool()),
+        _ => false,
+    }
+}
+
+/// Whether `edge` applies an exec transition: an exec edge, or a
+/// Starlark-transition edge whose attribute's `cfg` composes one (which
+/// needs the rule's execution platform).
+fn edge_has_exec(rule: &Rule, edge: &Edge) -> bool {
+    match &edge.cfg {
+        EdgeCfg::Exec(_) => true,
+        EdgeCfg::Starlark(attribute) => rule
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.schema.get(attribute))
+            .is_some_and(|spec| spec.declaration.cfg.has_exec()),
         _ => false,
     }
 }
@@ -4598,7 +4614,9 @@ impl Engine {
     pub fn apply_top_platform_flags(&mut self) -> Result<(), String> {
         if let Some(configuration) = self.top_with_platform_flags()? {
             crate::config_registry::validate_top(&configuration)?;
+            let raw = Arc::clone(self.configurations.top_configuration());
             self.set_configuration(configuration);
+            self.configurations.set_raw_top(raw);
         }
         Ok(())
     }

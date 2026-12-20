@@ -48,6 +48,9 @@ pub(crate) trait Host {
     /// `configurations.get(config)`.
     fn configuration(&self, config: ConfigId) -> Arc<Configuration>;
     fn top_configuration(&self) -> Arc<Configuration>;
+    /// The top-level options before its platform's flags
+    /// (Configurations::raw_top_configuration).
+    fn raw_top_configuration(&self) -> Arc<Configuration>;
     /// The output path mnemonic of an interned configuration.
     fn configuration_mnemonic(&self, config: ConfigId) -> String;
     /// ConfigRegistry::exec_baseline_of.
@@ -71,6 +74,12 @@ pub(crate) trait Host {
     fn intern_no_config(&mut self) -> ConfigId;
     /// A cquery/aquery capture is on.
     fn cquery(&self) -> bool;
+    /// The evaluator's attempt stopped at a dependency that is not ready
+    /// (its result is discarded; the walk never stops): a lookup's error
+    /// then says nothing about the target.
+    fn stopped(&self) -> bool {
+        false
+    }
     /// The walk's capture (the evaluator does not support cquery in S1).
     fn cquery_capture(&mut self) -> Option<&mut cquery::Capture>;
     fn run_under(&self) -> Option<&RunUnderEdge>;

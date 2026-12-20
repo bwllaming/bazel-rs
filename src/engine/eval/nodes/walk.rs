@@ -89,6 +89,10 @@ impl Host for Walk<'_> {
         Arc::clone(self.engine.configurations.top_configuration())
     }
 
+    fn raw_top_configuration(&self) -> Arc<Configuration> {
+        Arc::clone(self.engine.configurations.raw_top_configuration())
+    }
+
     fn configuration_mnemonic(&self, config: ConfigId) -> String {
         self.engine.configurations.mnemonic(config).to_owned()
     }

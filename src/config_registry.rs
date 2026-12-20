@@ -237,10 +237,15 @@ pub struct Configurations {
     /// in it, and it is the baseline of every output path mnemonic
     /// (`diff_against_dynamic_baseline`, analysis/BuildView.java:280).
     top: ConfigId,
-    /// The baseline of exec configurations' mnemonics: `top` with the exec
-    /// transition applied for its `--host_platform` (SkyframeExecutor.adjustForExec,
-    /// skyframe/SkyframeExecutor.java:1525-1572; BaselineOptionsFunction,
-    /// skyframe/config/BaselineOptionsFunction.java:47-95).
+    /// The top-level options before the top-level platform's `flags` were
+    /// merged (Engine::apply_top_platform_flags), when they changed them:
+    /// the exec baseline's source.
+    raw_top: Option<Arc<Configuration>>,
+    /// The baseline of exec configurations' mnemonics: the raw top-level
+    /// options with the exec transition applied for their `--host_platform`
+    /// (SkyframeExecutor.adjustForExec, skyframe/SkyframeExecutor.java:1525-1572,
+    /// of BuildView.java:280's targetOptions, before any platform flags;
+    /// BaselineOptionsFunction, skyframe/config/BaselineOptionsFunction.java:47-95).
     exec_baseline: OnceLock<Arc<Configuration>>,
     /// The output path mnemonic of each configuration.
     mnemonics: BTreeMap<ConfigId, String>,
@@ -259,6 +264,7 @@ impl Configurations {
         let mut configurations = Self {
             by_id: BTreeMap::new(),
             top: id,
+            raw_top: None,
             exec_baseline: OnceLock::new(),
             mnemonics: BTreeMap::new(),
         };
@@ -307,6 +313,21 @@ impl Configurations {
     /// The top-level configuration.
     pub fn top_configuration(&self) -> &Arc<Configuration> {
         &self.by_id[&self.top]
+    }
+
+    /// Record the top-level options `raw` that the top-level platform's
+    /// `flags` turned into [`Self::top_configuration`] (before any exec
+    /// baseline is computed).
+    pub fn set_raw_top(&mut self, raw: Arc<Configuration>) {
+        self.raw_top = Some(raw);
+        self.exec_baseline = OnceLock::new();
+    }
+
+    /// The top-level options before the top-level platform's `flags`.
+    pub fn raw_top_configuration(&self) -> &Arc<Configuration> {
+        self.raw_top
+            .as_ref()
+            .unwrap_or_else(|| self.top_configuration())
     }
 
     /// An interned configuration. Every [`ConfigId`] handed out by this
@@ -386,7 +407,7 @@ impl Configurations {
     /// asks for it).
     pub fn exec_baseline(&self, target_scoped: &BTreeSet<Label>) -> &Arc<Configuration> {
         self.exec_baseline.get_or_init(|| {
-            let top = self.top_configuration();
+            let top = self.raw_top_configuration();
             Arc::new(exec_transition(
                 top,
                 top.native.host_platform.clone(),

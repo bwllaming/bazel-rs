@@ -488,6 +488,10 @@ impl Host for EvalHost<'_, '_> {
         &self.shared.repositories
     }
 
+    fn stopped(&self) -> bool {
+        self.missing.is_some()
+    }
+
     fn configuration(&self, config: ConfigId) -> Arc<Configuration> {
         Arc::clone(self.shared.configurations.lock().unwrap().get(config))
     }
@@ -499,6 +503,16 @@ impl Host for EvalHost<'_, '_> {
                 .lock()
                 .unwrap()
                 .top_configuration(),
+        )
+    }
+
+    fn raw_top_configuration(&self) -> Arc<Configuration> {
+        Arc::clone(
+            self.shared
+                .configurations
+                .lock()
+                .unwrap()
+                .raw_top_configuration(),
         )
     }
 
@@ -1839,7 +1853,7 @@ pub(crate) fn exec_edges(rule: &Rule, edges: &[super::super::super::Edge]) -> bo
         || (!license_kinds
             && edges
                 .iter()
-                .any(|edge| crate::engine::edge_is_tool(rule, edge)))
+                .any(|edge| crate::engine::edge_has_exec(rule, edge)))
 }
 
 /// The evaluator's loading services for a registration pattern expansion.

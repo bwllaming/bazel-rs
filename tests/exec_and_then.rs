@@ -140,10 +140,20 @@ const GAPS: &[(&str, &str)] = &[(
 const CRASH_MESSAGE: &str = "genuine Bazel 9.3.1 cannot apply it (it crashes: VerifyException: No scope info available for Starlark flag)";
 
 fn run(workspace: &Path, cache: &Path, case: &serde_json::Value) -> Output {
+    run_with(workspace, cache, case, &[])
+}
+
+fn run_with(
+    workspace: &Path,
+    cache: &Path,
+    case: &serde_json::Value,
+    env: &[(&str, &str)],
+) -> Output {
     let command = case["command"].as_str().unwrap();
     Command::new(env!("CARGO_BIN_EXE_bazel-rs"))
         .current_dir(workspace)
         .env_clear()
+        .envs(env.iter().copied())
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", workspace.join("home"))
         .env("TMPDIR", workspace.join("tmp"))
@@ -282,4 +292,71 @@ fn compositions_and_propagation_match_genuine() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The outputs of a `build` case (`label\tpath` result lines) by their
+/// path below `bazel-out`.
+fn built_outputs(stdout: &str) -> BTreeMap<String, String> {
+    let mut actual = BTreeMap::new();
+    for line in stdout.lines() {
+        let Some((_, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some((_, relative)) = path.split_once("bazel-out/") {
+            actual.insert(relative.to_owned(), content);
+        }
+    }
+    actual
+}
+
+/// An exec configuration's output directory name comes from its baseline,
+/// mapped with the host platform's flags (another platform's package, not
+/// loaded yet): an evaluator attempt that stops at that lookup must not
+/// intern the configuration under a name computed without them (the
+/// registry keeps an identity's first name). Each seed of the restart hook
+/// abandons other attempts (before the fix, seed 1 among others named it
+/// `p-opt-exec`).
+#[test]
+fn exec_baseline_names_survive_evaluator_restarts() {
+    let reference: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture().join("reference_receipt.json")).unwrap(),
+    )
+    .unwrap();
+    let case = &reference["cases"]["exec_other_platform_host_flags"];
+    let expected: BTreeMap<String, String> = case["outputs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(path, content)| (path.clone(), content.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(expected.keys().all(|path| path.contains("-exec-ST-")));
+    let temp = tempfile::tempdir_in(test_temp::root()).unwrap();
+    let workspace = temp.path().join("ws");
+    copy(&fixture().join("workspace"), &workspace);
+    for directory in ["home", "tmp"] {
+        fs::create_dir(workspace.join(directory)).unwrap();
+    }
+    for seed in 1..=8 {
+        let cache = temp.path().join(format!("cache-{seed}"));
+        let seed = seed.to_string();
+        let output = run_with(
+            &workspace,
+            &cache,
+            case,
+            &[("BAZEL_RS_EVAL_RESTARTS", &seed)],
+        );
+        assert!(
+            output.status.success(),
+            "seed {seed}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            built_outputs(&String::from_utf8_lossy(&output.stdout)),
+            expected,
+            "seed {seed}"
+        );
+    }
 }

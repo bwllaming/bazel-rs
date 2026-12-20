@@ -516,11 +516,16 @@ transition after all of them). The platform's `flags` (docs/PLATFORMS.md)
 merge once, over the composition's final options
 (BuildConfigurationKeyProducer runs after the whole ComposingTransition),
 also for rule(parent=...) chains: an element after an exec transition
-reads the exec configuration without the execution platform's flags.
+reads the exec configuration without the execution platform's flags, and
+a chain whose last exec element is a no-op (a rule without toolchain
+resolution, such as a build setting: no execution platform) still gets
+the final options' platform flags (`exec_noop_last_platform_flags`).
 `cquery --output=transitions` names a composition `(FIRST + SECOND)`,
 folded from the left; such an attribute is a tool dependency
 (ComposingTransitionFactory.isTool: `query --notool_deps` drops its
-edges). A composition containing
+edges), as is a `config.none()` one (NoConfigTransition.Factory.isTool),
+so `config.exec().and_then(config.none())` is `can't compose two exec
+transitions` too. A composition containing
 `config_common.config_feature_flag_transition` adds its allowlist
 attributes like the transition alone. Genuine 9.3.1 crashes
 (`VerifyException: No scope info available for Starlark flag`, exit 37)
@@ -552,7 +557,7 @@ the option changes nothing. Not modelled: genuine converts a label of an
 unknown repository at parse time and fails at the first exec transition
 (`OptionsParsingError ... builtin_exec_platforms.bzl:461`); bazel-rs fails at
 parse time. Genuine capture: `tests/fixtures/exec_and_then/` (capture.py,
-workspace, reference_receipt.json: 63 cases, outputs below `bazel-out`,
+workspace, reference_receipt.json: 70 cases, outputs below `bazel-out`,
 `cquery` and its transitions output, the errors), replayed by
 `tests/exec_and_then.rs`. Ported from Otter-man/bazel-rs `ultimate-build`
 bfb2f3d9, generalized.
