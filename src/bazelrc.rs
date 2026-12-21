@@ -988,6 +988,10 @@ pub struct StartupState {
     /// `--[no]batch` (the last value wins, rc files included): bazel-rs
     /// never runs a server, so only the console changes ([`BATCH_JVM_WARNING`]).
     pub batch: bool,
+    /// `--[no]block_for_lock` (StartupOptions, startup_options.cc; the last
+    /// value wins, rc files included; default true): whether a command
+    /// waits for the output base lock another command holds, or exits 9.
+    pub block_for_lock: bool,
     /// `--[no]autodetect_server_javabase` (StartupOptions,
     /// startup_options.cc:75, 129-130; the last value wins, rc files
     /// included; default true): whether the client looks for a system JDK,
@@ -1009,6 +1013,7 @@ impl Default for StartupState {
             ignore_all_rc_files: false,
             quiet: false,
             batch: false,
+            block_for_lock: true,
             autodetect_server_javabase: true,
             output_base: None,
             remote_repo_contents_cache: false,
@@ -1136,7 +1141,7 @@ fn process_startup_flags(
                 "unsupported startup option {arg:?} from rc file {file}:{line}; startup options are never silently ignored"
             ),
             None => format!(
-                "unsupported startup option {arg:?}; the native client models only --[no]system_rc, --[no]workspace_rc, --[no]home_rc, --ignore_all_rc_files, --[no]quiet, --[no]batch, --[no]experimental_remote_repo_contents_cache, --[no]windows_enable_symlinks, --[no]autodetect_server_javabase, --host_jvm_args, --bazelrc and --output_base"
+                "unsupported startup option {arg:?}; the native client models only --[no]system_rc, --[no]workspace_rc, --[no]home_rc, --ignore_all_rc_files, --[no]quiet, --[no]batch, --[no]block_for_lock, --[no]experimental_remote_repo_contents_cache, --[no]windows_enable_symlinks, --[no]autodetect_server_javabase, --host_jvm_args, --bazelrc and --output_base"
             ),
         };
         if check_valid_nullary(arg)? {
@@ -1151,6 +1156,9 @@ fn process_startup_flags(
                 // StartupOptions.batch (startup_options.cc:120): no server
                 // either way natively; the console differs (BATCH_JVM_WARNING).
                 "batch" => state.batch = enabled,
+                // blaze.cc:95-102: the output base lock is waited for, or
+                // with --noblock_for_lock the client exits at once.
+                "block_for_lock" => state.block_for_lock = enabled,
                 "experimental_remote_repo_contents_cache" => {
                     state.remote_repo_contents_cache = enabled;
                 }

@@ -624,8 +624,11 @@ fn a_collection_while_another_command_runs_keeps_what_it_uses() {
         assert!(waited.elapsed().as_secs() < 60, "//:a was never marked");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // The collecting command runs in another workspace of the cache (the
+    // commands of one workspace run one at a time; docs/COMMANDS.md).
+    fixture.workspace("ws2");
     let stderr = fixture.build(
-        "ws",
+        "ws2",
         &["//:b"],
         &[
             "--experimental_disk_cache_gc_idle_delay=0",

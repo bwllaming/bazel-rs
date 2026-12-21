@@ -720,8 +720,10 @@ fn run() -> Result<(), String> {
             &exec_log_options,
         );
     }
-    // The output base lock, shared (docs/COMMANDS.md): a running `clean`
-    // of this workspace is waited for, and `clean` waits for this command.
+    // The output base lock, exclusive like Bazel's client (blaze.cc:95-102,
+    // docs/COMMANDS.md): one command per workspace at a time; another one
+    // (a build, a query, `clean`) waits for it, or exits with
+    // --noblock_for_lock.
     hold_output_base_lock(&cache, &root, &command);
     // The persistent file-digest memo of this cache (crate::digest_memo),
     // saved by `digest_memo::finish` when the command ends.
@@ -6469,6 +6471,7 @@ fn evaluate_rc(
             }
         };
     bazel_rs::ui::set_quiet(startup.quiet);
+    BLOCK_FOR_LOCK.store(startup.block_for_lock, std::sync::atomic::Ordering::Relaxed);
     bazel_rs::remote_repo_cache::set_requested(startup.remote_repo_contents_cache);
     if let Some(path) = startup.output_base {
         bazel_rs::worktree::install_output_base(cwd, &path)?;
@@ -7040,29 +7043,47 @@ fn fetch_repositories(
 }
 
 /// The output base lock of this process (bazel_rs::output_base), held
-/// until the process exits.
+/// until the process exits or execs (`run`'s program, a re-execution: the
+/// descriptor closes on exec and the lock goes with it, as Bazel's client
+/// releases it before running the program).
 static OUTPUT_BASE_LOCK: std::sync::OnceLock<bazel_rs::output_base::Lock> =
     std::sync::OnceLock::new();
 
+/// `--[no]block_for_lock` of this command (bazelrc::StartupState).
+static BLOCK_FOR_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// Hold the output base lock of `root`'s state directory in `cache`
-/// shared for the rest of the process. Best effort: a state directory
-/// that cannot hold a lock file (a read-only cache) runs unlocked, and so
-/// does a command on a cache that does not exist yet — it must create
-/// nothing when it fails before writing (a `clean` meanwhile finds nothing
-/// to delete).
+/// exclusively for the rest of the process, as Bazel's client holds its
+/// output base lock for a command (blaze.cc:95-102, AcquireLock in
+/// blaze_util_posix.cc): two commands of one workspace never run at once
+/// (Bazel's server runs one command at a time; an editor's queries queue
+/// instead of loading the workspace side by side). A waiting command says
+/// who holds it (`Another command holds the output base lock: …`, then
+/// `Waiting for it to complete...`); with `--noblock_for_lock` it exits 9.
+/// Best effort otherwise: a state directory that cannot hold a lock file
+/// (a read-only cache) runs unlocked, and so does a command on a cache
+/// that does not exist yet — it must create nothing when it fails before
+/// writing (a `clean` meanwhile finds nothing to delete).
 fn hold_output_base_lock(cache: &Path, root: &Path, command: &str) {
     let state = bazel_rs::worktree::output_base_for(cache, root);
     if !cache.is_dir() && !state.is_dir() {
         return;
     }
-    if let Ok(lock) = bazel_rs::output_base::acquire(
+    match bazel_rs::output_base::acquire(
         &state,
-        bazel_rs::output_base::LockMode::Shared,
+        bazel_rs::output_base::LockMode::Exclusive,
         command,
-        true,
+        BLOCK_FOR_LOCK.load(std::sync::atomic::Ordering::Relaxed),
         &mut |line| bazel_rs::ui::note(line),
     ) {
-        let _ = OUTPUT_BASE_LOCK.set(lock);
+        Ok(lock) => {
+            let _ = OUTPUT_BASE_LOCK.set(lock);
+        }
+        Err(bazel_rs::output_base::LockError::Held) => fail_with(
+            9,
+            "Exiting because the output base lock is held and --noblock_for_lock was given.",
+        ),
+        Err(bazel_rs::output_base::LockError::Io(_)) => {}
     }
 }
 
@@ -7165,7 +7186,7 @@ fn clean_command(
         &state,
         bazel_rs::output_base::LockMode::Exclusive,
         "clean",
-        true,
+        BLOCK_FOR_LOCK.load(std::sync::atomic::Ordering::Relaxed),
         &mut |line| bazel_rs::ui::note(line),
     ) {
         Ok(lock) => lock,

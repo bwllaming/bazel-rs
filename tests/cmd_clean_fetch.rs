@@ -135,6 +135,16 @@ impl Workspace {
     }
 
     fn run_startup(&self, startup: &[&str], arguments: &[&str]) -> Output {
+        let output = self.command_startup(startup, arguments).output().unwrap();
+        assert_ne!(output.status.code(), Some(124), "CLI timed out");
+        output
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        self.command_startup(&[], arguments)
+    }
+
+    fn command_startup(&self, startup: &[&str], arguments: &[&str]) -> Command {
         let registry = format!(
             "--registry=file://{}/tests/fixtures/builtin_modules/registry",
             manifest().display()
@@ -151,16 +161,13 @@ impl Workspace {
         if matches!(arguments.first(), Some(&"fetch" | &"build")) {
             command.arg(&registry);
         }
-        let output = command
+        command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.home)
             .env("BAZEL_RS_MAX_MEMORY_MB", "4096")
-            .current_dir(&self.root)
-            .output()
-            .unwrap();
-        assert_ne!(output.status.code(), Some(124), "CLI timed out");
-        output
+            .current_dir(&self.root);
+        command
     }
 
     /// The state directory (the native output base) of the workspace:
@@ -457,6 +464,74 @@ fn clean_waits_for_the_output_base_lock() {
         stderr.contains("Another command holds the output base lock: \n")
             && stderr.contains("Waiting for it to complete..."),
         "{stderr}"
+    );
+}
+
+/// The commands of one workspace run one at a time, as Bazel's client
+/// holds its output base lock for a command (blaze.cc:95-102): a query
+/// started during a build waits for it (saying who holds the lock), and
+/// with `--noblock_for_lock` exits 9 at once.
+#[test]
+fn commands_of_one_workspace_run_one_at_a_time() {
+    let workspace = Workspace::new(&[
+        ("MODULE.bazel", "module(name = \"m\")\n".to_owned()),
+        (
+            "pkg/BUILD",
+            "genrule(name = \"slow\", outs = [\"slow.txt\"], cmd = \"sleep 4; echo slow > $@\")\n"
+                .to_owned(),
+        ),
+    ]);
+    // Creates the cache (a command on a cache that does not exist yet takes
+    // no lock).
+    assert!(workspace.run(&["query", "//pkg:all"]).status.success());
+    let mut build = workspace
+        .command(&[
+            "build",
+            "--experimental-builtin-modules=false",
+            "//pkg:slow",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The build holds the lock (its owner line is written once it does).
+    let lock = workspace.state().join("lock");
+    let waited = std::time::Instant::now();
+    while !fs::read_to_string(&lock).is_ok_and(|owner| owner.contains("owner=build")) {
+        assert!(
+            waited.elapsed() < Duration::from_secs(60),
+            "the build never took the lock"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let refused = workspace.run_startup(&["--noblock_for_lock"], &["query", "//pkg:all"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(9), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Exiting because the output base lock is held and --noblock_for_lock was given."
+        ),
+        "{stderr}"
+    );
+    let queried = workspace.run(&["query", "//pkg:all"]);
+    let stderr = String::from_utf8_lossy(&queried.stderr);
+    assert!(queried.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Another command holds the output base lock: \n")
+            && stderr.contains("owner=build")
+            && stderr.contains("Waiting for it to complete..."),
+        "{stderr}"
+    );
+    // It ran after the build: the build is over by then.
+    assert!(
+        build.try_wait().unwrap().is_some(),
+        "the query ran during the build"
+    );
+    let built = build.wait_with_output().unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
     );
 }
 

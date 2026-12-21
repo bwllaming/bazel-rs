@@ -11,9 +11,11 @@
 //!
 //! The lock (`<state>/lock`) is Bazel's output base lock
 //! (blaze_util_posix.cc AcquireLock): every command that uses the state
-//! directory holds it shared for its whole run (concurrent native commands
-//! of one workspace stay allowed), `clean` holds it exclusive, so `clean`
-//! waits for running commands and commands wait for a running `clean`.
+//! directory holds it exclusive for its whole run, as Bazel's client does
+//! (blaze.cc:95-102: "two simultaneous commands may not run against the
+//! same output base"), so the commands of one workspace run one at a time
+//! — an editor's burst of queries queues instead of loading the workspace
+//! side by side. `run` releases it when it execs the program.
 //! An exclusive holder identifies itself in the file (`pid=`, `owner=`,
 //! `cwd=` lines, like WriteOwnerInformation); a waiting process prints the
 //! holder once (`Another command holds the output base lock: ...`, then
@@ -33,9 +35,10 @@ pub const LOCK_NAME: &str = "lock";
 /// How a command holds the output base lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockMode {
-    /// A command using the state directory (build, test, run, query, fetch).
+    /// Shared (no command takes it so since commands are serialized; kept
+    /// for the lock protocol's tests).
     Shared,
-    /// `clean`.
+    /// Every command using the state directory, `clean` included.
     Exclusive,
 }
 

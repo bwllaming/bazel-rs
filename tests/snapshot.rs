@@ -379,7 +379,19 @@ const HEAL_LINE: &str = "bazel-rs: removed the analysis snapshot of this build: 
 fn program_stderr(output: &Output) -> String {
     let stderr = text(&output.stderr);
     let mut kept = String::new();
+    // A command racing another of its workspace waits for the output base
+    // lock (docs/COMMANDS.md): the lock's holder lines are timing, not
+    // program output.
+    let mut waiting = false;
     for line in stderr.split_inclusive('\n') {
+        if line.starts_with("Another command holds the output base lock:") {
+            waiting = true;
+            continue;
+        }
+        if waiting {
+            waiting = !line.starts_with("Waiting for it to complete...");
+            continue;
+        }
         if line.starts_with("bazel-rs-snapshot: ") || line.starts_with("PERF") {
             continue;
         }

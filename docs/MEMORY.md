@@ -704,3 +704,16 @@ tenth. Of the +1.39 GB, 77% is under `parallel::run_compute`:
 - `register_spawn` 0.10 GB.
 
 These are the planned results of the walk's heaviest tenth, the same structures mem4 left (above).
+
+### The default cap in a container (0.5.26)
+
+The default cap is the smaller of 16 GB and 50% of the memory this process
+can have: the machine's MemTotal, or the cgroup's memory limit when it is
+smaller (cgroup v2 `memory.max` on the process's cgroup path and its
+ancestors; cgroup v1 `memory.limit_in_bytes`), as a JVM's default heap
+follows its container's limit. The announcement then says "at most 50% of
+the container's memory limit". Before 0.5.26 the default read MemTotal only,
+so in a container with a smaller limit each process could plan for more
+memory than the container had. The commands of one workspace also run one
+at a time since 0.5.26 (docs/COMMANDS.md, "The output base lock"), so an
+editor's burst of queries no longer loads the workspace N times at once.

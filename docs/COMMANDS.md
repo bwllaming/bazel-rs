@@ -42,12 +42,19 @@ user root (`<output_user_root>/cache/repos`, the install base).
 
 Bazel's client takes the output base lock for every command
 (blaze_util_posix.cc AcquireLock). bazel-rs: every command that uses the
-state directory (`build`, `test`, `run`, `query`, `fetch`) holds
-`<state>/lock` **shared** for its whole run — concurrent native commands of
-one workspace stay allowed, as before — and `clean` holds it **exclusive**.
-So `clean` waits for the running commands of its workspace and a command
-started during a `clean` waits for it. The waiting process prints the holder
-once, like Bazel:
+state directory (`build`, `test`, `run`, `query`, `fetch`, `clean`) holds
+`<state>/lock` **exclusive** for its whole run, as Bazel's client does
+(blaze.cc:95-102: "two simultaneous commands may not run against the same
+output base"; since 0.5.26 — before, commands held it shared and ran side
+by side, so an editor's burst of `bazel query` calls loaded the workspace in
+parallel and could exhaust memory). So the commands of one workspace run
+one at a time: a second one waits, or exits 9 with `--noblock_for_lock`
+(`Exiting because the output base lock is held and --noblock_for_lock was
+given.`). `run` releases the lock when it starts the program (the lock
+file's descriptor closes on exec), so a program can run `bazel` in its own
+workspace; a re-execution of bazel-rs itself (the incremental analysis's
+fallback) takes it again. The waiting process prints the holder once, like
+Bazel:
 
 ```
 Another command holds the output base lock: 
@@ -57,9 +64,8 @@ cwd=/path/to/workspace
 Waiting for it to complete...
 ```
 
-(an exclusive holder writes `pid=`/`owner=`/`cwd=` into the lock file; shared
-holders cannot, so `clean` waiting for them prints `a bazel-rs command using
-the output base <state>`), and retries every 500 ms. A lock file deleted or
+(the holder writes `pid=`/`owner=`/`cwd=` into the lock file), and retries
+every 500 ms. A lock file deleted or
 replaced while a process waited (`clean --expunge`) is opened again
 (StillExists). A command on a cache directory that does not exist yet takes
 no lock: a command that fails early must create nothing (and a `clean`

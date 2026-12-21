@@ -212,9 +212,70 @@ pub fn default_cap_description(total_mb: u64, cap_mb: u64) -> String {
 /// announcement description. None when MemTotal is unknown (no cap,
 /// as before) or the computed cap is below the satisfiable minimum.
 pub fn default_cap() -> Option<(u64, String)> {
-    let total = mem_total_mb()?;
+    let machine = mem_total_mb()?;
+    // A container's memory limit (cgroup) below the machine's memory is
+    // the memory this process can have: the default follows it (a JVM's
+    // default heap follows the container limit too).
+    let (total, description) = match cgroup_limit_mb().filter(|limit| *limit < machine) {
+        Some(limit) => {
+            let cap = default_cap_for_total_mb(limit);
+            (
+                limit,
+                default_cap_description(limit, cap)
+                    .replace("machine memory", "the container's memory limit"),
+            )
+        }
+        None => {
+            let cap = default_cap_for_total_mb(machine);
+            (machine, default_cap_description(machine, cap))
+        }
+    };
     let cap = default_cap_for_total_mb(total);
-    (cap >= MIN_CAP_MB).then(|| (cap, default_cap_description(total, cap)))
+    (cap >= MIN_CAP_MB).then_some((cap, description))
+}
+
+/// The memory limit of this process's cgroup in MB: the smallest
+/// `memory.max` on its cgroup v2 path (`/proc/self/cgroup` `0::<path>`,
+/// the path and its ancestors under /sys/fs/cgroup), else cgroup v1's
+/// `memory/memory.limit_in_bytes`. None without a limit (`max`, or v1's
+/// "unlimited" page-rounded maximum) or off Linux.
+pub fn cgroup_limit_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::path::Path::new("/sys/fs/cgroup");
+        let parse = |text: &str| text.trim().parse::<u64>().ok();
+        let mut limit: Option<u64> = None;
+        if let Ok(cgroups) = std::fs::read_to_string("/proc/self/cgroup")
+            && let Some(path) = cgroups.lines().find_map(|line| line.strip_prefix("0::"))
+        {
+            let mut directory = root.join(path.trim_start_matches('/'));
+            loop {
+                if let Some(bytes) = std::fs::read_to_string(directory.join("memory.max"))
+                    .ok()
+                    .as_deref()
+                    .and_then(parse)
+                {
+                    limit = Some(limit.map_or(bytes, |limit| limit.min(bytes)));
+                }
+                if directory == root || !directory.pop() || !directory.starts_with(root) {
+                    break;
+                }
+            }
+        }
+        if limit.is_none() {
+            limit = std::fs::read_to_string(root.join("memory/memory.limit_in_bytes"))
+                .ok()
+                .as_deref()
+                .and_then(parse)
+                // An unlimited v1 group reports a page-rounded i64::MAX.
+                .filter(|bytes| *bytes < (1 << 62));
+        }
+        limit.map(|bytes| bytes / (1024 * 1024))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 /// Back-compat shim: the default cap alone, without its description.
