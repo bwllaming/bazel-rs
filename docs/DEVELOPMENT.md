@@ -12,7 +12,7 @@ direnv exec . cargo clippy --locked --all-targets -- -D warnings
 direnv exec . cargo build --locked --release
 ```
 
-Rust **1.99.0**, rustfmt, Clippy, rust-analyzer and rust-src are pinned in
+Rust **1.100.1**, rustfmt, Clippy, rust-analyzer and rust-src are pinned in
 `rust-toolchain.toml`. Rustup and Cargo live under `.direnv/`; installation checks
 the official rustup-init SHA256 and does not change shell startup files. `.envrc`
 only sets paths and variables; entering the directory does not run installers.

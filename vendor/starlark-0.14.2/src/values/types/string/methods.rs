@@ -15,12 +15,14 @@
  * limitations under the License.
  */
 
-// Modified for native Bazel 9.3 string method compatibility; see vendor provenance.
+// Modified for native Bazel 9.3 string method compatibility and Rust 1.100; see vendor provenance.
 
 //! Methods for the `string` type.
 
 use std::cmp;
+use std::convert::Infallible;
 
+use either::Either;
 use starlark_derive::starlark_module;
 use starlark_syntax::fast_string;
 use starlark_syntax::fast_string::StrIndices;
@@ -266,10 +268,37 @@ fn bazel_title_ends_with_letter(c: char) -> bool {
     matches!(c as u32 & 0x3f, 0x2a | 0x35 | 0x3a)
 }
 
-#[derive(StarlarkTypeRepr, UnpackValue)]
+#[derive(StarlarkTypeRepr)]
 enum StringOrTuple<'v> {
     String(&'v str),
     Tuple(UnpackTuple<&'v str>),
+}
+
+// bazel-rs: what `#[derive(UnpackValue)]` generates (the same arms, order and
+// error type), written out. Since Rust 1.100 `Infallible` is `!`, so the
+// derive's `map_err(|e| Either::Left(e))` on these infallible arms is an
+// unreachable call (rustc's `unreachable_code` warning); passing the
+// constructors as functions maps the same errors without one.
+impl<'v> UnpackValue<'v> for StringOrTuple<'v> {
+    type Error = Either<
+        <&'v str as UnpackValue<'v>>::Error,
+        Either<<UnpackTuple<&'v str> as UnpackValue<'v>>::Error, Infallible>,
+    >;
+
+    fn unpack_value_impl(value: Value<'v>) -> Result<Option<Self>, Self::Error> {
+        if let Some(x) =
+            <&'v str as UnpackValue<'v>>::unpack_value_impl(value).map_err(Either::Left)?
+        {
+            return Ok(Some(StringOrTuple::String(x)));
+        }
+        if let Some(x) = <UnpackTuple<&'v str> as UnpackValue<'v>>::unpack_value_impl(value)
+            .map_err(Either::Left)
+            .map_err(Either::Right)?
+        {
+            return Ok(Some(StringOrTuple::Tuple(x)));
+        }
+        Ok(None)
+    }
 }
 
 #[starlark_module]

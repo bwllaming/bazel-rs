@@ -810,3 +810,15 @@ Measured:
   is 96 bytes smaller (`tests/starlark_closures.rs`).
 
 The provenance records the six files' hashes; `call.rs` and `parser.rs` are newly listed.
+
+## Rust 1.100: derived UnpackValue of infallible unions
+
+Rust 1.100 made `std::convert::Infallible` an alias of `!`. `#[derive(UnpackValue)]` (starlark_derive 0.14.2, from
+crates.io) maps each arm's error with a closure, `map_err(|e| Either::Left(e))`; on an arm whose error is
+`Infallible` that closure's body is now an unreachable call, so every build printed four `unreachable_code` warnings
+for the two enums whose arms are all infallible: `NumRef` (`src/values/types/num/value.rs`) and `StringOrTuple`
+(`src/values/types/string/methods.rs`). A lint attribute on the enum does not reach the derived impl, which is a
+separate item. Both enums now have the derive's impl written out: the same arms in the same order, the same
+`Error` type (`Either<A::Error, Either<B::Error, Infallible>>`) and the same error values, with the `Either`
+constructors passed as functions (`map_err(Either::Left).map_err(Either::Right)`), which evaluates no `!`-typed
+expression. No behaviour changes. The provenance records both files' hashes; `num/value.rs` is newly listed.

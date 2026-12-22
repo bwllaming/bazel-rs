@@ -15,18 +15,23 @@
  * limitations under the License.
  */
 
+// Modified for Rust 1.100 (`Infallible` is `!`): NumRef's UnpackValue is written out; see vendor provenance.
+
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::ops::Add;
 use std::ops::Mul;
 use std::ops::Sub;
 
 use dupe::Dupe;
+use either::Either;
 
 use crate as starlark;
 use crate::collections::StarlarkHashValue;
 use crate::values::AllocFrozenValue;
 use crate::values::AllocValue;
 use crate::values::UnpackValue;
+use crate::values::Value;
 use crate::values::type_repr::StarlarkTypeRepr;
 use crate::values::types::float::StarlarkFloat;
 use crate::values::types::int::int_or_big::StarlarkInt;
@@ -43,12 +48,39 @@ enum NumError {
 /// It's an intermediate representation that facilitates conversions between
 /// numerical types and helps in implementation of arithmetical operations
 /// between them.
-#[derive(Clone, Debug, Dupe, Copy, StarlarkTypeRepr, UnpackValue)]
+#[derive(Clone, Debug, Dupe, Copy, StarlarkTypeRepr)]
 #[doc(hidden)]
 pub enum NumRef<'v> {
     Int(StarlarkIntRef<'v>),
     // `StarlarkFloat` not `f64` here because `f64` unpacks from `int` too.
     Float(StarlarkFloat),
+}
+
+// bazel-rs: what `#[derive(UnpackValue)]` generates (the same arms, order and
+// error type), written out. Since Rust 1.100 `Infallible` is `!`, so the
+// derive's `map_err(|e| Either::Left(e))` on these infallible arms is an
+// unreachable call (rustc's `unreachable_code` warning); passing the
+// constructors as functions maps the same errors without one.
+impl<'v> UnpackValue<'v> for NumRef<'v> {
+    type Error = Either<
+        <StarlarkIntRef<'v> as UnpackValue<'v>>::Error,
+        Either<<StarlarkFloat as UnpackValue<'v>>::Error, Infallible>,
+    >;
+
+    fn unpack_value_impl(value: Value<'v>) -> Result<Option<Self>, Self::Error> {
+        if let Some(x) = <StarlarkIntRef<'v> as UnpackValue<'v>>::unpack_value_impl(value)
+            .map_err(Either::Left)?
+        {
+            return Ok(Some(NumRef::Int(x)));
+        }
+        if let Some(x) = <StarlarkFloat as UnpackValue<'v>>::unpack_value_impl(value)
+            .map_err(Either::Left)
+            .map_err(Either::Right)?
+        {
+            return Ok(Some(NumRef::Float(x)));
+        }
+        Ok(None)
+    }
 }
 
 #[derive(
