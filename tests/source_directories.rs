@@ -523,6 +523,11 @@ fn reused_execution_roots_switch_between_linked_and_staged_directories() {
         .args(["--jobs=1", "//pkg:reuse_sandboxed3"])
         .current_dir(ws.path())
         .env("BAZEL_RS_TIMING", "1")
+        // Per-action work directories for the unsandboxed spawns too: since
+        // B103 they run in the persistent execution root by default, where
+        // the directory is the workspace's own (docs/LOCAL_EXECROOT.md);
+        // the work directories stay the fallback this test covers.
+        .env("BAZEL_RS_LOCAL_EXECROOT", "0")
         .seeded_archives()
         .output()
         .unwrap();

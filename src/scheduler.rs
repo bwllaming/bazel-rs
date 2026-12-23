@@ -1214,6 +1214,11 @@ where
             node.all_dependencies().cloned().collect()
         };
         let groups = std::mem::take(&mut node.groups);
+        node.action.extra.runfiles_roots = groups
+            .iter()
+            .filter(|group| group.runfiles)
+            .map(|group| group.root.clone())
+            .collect();
         list_groups(&mut node.action, &groups, node.groups_at.take());
         node.dependencies.clear();
         let mut all_producers_succeeded = true;

@@ -605,6 +605,13 @@ pub struct ActionExtra {
     /// executed or persisted.
     #[serde(skip)]
     pub aquery: Option<std::sync::Arc<crate::aquery::Meta>>,
+    /// The tools' runfiles directories among the inputs (the shared input
+    /// groups that are runfiles trees, crate::scheduler::InputGroup), set
+    /// when the scheduler lists them for an execution: a standalone spawn
+    /// in the persistent execution root gets each as a real directory of
+    /// links (crate::action::local_execroot). Never keyed or persisted.
+    #[serde(skip)]
+    pub runfiles_roots: Vec<PathBuf>,
     /// The owner as the console reports it (ActionOwner: label, location,
     /// target kind, aspects, tool configuration; crate::action_console),
     /// one shared value per configured target, set by planning. Never
@@ -5180,6 +5187,21 @@ fn prepare_inner(
             frame(&mut hash, error.as_bytes());
         }
     }
+    // A spawn that never reaches a shared cache (`local`, `no-cache`) runs
+    // standalone in the workspace's own execution root (B103), whose path
+    // its outputs may hold (`$PWD`, `realpath` of an input). The native
+    // cache is shared by every worktree (genuine's action cache is per
+    // output base), so such a key frames the workspace's state directory:
+    // each worktree runs it once. Other keys, the REAPI key and aquery's
+    // are unchanged; the strategy never enters a key.
+    if action.write.is_none()
+        && extra.transform.is_none()
+        && !may_be_cached(action)
+        && let Some(state) = crate::worktree::state_identity()
+    {
+        frame(&mut hash, b"local-execroot-v1");
+        frame(&mut hash, state.as_bytes());
+    }
     let key = hex(&hash.finalize());
     Ok(PreparedAction {
         inputs,
@@ -6370,6 +6392,17 @@ fn stage_tree_link(
             .map_err(|e| io_error("cannot link", &target, e))?;
         staging_part(PART_TREE_LINK, &mut clock);
     }
+    staged.push(tree_link_state(input, destination)?);
+    staging_part(PART_TREE_INSPECT, &mut clock);
+    Ok(())
+}
+
+/// What [`stage_tree_link`] checks of the tree file a link names (also for
+/// a repository file the persistent execution root presents through its
+/// `external/<repo>` link, crate::action::local_execroot): it must hold the
+/// keyed size, mode and content, in the state recorded for the check after
+/// the process.
+fn tree_link_state(input: &Input, destination: &Path) -> Result<StagedFile, String> {
     // Verified in a settled state before ([`verified_tree_files`]): that
     // state is the staged one, and the check after the process compares
     // the file with it, its change time included.
@@ -6379,7 +6412,7 @@ fn stage_tree_link(
         && verified.state.mode == input.mode
     {
         TREE_VERIFIED_HITS.fetch_add(1, Ordering::Relaxed);
-        staged.push(StagedFile {
+        return Ok(StagedFile {
             destination: destination.to_path_buf(),
             blob: input.path.clone(),
             state: verified.state,
@@ -6388,8 +6421,6 @@ fn stage_tree_link(
             tree_directory: tree_directory(&input.path),
             live: false,
         });
-        staging_part(PART_TREE_INSPECT, &mut clock);
-        return Ok(());
     }
     let start = SystemTime::now();
     let (metadata, tree_directory) =
@@ -6422,8 +6453,7 @@ fn stage_tree_link(
             },
         );
     }
-    staging_part(PART_TREE_INSPECT, &mut clock);
-    staged.push(StagedFile {
+    Ok(StagedFile {
         destination: destination.to_path_buf(),
         blob: input.path.clone(),
         state,
@@ -6431,8 +6461,7 @@ fn stage_tree_link(
         ctime,
         tree_directory,
         live: false,
-    });
-    Ok(())
+    })
 }
 
 /// Tree links staged from [`verified_tree_files`] (`PERF-STAGE staging`).
@@ -6684,6 +6713,22 @@ pub fn report_staging() {
         sibling_names::REBOUND.load(Ordering::Relaxed),
         parts[12],
         parts[13],
+    ));
+    let [
+        spawns,
+        files,
+        kept,
+        links,
+        trees,
+        runfiles,
+        fallbacks,
+        micros,
+    ] = local_execroot::COUNTS
+        .each_ref()
+        .map(|n| n.load(Ordering::Relaxed));
+    crate::snapshot::diag::line_fmt(format_args!(
+        "PERF-STAGE local-execroot {:.3}s spawns={spawns} files={files} kept={kept} links={links} trees={trees} runfiles={runfiles} fallbacks={fallbacks}",
+        micros as f64 / 1e6,
     ));
     let [setup, prepare, lock, check, hits, misses] =
         CHECKS.each_ref().map(|n| n.load(Ordering::Relaxed));
@@ -10188,7 +10233,30 @@ fn execute_with_remote_inner(
         }
         _ => Vec::new(),
     };
+    // A standalone spawn runs in the persistent execution root (B103,
+    // crate::execroot, local_execroot): its inputs are placed there and
+    // verified; it falls back to a work directory only when X cannot
+    // present an input.
+    let local = match (&spawn_strategy, &worker) {
+        (Some((crate::sandbox::Strategy::Standalone, _)), None)
+            if process && remote_hit.is_none() && java_strategy.is_none() && !prepared.mapped =>
+        {
+            match crate::execroot::current() {
+                Some(local) => {
+                    local_execroot::materialize_inputs(&local, cas, root, spawn, inputs)?
+                        .map(|staging| (local, staging))
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let (local, local_staging) = match local {
+        Some((local, staging)) => (Some(local), Some(staging)),
+        None => (None, None),
+    };
     let reusable = process
+        && local.is_none()
         && worker.is_none()
         && remote_hit.is_none()
         && java_strategy.is_none()
@@ -10241,11 +10309,14 @@ fn execute_with_remote_inner(
             fresh
         }
     };
-    let execroot = match &worker {
-        Some((lease, _)) => lease.execroot().to_path_buf(),
-        None => work.0.join("execroot"),
+    let execroot = match (&worker, &local) {
+        (Some((lease, _)), _) => lease.execroot().to_path_buf(),
+        (None, Some(local)) => local.x.clone(),
+        (None, None) => work.0.join("execroot"),
     };
-    let staged = if process && (remote_hit.is_none() || hit_links) && java_strategy.is_none() {
+    let staged = if let Some(staging) = local_staging {
+        staging
+    } else if process && (remote_hit.is_none() || hit_links) && java_strategy.is_none() {
         stage_inputs_kept(
             cas,
             root,
@@ -10273,17 +10344,21 @@ fn execute_with_remote_inner(
     if worker.as_ref().is_some_and(|(lease, _)| !lease.sandboxed()) {
         stage_producer_siblings(root, inputs, &execroot)?;
     }
-    for (name, content) in &spawn.extra.param_files {
-        write_file(&execroot.join(name), content, 0)?;
-    }
-    for name in outputs {
-        let produced = execroot.join(spawn_path(name));
-        if let Some(parent) = produced.parent() {
-            ensure_directory(parent)?;
+    if let Some(local) = &local {
+        local_execroot::prepare_outputs(local, spawn, outputs)?;
+    } else {
+        for (name, content) in &spawn.extra.param_files {
+            write_file(&execroot.join(name), content, 0)?;
         }
-        // Bazel creates tree artifact directories before execution.
-        if action.extra.tree_outputs.contains(name) {
-            ensure_directory(&produced)?;
+        for name in outputs {
+            let produced = execroot.join(spawn_path(name));
+            if let Some(parent) = produced.parent() {
+                ensure_directory(parent)?;
+            }
+            // Bazel creates tree artifact directories before execution.
+            if action.extra.tree_outputs.contains(name) {
+                ensure_directory(&produced)?;
+            }
         }
     }
     let started = SystemTime::now();
@@ -10550,6 +10625,11 @@ fn execute_with_remote_inner(
         } else {
             crate::process_wrapper::Launch::new(&argv[0], None, &argv[1..])
         };
+        // LocalSpawnRunner's temporary directory in the execution root,
+        // for as long as the spawn runs.
+        let _runner_directory = local
+            .as_deref()
+            .map(crate::execroot::SpawnRunnerDirectory::create);
         let command = launch.command();
         command.current_dir(&execroot).env_clear();
         // Exactly resolved_environment (ActionEnvironment.resolve,
@@ -10633,7 +10713,7 @@ fn execute_with_remote_inner(
         }
         check_staged(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
         persist &= staged.names_unchanged(&format!("action '{}'", action.id));
-        if link_source_directories {
+        if link_source_directories || local.is_some() {
             check_linked_source_directories(inputs, Some(root))
                 .map_err(|e| format!("action '{}': {e}", action.id))?;
         }
@@ -10993,6 +11073,9 @@ fn execute_with_remote_inner(
     // Same-filesystem rename publishes all declared files and the manifest at
     // once. Crash durability is not promised; damaged entries rebuild on use.
     fs::rename(&completed, &cached).map_err(|e| io_error("cannot publish action", &cached, e))?;
+    if let Some(local) = &local {
+        local_execroot::relink_published(local, &cached, action);
+    }
     for (name, digest) in registered {
         crate::remote_outputs::register(
             cached.join("outputs").join(&name),
@@ -11108,9 +11191,14 @@ fn execute_with_remote_inner(
 }
 
 mod java;
+mod local_execroot;
 mod reuse;
 mod sibling_names;
 mod tree_stamps;
+
+pub use local_execroot::{
+    PublishedPlacement, placement as local_placement, reset as reset_local_execroot,
+};
 
 pub use reuse::StashScope;
 

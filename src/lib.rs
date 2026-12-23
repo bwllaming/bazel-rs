@@ -73,6 +73,7 @@ pub mod engine;
 pub(crate) mod eval_timeline;
 mod exec_groups;
 pub mod exec_log;
+pub mod execroot;
 mod execution_info;
 pub mod execution_options;
 pub(crate) mod existing_rules;

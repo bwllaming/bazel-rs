@@ -1,0 +1,19 @@
+module(name = "local_execroot")
+
+local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+
+local_repository(
+    name = "used_local",
+    path = "../repos/used_local",
+)
+
+local_repository(
+    name = "unused_local",
+    path = "../repos/unused_local",
+)
+
+gen_repo = use_repo_rule("//:repo.bzl", "gen_repo")
+
+gen_repo(name = "used_gen")
+
+gen_repo(name = "unused_gen")

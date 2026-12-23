@@ -172,7 +172,10 @@ fn distinct_artifacts_with_one_content_are_distinct_inodes() {
         // generated files and the tree's file are their blob's inode (the
         // store keeps one inode per published content; separate files
         // would cost a copy of every duplicate output, measured +4.5 GB on
-        // a Next.js app's 8 GB cache).
+        // a Next.js app's 8 GB cache) — except where a standalone spawn
+        // read them in the persistent execution root (B103,
+        // docs/LOCAL_EXECROOT.md): it placed them there as distinct inodes,
+        // which the output tree keeps, so the standalone row is genuine's.
         let tree_lines = expected.split_off(expected.len() - 5);
         assert_eq!(
             tree_lines,
@@ -184,13 +187,17 @@ fn distinct_artifacts_with_one_content_are_distinct_inodes() {
                 "output_tree_link.txt=link.txt",
             ]
         );
-        expected.extend([
-            "output_tree_a.out=a.out",
-            "output_tree_b.out=a.out",
-            "output_tree_c.out=a.out",
-            "output_tree_dir/sub/f.txt=a.out",
-            "output_tree_link.txt=link.txt",
-        ]);
+        if strategy == "standalone" {
+            expected.extend(tree_lines);
+        } else {
+            expected.extend([
+                "output_tree_a.out=a.out",
+                "output_tree_b.out=a.out",
+                "output_tree_c.out=a.out",
+                "output_tree_dir/sub/f.txt=a.out",
+                "output_tree_link.txt=link.txt",
+            ]);
+        }
         assert_eq!(lines, expected, "{strategy}");
     }
 }

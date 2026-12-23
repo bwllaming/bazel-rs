@@ -49,12 +49,12 @@
  ],
  "known_divergences": [
   "Native prints its own result format (`LABEL\\tPATH`, `bazel-rs: N actions executed ...`), no INFO lines; native result lines of source files are not compared (Bazel prints `up-to-date (nothing to build)`); native action progress is the action id for Starlark actions (`//pkg:cross#0 failed: ...`; genuine `ListDir pkg/cross.txt failed: ...`), the recorded messages are the part after it.",
-  "Declared divergences view, view_local, nested and incremental_chmod: see the cases.",
+  "Declared divergences view, nested and incremental_chmod: see the cases (view_local matches since B103).",
   "Native is passed --experimental-builtin-modules in every case (as in the other paired fixtures)."
  ],
  "counts": {
-  "MATCH": 15,
-  "DECLARED_DIVERGENCE": 4
+  "MATCH": 16,
+  "DECLARED_DIVERGENCE": 3
  },
  "scratch_removed": true,
  "cases": {
@@ -392,14 +392,14 @@
       "outputs": {
        "bazel-out/k8-fastbuild/bin/pkg/view_local.txt": [
         "0o555",
-        "== pkg/dir\nroot: directory\nf ./a.txt\nl ./dangling -> missing.txt\nd ./empty\nf ./link_a\nd ./link_sub\nf ./link_sub/b.txt\nd ./sub\nf ./sub/b.txt\nf ./x.sh\n"
+        "== pkg/dir\nroot: directory\nf ./a.txt\nl ./dangling -> missing.txt\nd ./empty\nl ./link_a -> a.txt\nl ./link_sub -> sub\nd ./sub\nf ./sub/b.txt\nf ./x.sh\n"
        ]
       }
      }
     }
    ],
-   "declared_divergence": "staging: genuine's local (no-sandbox) execution shows the execroot's real directory with its links; native stages a real directory with the links followed (dangling links kept), like every native input (docs/HARDLINK_STAGING.md).",
-   "verdict": "DECLARED_DIVERGENCE"
+   "declared_divergence": "Was declared until B103 (genuine's local (no-sandbox) execution shows the execroot's real directory with its links; native staged a real directory with the links followed). Since B103 a standalone spawn runs in the persistent execution root (docs/LOCAL_EXECROOT.md) and sees the workspace's directory through the forest, exactly as genuine.",
+   "verdict": "MATCH"
   },
   "err_cross": {
    "steps": [

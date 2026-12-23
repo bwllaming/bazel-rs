@@ -645,6 +645,8 @@ impl Fingerprint {
             java_compile,
             // Description only (crate::aquery), never compared.
             aquery: _,
+            // Set by the scheduler for an execution only (B103).
+            runfiles_roots: _,
             // The console's owner and progress message
             // (crate::action_console): like the action id, not compared.
             owner: _,

@@ -178,6 +178,7 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
         let native = columns(&text.lines().collect::<Vec<_>>());
         let mut compared = 0;
         let mut blobs = 0;
+        let mut mismatches: Vec<String> = Vec::new();
         for (key, expected) in &genuine {
             // A source (or the alias) in an action or a tool's runfiles of a
             // sandboxed spawn: its blob (test runfiles link live sources
@@ -206,6 +207,26 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
             let found = native
                 .get(key)
                 .unwrap_or_else(|| panic!("{strategy}: no {key} in {text}"));
+            // Standalone: the spawn runs in the persistent execution root
+            // (B103, docs/LOCAL_EXECROOT.md), so an action's inputs and its
+            // tool's runfiles are genuine's standalone row in every column
+            // — link kinds and texts included — but the repository files'
+            // modes (sealed trees, docs/INPUT_MODES.md "Repository files").
+            if !sandboxed && (key.starts_with("input_") || key.starts_with("tool_runfile_")) {
+                let mut found = found.clone();
+                let mut expected = expected.clone();
+                if repository {
+                    for column in ["mode", "cp", "cp_p"] {
+                        found.remove(column);
+                        expected.remove(column);
+                    }
+                }
+                if found != expected {
+                    mismatches.push(format!("{key}: native {found:?} genuine {expected:?}"));
+                }
+                compared += 1;
+                continue;
+            }
             if key.starts_with("input_")
                 || key.starts_with("tool_runfile_")
                 || key.starts_with("test_runfile_")
@@ -236,6 +257,11 @@ fn settled_sources_show_their_own_modes_and_mtimes_inside_actions() {
                 compared += 1;
             }
         }
+        assert!(
+            mismatches.is_empty(),
+            "{strategy}:\n{}",
+            mismatches.join("\n")
+        );
         if sandboxed {
             assert_eq!((compared, blobs), (25, 12), "{strategy}");
         } else {

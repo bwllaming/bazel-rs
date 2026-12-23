@@ -208,7 +208,12 @@ pub fn publish(
                 .get(parent)
                 .and_then(|directory| directory.entries.get(name))
                 .is_some_and(|entry| {
-                    entry.kind == EntryKind::from(kind) && entry.source == source_hash(source)
+                    entry.source == source_hash(source)
+                        && (entry.kind == EntryKind::from(kind)
+                            || matches!(
+                                (entry.kind, kind),
+                                (EntryKind::Tree { .. }, crate::action::PublishedKind::Link)
+                            ))
                 })
         {
             tree.published.unchanged += 1;
@@ -278,12 +283,20 @@ pub fn publish(
                             let mut map: BTreeMap<OsString, Entry> = BTreeMap::new();
                             for &(idx, name, exec, source) in items {
                                 checks += 1;
-                                match link_in_verified_parent(
-                                    source,
-                                    &root_ref.join(exec),
-                                    &mut linked,
-                                    &mut unchanged,
-                                ) {
+                                let destination = root_ref.join(exec);
+                                let linked_entry = match placed(root_ref, &destination, source) {
+                                    Some(kind) => {
+                                        unchanged += 1;
+                                        Ok(Some(kind))
+                                    }
+                                    None => link_in_verified_parent(
+                                        source,
+                                        &destination,
+                                        &mut linked,
+                                        &mut unchanged,
+                                    ),
+                                };
+                                match linked_entry {
                                     Ok(Some(kind)) => {
                                         map.insert(
                                             name.to_owned(),
@@ -334,7 +347,15 @@ pub fn publish(
         }
     } else {
         for (_, parent, name, exec, source) in pending {
-            match tree.link(source, &root.join(exec)) {
+            let destination = root.join(exec);
+            let linked = match placed(&root, &destination, source) {
+                Some(kind) => {
+                    tree.published.unchanged += 1;
+                    Ok(Some(kind))
+                }
+                None => tree.link(source, &destination),
+            };
+            match linked {
                 Ok(Some(kind)) => {
                     entries.entry(parent).or_default().insert(
                         name.to_owned(),
@@ -465,15 +486,47 @@ fn record_path(root: &Path) -> PathBuf {
 
 const RECORD_NAME: &str = ".bazel-rs-output-tree";
 const RECORD_MAGIC: &[u8; 8] = b"BZRSOTRE";
-const RECORD_VERSION: u32 = 2;
+const RECORD_VERSION: u32 = 3;
 /// Magic, version, the first 8 bytes of the body's blake3 hash.
 const RECORD_HEADER: usize = 8 + 4 + 8;
 
-/// What an output tree entry is: a hardlink of this inode, or a symlink.
+/// What an output tree entry is: a hardlink of this inode, or a symlink;
+/// since B103 (record version 3) also a real directory (this inode)
+/// holding a tree artifact's published inodes, which a standalone spawn's
+/// execution root placed there (crate::action::local_execroot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum EntryKind {
     File { device: u64, inode: u64 },
     Link,
+    Tree { device: u64, inode: u64 },
+}
+
+impl From<crate::action::PublishedPlacement> for EntryKind {
+    fn from(placement: crate::action::PublishedPlacement) -> Self {
+        match placement {
+            crate::action::PublishedPlacement::File { device, inode } => {
+                Self::File { device, inode }
+            }
+            crate::action::PublishedPlacement::Tree { device, inode } => {
+                Self::Tree { device, inode }
+            }
+        }
+    }
+}
+
+/// What this command's standalone spawns placed at `destination` for the
+/// published output `source` (a distinct inode copy of a file, a real tree
+/// directory), when it is still there: the output tree keeps it.
+fn placed(root: &Path, destination: &Path, source: &Path) -> Option<EntryKind> {
+    let exec = destination.strip_prefix(root).ok()?;
+    let placement = crate::action::local_placement(exec, source)?;
+    let current = fs::symlink_metadata(destination).ok()?;
+    let (device, inode, directory) = match placement {
+        crate::action::PublishedPlacement::File { device, inode } => (device, inode, false),
+        crate::action::PublishedPlacement::Tree { device, inode } => (device, inode, true),
+    };
+    (current.dev() == device && current.ino() == inode && current.is_dir() == directory)
+        .then(|| placement.into())
 }
 
 impl From<crate::action::PublishedKind> for EntryKind {
@@ -845,7 +898,9 @@ fn replace_entry(temporary: &Path, destination: &Path, linked: &mut usize) -> Re
         if !directory {
             return Err(error);
         }
-        fs::remove_dir_all(destination)?;
+        // Never following a link; read-only directories (a tree artifact a
+        // standalone spawn's execution root placed) made writable first.
+        crate::output_base::remove_tree(destination).map_err(|(_, error)| error)?;
         fs::rename(temporary, destination)
     });
     match renamed {

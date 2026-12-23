@@ -1,0 +1,71 @@
+load(":defs.bzl", "tool", "tree")
+
+# Two generated files with one content (distinct artifacts, distinct inodes).
+genrule(
+    name = "gen",
+    outs = ["gen.txt"],
+    cmd = "echo same > $@",
+)
+
+genrule(
+    name = "gen2",
+    outs = ["gen2.txt"],
+    cmd = "echo same > $@",
+)
+
+tree(name = "tree")
+
+# A tool with runfiles: a source, a generated file, a tree artifact and the
+# files of a local and a generated repository.
+tool(
+    name = "tool",
+    data = [
+        "src/data.txt",
+        ":gen",
+        ":tree",
+        "@used_gen//:g.txt",
+        "@used_local//:r.txt",
+    ],
+)
+
+SRCS = [
+    "probe.sh",
+    "docker/Dockerfile",
+    "src/data.txt",
+    ":gen",
+    ":gen2",
+    ":tree",
+    "@used_gen//:g.txt",
+    "@used_local//:r.txt",
+]
+
+CMD = "sh $(location probe.sh) $@ $(location :gen) $(location :gen2) $(location :tree) $(location @used_local//:r.txt) $(location @used_gen//:g.txt) $(execpath :tool)"
+
+# local = True: genuine runs it in the execroot.
+genrule(
+    name = "probe_local",
+    srcs = SRCS,
+    outs = ["probe_local.txt"],
+    cmd = CMD,
+    local = True,
+    tools = [":tool"],
+)
+
+# The no-sandbox tag: the same.
+genrule(
+    name = "probe_nosandbox",
+    srcs = SRCS,
+    outs = ["probe_nosandbox.txt"],
+    cmd = CMD,
+    tags = ["no-sandbox"],
+    tools = [":tool"],
+)
+
+# A plain genrule, built with --spawn_strategy=local.
+genrule(
+    name = "probe_plain",
+    srcs = SRCS,
+    outs = ["probe_plain.txt"],
+    cmd = CMD,
+    tools = [":tool"],
+)

@@ -137,9 +137,10 @@ fn is_root() -> bool {
 #[test]
 fn header_alias_is_one_inode_inside_the_action_and_symlink_outputs_are_real() {
     let ws = Workspace::new();
-    // Settled sources are staged as links to the live files, as genuine
-    // stages them (docs/INPUT_MODES.md): the header and its alias are links
-    // to the one source inode, with the source's mode.
+    // A standalone spawn runs in the persistent execution root (B103,
+    // docs/LOCAL_EXECROOT.md): the header is the workspace's file through
+    // the forest's directory link (genuine's `reference-local`: a regular
+    // file), its alias a link to it, one source inode with its own mode.
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let (outputs, stderr) = ws.build("//pkg:identity");
     assert!(
@@ -151,7 +152,7 @@ fn header_alias_is_one_inode_inside_the_action_and_symlink_outputs_are_real() {
     assert_eq!(
         fs::read_to_string(find(&outputs, "pkg/identity.txt")).unwrap(),
         format!(
-            "source_vs_virtual=same\ngenerated_vs_virtual=same\nsource_vs_generated=different\nsource_mode={source_mode:o}\ngenerated_mode=555\nsource_writable=yes\ngenerated_writable={writable}\nsource_lstat=symbolic link\nvirtual_lstat=symbolic link\n"
+            "source_vs_virtual=same\ngenerated_vs_virtual=same\nsource_vs_generated=different\nsource_mode={source_mode:o}\ngenerated_mode=555\nsource_writable=yes\ngenerated_writable={writable}\nsource_lstat=regular file\nvirtual_lstat=symbolic link\n"
         )
     );
     // The published aliases are symlinks resolving to their targets' inodes.

@@ -1052,6 +1052,10 @@ pub fn execute_with_tests(
     crate::action_console::set_keep_going(keep_going.is_some());
     let results = if execute {
         crate::perf_mark("execute.start");
+        // The execution root of standalone spawns (B103, crate::execroot):
+        // the workspace's symlink forest, as genuine plants it for every
+        // execution phase.
+        crate::execroot::plant(options.cache);
         // The runfiles trees link as whole directories in the output tree.
         let runfiles_trees = nodes
             .iter()
@@ -1134,6 +1138,7 @@ pub fn execute_with_tests(
                 "bazel-rs: warning: the output tree below execroot/ is incomplete: {error}"
             );
         }
+        crate::execroot::finish();
         results
     } else {
         // (~0.25 s for ~/code's plan: on the planning dropper thread.)

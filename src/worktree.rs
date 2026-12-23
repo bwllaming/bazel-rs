@@ -356,6 +356,9 @@ pub fn state_directory_for(cache: &Path, workspace: &Path) -> PathBuf {
 
 /// The workspace of this process ([`install`]): its state directory name.
 static CURRENT: OnceLock<String> = OnceLock::new();
+/// The workspace of this process ([`install`]): its root, whose top-level
+/// entries the execution root links (crate::execroot).
+static WORKSPACE: OnceLock<PathBuf> = OnceLock::new();
 /// An explicit Bazel output base replaces only mutable per-workspace state,
 /// never the content-addressed cache shared by linked worktrees.
 static OUTPUT_BASE: OnceLock<PathBuf> = OnceLock::new();
@@ -420,6 +423,26 @@ pub fn output_base_for(cache: &Path, workspace: &Path) -> PathBuf {
 /// process serves one workspace); never by tests, which share a process.
 pub fn install(workspace: &Path) {
     let _ = CURRENT.set(state_name(workspace));
+    let _ = WORKSPACE.set(workspace.to_path_buf());
+}
+
+/// The workspace root of this process ([`install`]); `None` without an
+/// installed workspace (library use, unit tests).
+pub fn workspace() -> Option<&'static Path> {
+    WORKSPACE.get().map(PathBuf::as_path)
+}
+
+/// What names this process's own state directory, independent of how the
+/// cache path is spelled: the explicit `--output_base`, else the state
+/// directory's name ([`install`]); `None` without an installed workspace.
+/// The keys of actions that never reach a shared cache frame it
+/// (crate::action, B103: their spawns run in the workspace's own execution
+/// root, whose path they may record).
+pub fn state_identity() -> Option<String> {
+    if let Some(path) = OUTPUT_BASE.get() {
+        return Some(path.display().to_string());
+    }
+    CURRENT.get().cloned()
 }
 
 /// The per-worktree state directory of this process's workspace below
