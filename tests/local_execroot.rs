@@ -425,6 +425,27 @@ fn parallel_standalone_spawns_share_their_inputs() {
     assert!(fs::symlink_metadata(&tree).unwrap().is_dir());
 }
 
+/// The other outputs of the actions that produced a standalone spawn's
+/// inputs are in the execution root too (B51), as every output of every
+/// action that ran is in genuine's: a sibling file of a sandboxed
+/// producer, read without being declared.
+#[test]
+fn producer_siblings_are_in_the_execution_root() {
+    let scratch = Scratch::new("local-execroot-siblings-");
+    genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'pair', outs = ['a.txt', 'b.txt'], cmd = 'echo a > $(location a.txt); echo b > $(location b.txt)')\n\
+         genrule(name = 'read', srcs = ['a.txt'], outs = ['read.txt'], local = True, \
+         cmd = 'cat $< bazel-out/k8-fastbuild/bin/b.txt > $@')\n",
+    );
+    build(&scratch, "ws", &["//:read"]);
+    assert_eq!(
+        fs::read_to_string(scratch.info("ws", "bazel-bin").join("read.txt")).unwrap(),
+        "a\nb\n"
+    );
+}
+
 /// An output of an earlier build is a hardlink of its store blob in the
 /// execution root. A rerun of its action (here one that would `chmod` and
 /// append to its output) must never write through it: the declared outputs

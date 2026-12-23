@@ -103,7 +103,9 @@ direct(name = "direct", tool = "@tools//:bin/tool", data = ["@tools//:lib/landma
 
 # An alias of a workspace source runs as a live link to the source once the
 # source is settled (docs/INPUT_MODES.md), else as its blob; an alias of a
-# generated file keeps hardlink staging.
+# generated file keeps hardlink staging in a sandbox, and is the link to its
+# target's execution root path standalone (B103, docs/LOCAL_EXECROOT.md),
+# as SymlinkAction leaves it in genuine's execution root.
 aliased(name = "aliased_source", tool = "probe.sh")
 
 genrule(
@@ -210,7 +212,14 @@ fn aliased_repository_executables_resolve_into_their_repository() {
             ("aliased", "found beside the resolved executable\n"),
             ("direct", "found beside the resolved executable\n"),
             ("aliased_source", "link\n"),
-            ("aliased_output", "file\n"),
+            (
+                "aliased_output",
+                if strategy.is_some() {
+                    "link\n"
+                } else {
+                    "file\n"
+                },
+            ),
         ] {
             let path = stdout
                 .lines()

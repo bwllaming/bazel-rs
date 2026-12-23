@@ -110,6 +110,13 @@ another):
   (self-referencing and written-into repositories), the embedded tools'
   tree for `bazel_tools` (genrule's compiled-in setup script).
 
+* producer siblings (B51): every other output of the actions that
+  produced the spawn's generated inputs, at its exec path (a file as the
+  published inode, a tree as a real directory, a symlink with its text),
+  unless this command placed something there — genuine's execution root
+  holds every output of every action that ran, and a tool may read a
+  sibling it was not given. Undeclared: never keyed or verified.
+
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
 `BAZEL_RS_DEBUG_LOCAL_EXECROOT=1` names the place).

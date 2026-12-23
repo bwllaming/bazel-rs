@@ -35,6 +35,7 @@
 
 use super::*;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 
 /// What X holds at a path this command placed.
 #[derive(Clone)]
@@ -74,6 +75,8 @@ enum Placed {
 struct CommandState {
     done: Shards<FxHashMap<PathBuf, Placed>>,
     ordinals: Mutex<FxHashMap<(Sha256Digest, u32), Vec<PathBuf>>>,
+    /// The action entries whose outputs are placed as producer siblings.
+    siblings: Mutex<FxHashSet<PathBuf>>,
 }
 
 static STATE: RwLock<Option<Arc<CommandState>>> = RwLock::new(None);
@@ -87,6 +90,7 @@ fn state() -> Arc<CommandState> {
         Arc::new(CommandState {
             done: Shards::new(),
             ordinals: Mutex::default(),
+            siblings: Mutex::default(),
         })
     }))
 }
@@ -436,7 +440,156 @@ impl Placer<'_> {
         for (runfiles_root, entries) in runfiles {
             self.runfiles_directory(runfiles_root, entries)?;
         }
+        self.producer_siblings(inputs);
         Ok(self.staged)
+    }
+
+    /// Every other output of the actions that produced the spawn's
+    /// generated inputs, at its exec path (B51): genuine's execution root
+    /// holds every output of every action that ran, and a tool may read a
+    /// sibling it was not given (rules_kotlin's JdepsMerge reads the
+    /// `-kt.jar` beside the jdeps it merges). Undeclared: never keyed or
+    /// verified; what this command placed at a path stays; failures only
+    /// leave a sibling out.
+    fn producer_siblings(&mut self, inputs: &BTreeMap<PathBuf, Staged>) {
+        let mut entries: BTreeSet<PathBuf> = BTreeSet::new();
+        for input in inputs.values() {
+            match input {
+                Staged::File(file) => entries.extend(action_entry(self.root, &file.path)),
+                Staged::Tree(tree) => entries.extend(
+                    tree.files
+                        .values()
+                        .next()
+                        .and_then(|file| action_entry(self.root, &file.path)),
+                ),
+                Staged::SourceDirectory(_) | Staged::Symlink(_) => {}
+            }
+        }
+        for entry in entries {
+            if !self
+                .state
+                .siblings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(entry.clone())
+            {
+                continue;
+            }
+            let Ok(bytes) = read_manifest(&entry.join("manifest.json"), self.root) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
+                continue;
+            };
+            for output in manifest.outputs {
+                // A runfiles tree's MANIFEST (its directory is the tree's)
+                // and a remote-only file have nothing to place.
+                if output.runfiles.is_some() || output.remote.is_some() {
+                    continue;
+                }
+                let Some(name) = unhex(&output.name)
+                    .map(|bytes| PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+                else {
+                    continue;
+                };
+                if !name.starts_with("bazel-out")
+                    || !name
+                        .components()
+                        .all(|component| matches!(component, Component::Normal(_)))
+                {
+                    continue;
+                }
+                let published = entry.join("outputs").join(&name);
+                let _ = self.sibling(&name, &published);
+            }
+        }
+    }
+
+    /// The published output `published` at X path `name`, unless this
+    /// command placed something there: a file as the published inode, a
+    /// tree as a real directory of them, a symlink with its text.
+    fn sibling(&mut self, name: &Path, published: &Path) -> Result<(), String> {
+        let _placing = placing(name);
+        if self.state.get(name).is_some()
+            || name
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| self.state.get(ancestor).is_some())
+        {
+            return Ok(());
+        }
+        let metadata = fs::symlink_metadata(published)
+            .map_err(|e| io_error("cannot inspect", published, e))?;
+        let target = self.local.x.join(name);
+        let current = fs::symlink_metadata(&target).ok();
+        if metadata.file_type().is_symlink() {
+            let text =
+                fs::read_link(published).map_err(|e| io_error("cannot read", published, e))?;
+            let same = current.is_some_and(|current| current.file_type().is_symlink())
+                && fs::read_link(&target).is_ok_and(|found| found == text);
+            if !same {
+                real_parents(&self.local.x, name)?;
+                let temporary = self.local.temporary("sibling");
+                std::os::unix::fs::symlink(&text, &temporary)
+                    .map_err(|e| io_error("cannot link", &temporary, e))?;
+                replace(&temporary, &target)?;
+            }
+            self.state.set(name, Placed::Link(text));
+        } else if metadata.is_dir() {
+            let mut published_entries = BTreeMap::new();
+            let mut found = BTreeMap::new();
+            let same = current.as_ref().is_some_and(fs::Metadata::is_dir)
+                && walk(published, Path::new(""), &mut published_entries)
+                && walk(&target, Path::new(""), &mut found)
+                && published_entries.len() == found.len()
+                && published_entries.iter().all(|(name, metadata)| {
+                    found.get(name).is_some_and(|current| {
+                        current.file_type() == metadata.file_type()
+                            && (!metadata.is_file() || current.ino() == metadata.ino())
+                    })
+                });
+            if !same {
+                let temporary = self.local.temporary("sibling");
+                let directories = link_tree(published, &temporary)?;
+                real_parents(&self.local.x, name)?;
+                replace(&temporary, &target)?;
+                seal_directories(&target, &directories)?;
+            }
+            let root = fs::symlink_metadata(&target)
+                .map_err(|e| io_error("cannot inspect", &target, e))?;
+            self.state.set(
+                name,
+                Placed::Relinked {
+                    source: published.to_path_buf(),
+                    placement: PublishedPlacement::Tree {
+                        device: root.dev(),
+                        inode: root.ino(),
+                    },
+                },
+            );
+        } else if metadata.is_file() {
+            let same = current.is_some_and(|current| {
+                current.dev() == metadata.dev() && current.ino() == metadata.ino()
+            });
+            if !same {
+                real_parents(&self.local.x, name)?;
+                let temporary = self.local.temporary("sibling");
+                hard_link(published, &temporary)
+                    .map_err(|e| io_error("cannot link", &temporary, e))?;
+                replace(&temporary, &target)?;
+            }
+            self.state.set(
+                name,
+                Placed::Relinked {
+                    source: published.to_path_buf(),
+                    placement: PublishedPlacement::File {
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                    },
+                },
+            );
+        }
+        Ok(())
     }
 
     /// A generated input at `name` (below `bazel-out/`).
