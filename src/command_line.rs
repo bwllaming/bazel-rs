@@ -1041,13 +1041,15 @@ mod tests {
 /// (crate::path_mapping): a Group stays 24 bytes (the mapped variants are
 /// boxed), a DeferredVector holds one more pointer (its boxed mapped view)
 /// and an ActionExtra 24 more bytes (the boxed PathMapping and the
-/// transition-set modifiers' `Option<Arc<[String]>>`).
+/// transition-set modifiers' `Option<Arc<[String]>>`). B103 added the
+/// runfiles roots an execution lists (a boxed slice, 16 bytes, empty in
+/// every planned action).
 #[cfg(all(test, target_pointer_width = "64"))]
 mod sizes {
     #[test]
     fn path_mapping_adds_little_to_unmapped_values() {
         assert_eq!(std::mem::size_of::<super::Group>(), 24);
         assert_eq!(std::mem::size_of::<super::DeferredVector>(), 288);
-        assert_eq!(std::mem::size_of::<crate::action::ActionExtra>(), 440);
+        assert_eq!(std::mem::size_of::<crate::action::ActionExtra>(), 456);
     }
 }

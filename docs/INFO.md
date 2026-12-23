@@ -109,7 +109,11 @@ cache never relink each other's (docs/WORKTREES.md):
   (a symlink is the fallback when a hardlink fails). Do not modify them: they
   share the inode with the action cache (a modified output fails its
   cache check and rebuilds, as for any tampering);
-* tree artifacts and output symlinks are symlinks to the published path;
+* tree artifacts and output symlinks are symlinks to the published path —
+  except a tree artifact or a tool's runfiles directory a standalone spawn
+  placed as a real directory in this command (B103,
+  docs/LOCAL_EXECROOT.md), which stays (record entry `Tree`), and a
+  distinct-inode copy of a file such a spawn placed;
 * runfiles trees link the whole `<exe>.runfiles` directory;
 * a test's results link `bazel-out/<cfg>/testlogs/<pkg>/<name>` to the
   published testlogs below `<cache>/tests/<key>/` (test.log, test.xml, ...).
@@ -126,7 +130,7 @@ tree.
 The update is O(changed), not O(outputs) (perf-cache-hits; a warm
 `//src/ts/...` links 25,088 outputs in 16,840 directories): the tree keeps a
 record next to it (`<state>/execroot/.bazel-rs-output-tree`; magic
-`BZRSOTRE`, version 1, blake3 check, postcard body) of the stamps of its
+`BZRSOTRE`, version 3 since B103, blake3 check, postcard body) of the stamps of its
 directories (crate::dir_stamps: device, inode, mode, modification and change
 time) and of the entries it found in them (a hash of the source path, and
 for a hardlink the source's inode). A directory reached from the root
@@ -146,8 +150,14 @@ never fails the command.
 
 ## Divergences
 
-* `execution_root` holds `bazel-out/` only: no symlinks to the workspace's
-  top-level entries or `external/` (genuine's execroot has them).
+* `execution_root` holds genuine's symlink forest since B103
+  (docs/LOCAL_EXECROOT.md): every executing build links the workspace's
+  top-level entries there (not `bazel-*`, `external` or ignored
+  directories) and standalone spawns run in it; `external/` holds links to
+  the repositories those spawns used, into the native repository store (not
+  `<output_base>/external/<repo>`), where genuine links every repository with
+  a package in the closure. After `build --nobuild` there is no execution
+  root (genuine: an empty one).
 * Repository directories are `<cache>/repositories/external/<name>`
   (docs/REPOSITORY_SLOTS.md), not `$(bazel-rs info output_base)/external/<name>`:
   the repository store is the output base of repositories. Its

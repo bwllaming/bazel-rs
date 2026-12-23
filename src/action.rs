@@ -611,7 +611,7 @@ pub struct ActionExtra {
     /// in the persistent execution root gets each as a real directory of
     /// links (crate::action::local_execroot). Never keyed or persisted.
     #[serde(skip)]
-    pub runfiles_roots: Vec<PathBuf>,
+    pub runfiles_roots: Box<[PathBuf]>,
     /// The owner as the console reports it (ActionOwner: label, location,
     /// target kind, aspects, tool configuration; crate::action_console),
     /// one shared value per configured target, set by planning. Never

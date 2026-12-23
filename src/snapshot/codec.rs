@@ -2445,6 +2445,7 @@ mod tests {
                 constant_metadata: vec!["bazel-out/volatile-status.txt".into()],
                 java_compile: None,
                 aquery: None,
+                runfiles_roots: Box::default(),
                 owner: Some(
                     "//pkg:gen\0/ws/pkg/BUILD:1:8\0genrule rule\0\x000\0c\0@@platforms//host:host"
                         .into(),

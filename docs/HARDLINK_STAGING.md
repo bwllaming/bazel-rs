@@ -1,7 +1,12 @@
 # Action input staging and output publication without copies (N36)
 
 Native actions run in a fresh per-action execution root
-(`<cache>/work/<key>-<pid>-<n>/execroot`, `src/action.rs`). Until N36 every
+(`<cache>/work/<key>-<pid>-<n>/execroot`, `src/action.rs`) — except, since
+B103, standalone spawns, which run in the workspace's persistent execution
+root `<state>/execroot/_main` (docs/LOCAL_EXECROOT.md): there sources are
+reached through the symlink forest and only generated inputs are placed, as
+the same store hardlinks with the same distinct-inode copies, verified the
+same way. Until N36 every
 input was read into memory and written again as a copy into that root, every
 output was read and written again into the completed cache entry, and
 `actions.symlink` outputs were copies. Large shared inputs (SDKs, toolchains,
@@ -642,6 +647,10 @@ state fails the action, a change time alone (a tool hardlinked the file)
 re-checks the keyed content, and either drops the entry, so the next staging
 inspects the file again (`a_verified_tree_file_changed_in_place_fails_the_check`).
 The checks after the process use one `fstatat` per file.
+
+**Not for standalone spawns** (B103): they run in the persistent execution
+root (docs/LOCAL_EXECROOT.md), which is never stashed; their work directory
+holds only the logs and the entry being published.
 
 **Work directories of killed commands.** A command killed mid-build (or
 crashing) leaves its execution roots in `work/` — with reuse up to 64

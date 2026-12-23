@@ -260,7 +260,12 @@ fn the_first_failure_interrupts_the_actions_in_flight() {
         }
         let bin_pkg = listing(&ws.join("bazel-bin/pkg"));
         match case {
-            "rerun" => assert_eq!(bin_pkg.as_ref(), Some(&expected["bin_pkg"]), "{context}"),
+            // Standalone spawns run in the persistent execution root (B103,
+            // docs/LOCAL_EXECROOT.md): the interrupted sleepers' partial
+            // outputs stay there, as in genuine's.
+            "rerun" | "standalone" => {
+                assert_eq!(bin_pkg.as_ref(), Some(&expected["bin_pkg"]), "{context}");
+            }
             // The completed actions' outputs are published: the test's
             // script, its repository mapping and runfiles manifest (whose
             // paths name each one's own execution root).

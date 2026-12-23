@@ -1,0 +1,224 @@
+# Standalone spawns in the persistent execution root (B103)
+
+Code: `src/execroot.rs` (planting, temporaries, `local-spawn-runner.*`),
+`src/action/local_execroot.rs` (placing inputs, outputs, verification
+records), `crate::action::execute_with_remote_inner` (the standalone branch),
+`crate::output_tree` (record v3), `crate::worktree::{workspace,
+state_identity}`. Tests: `tests/local_execroot.rs` against the genuine
+capture `tests/fixtures/local_execroot` (`capture.py`,
+`reference_receipt.json`), `tests/input_modes.rs` (standalone row),
+`tests/distinct_inodes.rs`, `tests/hardlink_staging.rs`,
+`tests/source_directories.rs`, unit tests in `src/execroot.rs`. Bug row:
+docs/OSS_CORPUS.md B103.
+
+## The bug
+
+Genuine Bazel 9.3.1 runs a spawn of the `standalone`/`local` strategy —
+`local = True` genrules, the `local`, `no-sandbox` and `nosandbox` tags,
+`--spawn_strategy=local|standalone`, `--strategy=M=local`, the fallback when
+no sandbox works, `--remote_local_fallback` — in its one execution root
+`<output_base>/execroot/_main` (LocalSpawnRunner.java:360-369: the working
+directory is the execution root). That root is a symlink forest of the
+workspace's top-level entries (SymlinkForest), `external/<repo>` links and
+the real `bazel-out/` output tree. bazel-rs ran such a spawn in a fresh
+per-action work directory (`<cache>/work/<key>-<pid>-<n>/execroot`) holding
+only its staged inputs. bwllaming/code's `src/docker/docker.bzl` genrules
+(`local = True`) showed three symptoms:
+
+1. BuildKit's `-f` rejects a Dockerfile that is itself a symlink (a staged
+   live source link); genuine's `docker/Dockerfile` is a regular file
+   reached through the forest's `docker` directory link.
+2. `$PWD` and `realpath` of inputs baked into outputs named the deleted work
+   directory.
+3. Undeclared reads (`ruff check src/python`) saw only the staged inputs.
+
+## What genuine does (capture)
+
+`tests/fixtures/local_execroot` (genuine 9.3.1, `--batch`, this host; probes
+`local = True`, `tags = ["no-sandbox"]` and a plain genrule under
+`--spawn_strategy=local`, all three alike):
+
+| question | genuine 9.3.1 |
+|---|---|
+| `build --nobuild` | plants nothing: the execution root is an empty directory |
+| the forest | one link per workspace entry, dotfiles and `.git` included (`.bazelignore`, `MODULE.bazel.lock`, ...); not `bazel-*`, `external`, nor a directory ignored by `.bazelignore` or REPO.bazel `ignore_directories()` |
+| `external/` | a real directory of links to the repositories with a package in the closure (here `bazel_tools`, a generated and a local repository; not the unused ones, not `platforms` although it was fetched) |
+| local repository | `external/<repo>` → `<output_base>/external/<repo>` → the directory (`rctx.symlink(path, ".")`) |
+| generated inputs | regular files at their `bazel-out/` paths, mode 0555, `nlink` 1, distinct inodes for distinct artifacts with one content; `realpath` stays in the execution root |
+| tree artifacts | real directories |
+| a tool's runfiles | a real `<tool>.runfiles` directory of symlinks: generated files and tree artifacts (one link per tree) to `<execroot>/<exec path>`, sources to the workspace, repository files to `<output_base>/external/<repo>/...`; `MANIFEST` and `_repo_mapping` links to `<tool>.runfiles_manifest` / `<tool>.repo_mapping` beside the tool |
+| while a spawn runs | `local-spawn-runner.<random>/work` in the execution root (createActionTemp); concurrent spawns see each other's |
+| outputs | removed before the spawn; their directories real |
+| `$PWD` | `pwd -P` = the execution root, still there after the build |
+| undeclared reads | the workspace through the forest |
+
+## Design (phase 1)
+
+X = `<state>/execroot/_main` (docs/INFO.md, the native output tree).
+
+**Planting** (`execroot::plant`, at `execute.start` of every executing
+`build`, `test`, `run`; ExecutionTool.prepareForExecution →
+SymlinkForest.eagerlyPlantSymlinkForestSinglePackagePath). Every entry of X
+not prefixed `bazel-` that is not the wanted link goes, never following a
+link (SymlinkForest.deleteTreesBelowNotPrefixed, :112-120); each top-level
+workspace entry is linked (SymlinkForest.symlinkShouldBePlanted, :431-443;
+the ignored directories from `.bazelignore` and REPO.bazel, read outside any
+recording because a snapshot hit has no repository set). Links already in
+place stay: planting is by difference. `external/` goes as a whole and is
+planted again as spawns need it (genuine plants the closure's repositories
+lazily, IncrementalPackageRoots.plantSingleSymlinkForPackage, and creates
+`external/` with the first link). Temporaries live in
+`<state>/execroot/.tmp-<pid>/` (outside X, on its file system); planting
+sweeps those of dead processes, `execroot::finish` removes the own one after
+the output tree's publication. X on another file system than the cache (an
+`--output_base` elsewhere) keeps per-action work directories, as does
+`BAZEL_RS_LOCAL_EXECROOT=0`. A planting failure is a warning and keeps them
+too (genuine fails the build).
+
+**Which spawns.** The generic process spawns of `execute_with_remote_inner`
+whose strategy resolves to `standalone` (any of the triggers above), not
+path-mapped (those cannot run standalone), not workers or Java spawns.
+
+**Placing inputs** (`local_execroot::materialize_inputs`). Sources need
+nothing: the forest reaches them. For the rest, each X path is placed once
+per command (a per-command done-set; striped per-path locks; what a runfiles
+directory or an alias names is placed first, so no lock is held while taking
+another):
+
+* a generated file: a hardlink of its store file (a temporary renamed into
+  place; an existing X file is never opened for writing). Distinct artifacts
+  with one content get distinct inodes: the first artifact of a content
+  placed by the command gets the blob `cas/<digest>-<mode>`, the `n`th
+  further one the distinct copy `cas/<digest>-<mode>.<n>` (ordinals per
+  command, as staging's "Distinct artifacts, distinct inodes",
+  docs/HARDLINK_STAGING.md). A path already holding the chosen inode is kept;
+* an `actions.symlink` alias: a link to its target's X path (or to the
+  source/tree file it names), as genuine's SymlinkAction links the target's
+  execution root path;
+* a tree artifact: a REAL directory of its files' store inodes, sealed
+  (0555) once in place like the published tree (B102: `find` does not
+  descend a starting-point symlink); kept when it holds exactly those inodes;
+* a tool's runfiles (`ActionExtra::runfiles_roots`, the shared input groups
+  that are runfiles trees, set by the scheduler): a real directory of links,
+  generated entries to `X/<exec path>` (the artifact placed there first),
+  sources to the workspace, repository files into the repository's directory
+  — at their own runfiles path, so a repository's relative link stays a link
+  in the chain — and empty files; kept when it holds exactly these entries;
+* `external/<repo>`: a link to the directory the spawn's inputs come from:
+  the published tree in use (`<cache>/repositories/direct/trees/<identity>`,
+  not the slot, which another worktree may re-point), a mutable slot
+  (self-referencing and written-into repositories), the embedded tools'
+  tree for `bazel_tools` (genrule's compiled-in setup script).
+
+An input X cannot present (none known) falls back to a per-action work
+directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
+`BAZEL_RS_DEBUG_LOCAL_EXECROOT=1` names the place).
+
+**Verification without staging**, with the existing messages (`input '<path>'
+changed while it was being staged`, `input dependency <path> was modified
+during execution.`): a source is checked like a live source link
+(docs/INPUT_MODES.md) without the link — the keyed size, mode and content at
+placement, the same inode and state after the process; one modified in the
+last 2 s (or on a filesystem stamped by another host's clock) is hashed
+again after the process instead; a repository file like a tree link; a
+generated file by its X inode (the store file is removed when it changed); a
+file X presents elsewhere than the key read it (the embedded tools' copy of a
+compiled-in input, a repository link) by its content where X presents it.
+Source directories are read again after the process. Undeclared reads are
+not keyed, as in genuine.
+
+**Outputs** (`prepare_outputs`, `relink_published`). Before the spawn every
+declared output is removed from X (AbstractAction.deleteOutputs,
+:438-470) — an earlier build's output there is a hardlink of a store blob,
+which a rerun as root (Docker) would otherwise write through — its
+directories are made real, replacing a symlinked ancestor such as an earlier
+output tree's tree or runfiles link (ActionOutputDirectoryHelper
+.forceCreateDirectoryAndParents, :147-229), tree outputs are created, and
+parameter files are written atomically (VirtualActionInput
+.atomicallyWriteRelativeTo). After success the outputs are published from X
+as before (`publish_file`/`publish_tree`), then put back in X: a file as the
+published inode, a tree as a real directory of the published inodes, a
+symlink with its text. A failed spawn leaves X as the process left it. X is
+never stashed for reuse (`reusable = false`); `--sandbox_debug` does not
+apply.
+
+**Keys.** A `local`/`no-cache` action (`!may_be_cached`: it never reaches a
+shared cache) frames the workspace's state directory (`local-execroot-v1`):
+its outputs may hold X's path, and the native cache is shared by every
+worktree, where genuine's action cache is per output base. Other keys, the
+REAPI key and aquery's are unchanged; the strategy never enters a key.
+
+**The output tree** (docs/INFO.md "The output tree"). Record version 3 adds
+`EntryKind::Tree`: a real directory a standalone spawn placed (a tree
+artifact, a tool's runfiles directory) is kept by the publication after the
+graph, and so is a distinct-inode copy of a file; the next build's
+publication keeps a recorded tree in a clean directory. Anything this
+command did not place is linked as before (and a real directory there
+replaced). `replace_entry` removes a directory without following links,
+read-only directories made writable first.
+
+**Concurrency.** The exclusive output base lock (docs/COMMANDS.md, 0.5.26)
+gives one command per workspace; within it the done-set and striped locks
+serialize the placement of each path. A program started by `run` that runs
+bazel in its workspace (the lock is released at exec) re-plants by
+difference.
+
+## Walkers never follow X's links
+
+X links into the workspace and the repository store, so everything that
+walks `<state>` or X must not follow links: the cache's collection (sizing
+by `DirEntry::metadata`, removal by `remove_in_place`, both `lstat`-based),
+`clean`/`--expunge`/`--async` (`output_base::remove_tree`), the output tree
+(`dir_stamps` opens with `O_NOFOLLOW`; `replace_entry` now uses
+`remove_tree`), the deleted-worktree sweep (the collection's trash), the
+digest memos (X is `Area::Transient`: nothing below it is recorded), the
+analysis snapshot and `affected` (they never read X), globs (they skip
+`bazel-rs-out` and the convenience links; X has no `bazel-*` link, so the
+default cache inside the workspace forms no cycle). Test
+`clean_and_gc_never_follow_the_execution_root_s_links`: a deleted
+workspace's state whose `external/bazel_tools` links the embedded tools'
+70 MiB tree is sized under 1 MiB and swept without touching the tree, and
+`clean` in all three forms keeps the workspace's files. The collection never
+removes `cas/` blobs X hardlinks while their inode lives (X keeps the
+inode); a tree an `external/` link names is used by the command that planted
+it, and a link that dangles after a later collection is planted again by the
+next spawn that needs it.
+
+## Differences that remain (declared)
+
+* `external/<repo>` and repository runfiles link into the native repository
+  store (`<cache>/repositories/...`, docs/REPOSITORY_SLOTS.md), not
+  `<output_base>/external/<repo>`; a `local_repository` is a published tree
+  natively, so `realpath` of its files is the tree's, not the directory's.
+* `external/` holds the repositories of this command's standalone spawns'
+  inputs (genuine: every repository with a package in the closure).
+* Generated inputs share their store inode (`nlink` > 1, distinct copies for
+  distinct artifacts); X's files are read-only store inodes.
+* A tool's runfiles directory has no `MANIFEST` (native tools have no
+  runfiles manifest); the runfiles links of an alias chain name the final
+  artifact's X path.
+* `build --nobuild` leaves no execution root (genuine: an empty one).
+* `local-spawn-runner.<n>` uses a process-unique number (genuine: random).
+
+## Phase 2 (not done)
+
+Tests under `--spawn_strategy=local` (their working directory is the test's
+runfiles tree in X: needs real runfiles directories in X, together with
+B101's redo), persistent workers and Java spawns keep today's per-action
+work directories (a worker's own working directory, docs/PERSISTENT_WORKERS.md).
+Sandboxed spawns are unchanged (the staging cost of large sandboxed actions,
+item 8 of the design, is not addressed here).
+
+## Cost
+
+A `local = True` genrule reading 9,000 sources and 1,000 generated files
+(fast release build, `--jobs=8`; before = `BAZEL_RS_LOCAL_EXECROOT=0`):
+
+| case | input staging | build wall |
+|---|---|---|
+| per-action work directory (9,000 live links, 1,001 blobs) | 0.20–0.24 s | 745–879 ms |
+| X after `clean` (1,000 files placed) | 0.073–0.074 s | 530–551 ms |
+| X warm (1,000 files kept) | 0.049–0.053 s | 427–515 ms |
+
+`PERF-STAGE local-execroot <s> spawns=<n> files=<n> kept=<n> links=<n>
+trees=<n> runfiles=<n> fallbacks=<n>` under `BAZEL_RS_TIMING`.

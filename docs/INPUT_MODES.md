@@ -44,6 +44,16 @@ on genuine, 0444/0555 and the blob's time on bazel-rs; the tar and zip
 differ in every source and repository member's mode, the tar also in the
 sources' mtimes.
 
+**Since B103** a standalone spawn runs in the persistent execution root
+(docs/LOCAL_EXECROOT.md) and sees what genuine's `local` row shows: sources
+through the workspace symlink forest (a source in a subdirectory is then a
+regular file behind a directory link, as in genuine), repository files
+through `external/<repo>` directory links (a repository's relative symlink
+stays one), a tool's runfiles as genuine's links. `tests/input_modes.rs`
+compares the standalone row with genuine's in every column but the
+repository files' modes (sealed trees, "Repository files"). The live-link
+checks below still verify each source, without the link.
+
 ## Constraints
 
 * **The store stays immutable through a staged input.** A store file

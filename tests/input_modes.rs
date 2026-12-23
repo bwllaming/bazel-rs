@@ -13,14 +13,18 @@
 //! there its sources stay read-only blobs in actions and tool runfiles
 //! (review F2); the standalone row is compared with genuine's.
 //!
-//! Compared per line: the mode and mtime columns (and the copies') for
-//! every source, alias, generated and tree file; the link kind for the
-//! sources and the alias (genuine: symlinks everywhere). Declared
-//! differences left: a repository's files show their sealed modes (no write
-//! bits; genuine: the repository rule's) and a repository's relative symlink
-//! is staged as a link to its resolved file; generated and tree files are
-//! hardlinked blobs (genuine: symlinks in its sandbox), and genuine's
-//! sandbox links a source through one more absolute link (the execroot's).
+//! Standalone spawns run in the persistent execution root since B103
+//! (docs/LOCAL_EXECROOT.md): their inputs and their tool's runfiles are
+//! compared with genuine's standalone row in every column (link kinds,
+//! link texts, chains, modes, times, the copies'), but the repository
+//! files' sealed modes (no write bits; genuine: the repository rule's).
+//! Sandboxed and test rows, compared per line: the mode and mtime columns
+//! (and the copies') for every source, alias, generated and tree file; the
+//! link kind for the sources and the alias. Declared differences left
+//! there: the sealed modes; a repository's relative symlink is staged as a
+//! link to its resolved file; generated and tree files are hardlinked
+//! blobs (genuine: symlinks in its sandbox), and genuine's sandbox links a
+//! source through one more absolute link (the execroot's).
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::collections::BTreeMap;

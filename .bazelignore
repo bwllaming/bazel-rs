@@ -136,6 +136,8 @@ tests/fixtures/label_passthrough/workspace
 tests/fixtures/linked_build_file/workspace
 tests/fixtures/load_declarations
 tests/fixtures/loading
+tests/fixtures/local_execroot/repos
+tests/fixtures/local_execroot/workspace
 tests/fixtures/lockfile_extensions/workspace
 tests/fixtures/macro_finalizers/workspace
 tests/fixtures/mod_command/sources

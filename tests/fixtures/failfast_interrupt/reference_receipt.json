@@ -3,7 +3,7 @@
  "command": "python3 tests/fixtures/failfast_interrupt/capture.py --bazel <bazel-9.3.1> --scratch <dir>",
  "notes": [
   "Genuine interrupts the actions in flight at the first failure without --keep_going: every case ends within a second of the ERROR line, no sleeper, test or worker process survives, nothing is written to the disk cache, the interrupted actions count as internal processes (their ActionCompletionEvent) and the rerun executes the sleeper again.",
-  "Declared divergence (bin_pkg): bazel-rs publishes only what completed into the output tree, so bazel-bin/pkg has no partial outputs of interrupted standalone spawns (genuine's ran in the execroot), no parameter file of the interrupted worker action and no empty package directory.",
+  "Declared divergence (bin_pkg): bazel-rs publishes only what completed into the output tree, so bazel-bin/pkg has no parameter file of the interrupted worker action and no empty package directory. Since B103 the interrupted standalone spawns ran in the persistent execution root and leave their partial outputs there, as genuine's (docs/LOCAL_EXECROOT.md).",
   "Test case: the build summary lines and the completed actions' outputs (bazel-bin/pkg/slow_test.sh*) are matched natively since parity-small (the runfiles manifest's paths name each one's execution root); the interrupted test counts as an internal process."
  ],
  "rows": [

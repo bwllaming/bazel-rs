@@ -282,6 +282,7 @@ fn io(what: &str, path: &Path, error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::fs::symlink;
 
     fn fixture() -> tempfile::TempDir {
@@ -342,5 +343,30 @@ mod tests {
         plant_at(&cache, &workspace).unwrap().unwrap();
         assert_eq!(fs::read_link(x.join("src")).unwrap(), workspace.join("src"));
         assert!(root.temporaries.is_dir());
+    }
+
+    /// Temporaries of a process that is gone are swept; a live process's
+    /// stay.
+    #[test]
+    fn temporaries_of_dead_processes_are_swept() {
+        let temp = fixture();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let mut live = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        for pid in [dead, live.id()] {
+            let directory = temp.path().join(format!(".tmp-{pid}"));
+            fs::create_dir_all(directory.join("sub")).unwrap();
+            fs::set_permissions(directory.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        sweep_temporaries(temp.path());
+        assert!(!temp.path().join(format!(".tmp-{dead}")).exists());
+        assert!(temp.path().join(format!(".tmp-{}", live.id())).exists());
+        live.kill().unwrap();
+        live.wait().unwrap();
+        let _ = crate::output_base::remove_tree(&temp.path().join(format!(".tmp-{}", live.id())));
     }
 }

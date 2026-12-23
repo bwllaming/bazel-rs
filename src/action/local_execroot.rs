@@ -57,8 +57,8 @@ enum Placed {
     },
     /// A symlink with this text.
     Link(PathBuf),
-    /// A real runfiles directory.
-    Runfiles,
+    /// A real runfiles directory (its device and inode).
+    Runfiles { device: u64, inode: u64 },
     /// An output this command's spawn published, put back at its path
     /// ([`relink_published`]): a placement the output tree keeps, which an
     /// input placement checks again (its distinct inodes).
@@ -152,7 +152,8 @@ fn placing(path: &Path) -> std::sync::MutexGuard<'static, ()> {
 
 /// What the output tree (crate::output_tree) may keep at `exec` for the
 /// published output `source`: what this command placed there for it, when
-/// it is still there (a distinct copy of a file, a real tree directory).
+/// it is still there (a distinct copy of a file, a real tree or runfiles
+/// directory).
 pub fn placement(exec: &Path, source: &Path) -> Option<PublishedPlacement> {
     let state = STATE.read().unwrap_or_else(|e| e.into_inner()).clone()?;
     match state.get(exec)? {
@@ -175,6 +176,9 @@ pub fn placement(exec: &Path, source: &Path) -> Option<PublishedPlacement> {
             source: published,
             placement,
         } if published == source => Some(placement),
+        // A tool's runfiles directory: this command's mapping of the
+        // runfiles tree published at `source` (one per exec path).
+        Placed::Runfiles { device, inode } => Some(PublishedPlacement::Tree { device, inode }),
         _ => None,
     }
 }
@@ -711,7 +715,7 @@ impl Placer<'_> {
         entries: Vec<(PathBuf, RunfileEntry)>,
     ) -> Result<(), Failure> {
         let _placing = placing(runfiles_root);
-        if matches!(self.state.get(runfiles_root), Some(Placed::Runfiles)) {
+        if matches!(self.state.get(runfiles_root), Some(Placed::Runfiles { .. })) {
             return Ok(());
         }
         let target = self.local.x.join(runfiles_root);
@@ -741,7 +745,15 @@ impl Placer<'_> {
             replace(&temporary, &target)?;
             count(RUNFILES);
         }
-        self.state.set(runfiles_root, Placed::Runfiles);
+        let metadata =
+            fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
+        self.state.set(
+            runfiles_root,
+            Placed::Runfiles {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+        );
         Ok(())
     }
 
@@ -1277,4 +1289,128 @@ fn link_tree(source: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>, Str
         }
     }
     Ok(directories)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("local-execroot-")
+            .tempdir()
+            .unwrap()
+    }
+
+    #[test]
+    fn suffixes_are_stripped_by_components() {
+        let path = Path::new("/c/repositories/direct/trees/abc/pkg/f.txt");
+        assert_eq!(
+            strip_suffix(path, Path::new("pkg/f.txt")),
+            Some(Path::new("/c/repositories/direct/trees/abc"))
+        );
+        assert_eq!(strip_suffix(path, Path::new("other/f.txt")), None);
+        assert_eq!(
+            strip_suffix(Path::new("/a/real.txt"), Path::new("link.txt")),
+            None
+        );
+    }
+
+    /// An ancestor that is a symlink (an earlier output tree's link into
+    /// the action cache) is replaced by a real directory, never written
+    /// through.
+    #[test]
+    fn parents_are_made_real_without_writing_through_links() {
+        let temp = temp();
+        let x = temp.path().join("x");
+        let entry = temp.path().join("entry");
+        fs::create_dir_all(x.join("bazel-out/k8/bin")).unwrap();
+        fs::create_dir_all(&entry).unwrap();
+        symlink(&entry, x.join("bazel-out/k8/bin/tool.runfiles")).unwrap();
+        real_parents(&x, Path::new("bazel-out/k8/bin/tool.runfiles/_main/f")).unwrap();
+        let runfiles = fs::symlink_metadata(x.join("bazel-out/k8/bin/tool.runfiles")).unwrap();
+        assert!(runfiles.is_dir() && !runfiles.file_type().is_symlink());
+        assert!(x.join("bazel-out/k8/bin/tool.runfiles/_main").is_dir());
+        assert_eq!(fs::read_dir(&entry).unwrap().count(), 0);
+    }
+
+    /// A directory replaces a link or a file, and a read-only directory is
+    /// replaced (moved aside, removed) without following anything.
+    #[test]
+    fn replacements_take_any_kind_of_entry() {
+        let temp = temp();
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("kept"), "k").unwrap();
+        let target = temp.path().join("target");
+        symlink(&outside, &target).unwrap();
+        let new = temp.path().join("new");
+        fs::create_dir(&new).unwrap();
+        fs::write(new.join("f"), "1").unwrap();
+        replace(&new, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("f")).unwrap(), "1");
+        // A sealed directory holding a link out.
+        symlink(&outside, target.join("link")).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+        let newer = temp.path().join("newer");
+        fs::create_dir(&newer).unwrap();
+        replace(&newer, &target).unwrap();
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(outside.join("kept")).unwrap(), "k");
+        // A file over a file.
+        let file = temp.path().join("file");
+        fs::write(&file, "old").unwrap();
+        let fresh = temp.path().join("fresh");
+        fs::write(&fresh, "new").unwrap();
+        replace(&fresh, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+    }
+
+    /// A runfiles directory is kept only when it holds exactly the wanted
+    /// links (with their texts), empty files and the directories above.
+    #[test]
+    fn runfiles_directories_are_compared_exactly() {
+        let temp = temp();
+        let root = temp.path().join("tool.runfiles");
+        fs::create_dir_all(root.join("_main/pkg")).unwrap();
+        symlink("/x/gen.txt", root.join("_main/pkg/gen.txt")).unwrap();
+        fs::write(root.join("_main/pkg/__init__.py"), "").unwrap();
+        let entries = vec![
+            (
+                PathBuf::from("_main/pkg/gen.txt"),
+                RunfileEntry::Link(PathBuf::from("/x/gen.txt")),
+            ),
+            (PathBuf::from("_main/pkg/__init__.py"), RunfileEntry::Empty),
+        ];
+        assert!(runfiles_hold(&root, &entries));
+        let other = vec![(
+            PathBuf::from("_main/pkg/gen.txt"),
+            RunfileEntry::Link(PathBuf::from("/y/gen.txt")),
+        )];
+        assert!(!runfiles_hold(&root, &other));
+        fs::write(root.join("_main/extra"), "").unwrap();
+        assert!(!runfiles_hold(&root, &entries));
+    }
+
+    /// Distinct artifacts of one content get ordinals in the order they
+    /// were first placed; an artifact keeps its ordinal.
+    #[test]
+    fn ordinals_are_per_artifact_and_command() {
+        reset();
+        let input = |path: &str| Input {
+            path: PathBuf::from(path),
+            digest: Sha256Digest([1; 32]),
+            size: 5,
+            executable: 0o111,
+            mode: 0o555,
+        };
+        let state = state();
+        assert_eq!(state.ordinal(&input("/c/actions/a/outputs/x")), 0);
+        assert_eq!(state.ordinal(&input("/c/actions/b/outputs/y")), 1);
+        assert_eq!(state.ordinal(&input("/c/actions/a/outputs/x")), 0);
+        reset();
+        assert_eq!(super::state().ordinal(&input("/c/actions/b/outputs/y")), 0);
+        reset();
+    }
 }

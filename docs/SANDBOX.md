@@ -92,6 +92,13 @@ fails here and in Docker with the reasons recorded there).
   per-action work directory), retained exactly when `--sandbox_debug` is on
   (`runSpawn`'s finally deletes the sandbox otherwise, :172-178). Failed
   actions never enter the action cache, in either engine.
+- **Standalone spawns run in the persistent execution root** (B103,
+  docs/LOCAL_EXECROOT.md): a spawn resolving to `standalone`/`local` (the
+  `local`, `no-sandbox`, `nosandbox` tags, `local = True`, the strategy
+  flags, the remote local fallback) runs in `<state>/execroot/_main` with
+  the workspace's symlink forest, `external/<repo>` links and its generated
+  inputs placed there, like genuine's LocalSpawnRunner, not in a per-action
+  work directory; workers, Java spawns and tests keep theirs (phase 2).
 - The strategy wraps execution only. The action key (and the runfiles tree
   layout an action sees) is strategy-independent: an entry produced sandboxed
   satisfies a standalone request and vice versa
