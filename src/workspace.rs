@@ -145,6 +145,16 @@ pub fn discover_packages_skipping(
                 note_skipped_directory(&path);
                 continue;
             }
+            // An output base's execution root (`<state>/execroot`, marked
+            // like genuine's by DO_NOT_BUILD_HERE): a native cache may lie
+            // inside the workspace (another worktree's or an earlier
+            // `--cache-dir`), and its execution root's symlink forest
+            // (crate::execroot, B103) links the workspace's BUILD files.
+            // Bazel's output base is never below the workspace.
+            if name == "execroot" && is_regular_file(&path.join(crate::execroot::MARKER))? {
+                note_skipped_directory(&path);
+                continue;
+            }
             // ProcessPackageDirectory looks the directory up as a package
             // (ProcessPackageDirectory.java:131-176): an invalid package name
             // is `invalidPackageName`, not an error, and its subdirectories'
@@ -734,6 +744,28 @@ mod tests {
         assert_eq!(
             discover_packages_skipping(&temp.0, "", &none(), &[canonical.join("cache")]).unwrap(),
             expected
+        );
+    }
+
+    /// An execution root of a native cache inside the workspace (another
+    /// cache than the command's own), whose forest links the workspace's
+    /// BUILD file (crate::execroot): never a package, nor anything below
+    /// it; an `execroot` directory without the marker is walked.
+    #[test]
+    fn marked_execution_roots_are_never_packages() {
+        use std::os::unix::fs::symlink;
+        let temp = Temp::new();
+        let build = temp.file("BUILD");
+        temp.file("pkg/BUILD");
+        let x = temp.0.join("other-cache/worktrees/ws-1/execroot/_main");
+        fs::create_dir_all(x.join("sub")).unwrap();
+        symlink(&build, x.join("BUILD")).unwrap();
+        temp.file("other-cache/worktrees/ws-1/execroot/_main/sub/BUILD");
+        temp.file("other-cache/worktrees/ws-1/execroot/DO_NOT_BUILD_HERE");
+        temp.file("tools/execroot/BUILD");
+        assert_eq!(
+            discover_packages(&temp.0, "", &none()).unwrap(),
+            ["", "pkg", "tools/execroot"]
         );
     }
 

@@ -67,7 +67,13 @@ recording because a snapshot hit has no repository set). Links already in
 place stay: planting is by difference. `external/` goes as a whole and is
 planted again as spawns need it (genuine plants the closure's repositories
 lazily, IncrementalPackageRoots.plantSingleSymlinkForPackage, and creates
-`external/` with the first link). Temporaries live in
+`external/` with the first link). Planting writes
+`<state>/execroot/DO_NOT_BUILD_HERE` (the workspace's path), as genuine
+writes it into `<output_base>/execroot`; package discovery (`//...`) never
+descends into an `execroot` directory holding it, since a native cache may
+lie inside the workspace (an earlier `--cache-dir`, another worktree's) and
+its forest links the workspace's BUILD files (genuine's output base is never
+below the workspace). Temporaries live in
 `<state>/execroot/.tmp-<pid>/` (outside X, on its file system); planting
 sweeps those of dead processes, `execroot::finish` removes the own one after
 the output tree's publication. X on another file system than the cache (an
@@ -181,7 +187,9 @@ by `DirEntry::metadata`, removal by `remove_in_place`, both `lstat`-based),
 digest memos (X is `Area::Transient`: nothing below it is recorded), the
 analysis snapshot and `affected` (they never read X), globs (they skip
 `bazel-rs-out` and the convenience links; X has no `bazel-*` link, so the
-default cache inside the workspace forms no cycle). Test
+default cache inside the workspace forms no cycle), package discovery
+(skips a marked `execroot`, above; `tests/loading.rs`'s two caches inside one
+workspace found the forest's root as a package before the marker). Test
 `clean_and_gc_never_follow_the_execution_root_s_links`: a deleted
 workspace's state whose `external/bazel_tools` links the embedded tools'
 70 MiB tree is sized under 1 MiB and swept without touching the tree, and

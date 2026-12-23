@@ -339,8 +339,16 @@ fn inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                     continue;
                 }
                 // A sibling name beside the trees
-                // (docs/REPOSITORY_SIBLING_NAMES.md): its link text.
-                if kind.is_symlink() && at.ends_with("trees") {
+                // (docs/REPOSITORY_SIBLING_NAMES.md), or a link of an
+                // execution root's forest into the workspace or the store
+                // (docs/LOCAL_EXECROOT.md): its link text.
+                let forest = entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .any(|component| component.as_os_str() == "execroot");
+                if kind.is_symlink() && (at.ends_with("trees") || forest) {
                     out.insert(
                         entry.path().strip_prefix(root).unwrap().to_owned(),
                         fs::read_link(entry.path())

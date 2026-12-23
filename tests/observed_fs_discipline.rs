@@ -71,6 +71,9 @@ const ALLOWED_MODULES: &[&str] = &[
     "observed_fs",
     // The execution root's output tree, written after execution.
     "output_tree",
+    // The execution root's symlink forest, planted when execution starts
+    // (B103, docs/LOCAL_EXECROOT.md): after planning, never an input of it.
+    "execroot",
     // Directory stamps of published trees and of the output tree, checked
     // by the executor's cache checks and the output tree update.
     "dir_stamps",

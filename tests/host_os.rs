@@ -292,8 +292,16 @@ fn inventory(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
             for entry in entries {
                 let entry = entry.unwrap();
                 // A sibling name beside the trees
-                // (docs/REPOSITORY_SIBLING_NAMES.md): its link text.
-                if entry.file_type().unwrap().is_symlink() && at.ends_with("trees") {
+                // (docs/REPOSITORY_SIBLING_NAMES.md), or a link of an
+                // execution root's forest into the workspace or the store
+                // (docs/LOCAL_EXECROOT.md): its link text.
+                let forest = entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .any(|component| component.as_os_str() == "execroot");
+                if entry.file_type().unwrap().is_symlink() && (at.ends_with("trees") || forest) {
                     result.insert(
                         entry.path().strip_prefix(root).unwrap().to_owned(),
                         (

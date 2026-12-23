@@ -79,6 +79,11 @@ fn enabled() -> bool {
 /// `--symlink_prefix` default; `bazel-rs-out`, the default cache, too).
 const KEPT_PREFIX: &str = "bazel-";
 
+/// `<state>/execroot/DO_NOT_BUILD_HERE`, holding the workspace's path, as
+/// genuine writes it into `<output_base>/execroot`: package discovery never
+/// descends into an execution root marked so (crate::workspace).
+pub const MARKER: &str = "DO_NOT_BUILD_HERE";
+
 /// `local-spawn-runner.<n>`: LocalSpawnRunner.createActionTemp's directory
 /// in the execution root (LocalSpawnRunner.java:180-182).
 pub const SPAWN_RUNNER_PREFIX: &str = "local-spawn-runner.";
@@ -138,6 +143,11 @@ fn plant_at(cache: &Path, workspace: &Path) -> Result<Option<LocalRoot>, String>
         .parent()
         .ok_or_else(|| format!("{} has no parent", x.display()))?
         .to_path_buf();
+    let marker = parent.join(MARKER);
+    let text = workspace.as_os_str().as_bytes();
+    if fs::read(&marker).ok().as_deref() != Some(text) {
+        fs::write(&marker, text).map_err(|e| io("cannot write", &marker, &e))?;
+    }
     sweep_temporaries(&parent);
     let temporaries = parent.join(format!(".tmp-{}", std::process::id()));
     if let Err((path, error)) = crate::output_base::remove_tree(&temporaries) {
