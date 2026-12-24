@@ -338,6 +338,10 @@ next spawn that needs it.
   publication) and, removing a sealed (0555) tree directory with
   `fs::remove_dir_all`, warns `the output tree below execroot/ is
   incomplete` until a new binary runs.
+* A tree artifact placed in X shows its published directories'
+  modification times when those are settled, else a time a few seconds
+  before its placement (genuine's shows when its action wrote it; P11: a
+  settled time lets the tree be checked by its directories alone).
 * On macOS every source takes the unsettled path (the local-clock check is
   Linux-only), so it is hashed again after each standalone spawn (a cost,
   not a difference).
@@ -364,3 +368,75 @@ A `local = True` genrule reading 9,000 sources and 1,000 generated files
 
 `PERF-STAGE local-execroot <s> spawns=<n> files=<n> kept=<n> links=<n>
 trees=<n> runfiles=<n> fallbacks=<n>` under `BAZEL_RS_TIMING`.
+`PERF-STAGE local-execroot-parts` breaks it down (cumulative seconds and
+calls per part: `tree_lock` waiting for a tree's stripe, `tree_check_settled`
+/ `tree_check_unsettled`, `ensure_blob` / `ensure_copy`, `lock_wait` over
+every stripe, ...; the copies created and the records' estimated bytes).
+
+### Placement at scale (P11)
+
+bwllaming/code's `//src/python/... //src/ts/...` cold under
+`--spawn_strategy=local --jobs=8` (25,260 actions, 13,507 standalone spawns;
+fast release builds; two runs each, alternated, fresh caches; placement =
+the cumulative `PERF-STAGE local-execroot` over the 8 job threads):
+
+| | main (0b2d8508) | P11 |
+|---|---|---|
+| placement | 365.5 / 398.9 s | 164.1 / 162.5 s |
+| wall | 383.4 / 406.7 s | 355.2 / 360.5 s |
+| waiting for placing stripes | 207 / 226 s | 58 / 56 s |
+| tree consumers' checks | 80 / 82 s (1.67 M file stats) | 41 / 43 s, of which 0.7 s checking (19,900 settled trees, directories only), the rest waiting for a tree another spawn places |
+| distinct-inode copies (260,312) | 112 / 120 s | 68 / 67 s |
+| per-command records | ~0.18 GB (a path per placed file and per ordinal) | 0.07 GB |
+
+Where main's time went: a placed tree's every file was stat'ed for every
+spawn reading it (by its whole path: path walks serialize across threads
+on an overlay filesystem); every tree file of a duplicated content got a
+distinct-inode copy — all of them 0555, so copied twice, the second time
+under the exclusive spawn lock, with a fresh zeroed MiB per copy; the
+placing stripes (64) were held across those copies; each repository input
+re-checked its `external/<repo>` link; every output's every ancestor was
+inspected; two `canonicalize` per repository runfile; ordinals scanned a
+list per content.
+
+What P11 changed (the checks of reviews S1, S2, S4 kept):
+
+* A placed tree is a compact record (`local_execroot::PlacedTree`: a names arena, each
+  directory's inode and modification time, each file's store file and
+  state) and is taken again by its directories alone once settled (above:
+  directories at least the racy margin old; a tree built here is given its
+  published directories' times, or a time before the racy margin, before
+  it is moved into place, so it is settled at once). Its files are checked
+  after each process, each against its state at placement
+  (`check_staging`, the blob rule of `check_staged`, through each
+  directory opened once): S2's in-place change is still found — after the
+  reading spawn instead of before it, failing it instead of placing the
+  tree again; a replacement or an addition still moves a directory. Each
+  spawn checks a tree once.
+* Copies: one verified copy, sealed under the exclusive spawn lock only
+  when a process start overlapped its write (`spawn_lock::seal_if_spawned`,
+  as downloads and extractions do); a per-thread buffer.
+* Ordinals O(1), keyed by 128 bits of the artifact path's SHA-256.
+* 1,024 stripes; a repository's link checked once per spawn; a directory
+  made real once per placement, preparation or relinking; producer
+  siblings under one lock; a runfile that is the keyed file itself is not
+  resolved again.
+
+The same subset under the default strategy (one run each, fresh caches):
+wall 374.5 s (main) / 356.5 s (P11), sandbox staging 105.5 / 90.4 s (the
+copies' change), the placement of its 5,957 standalone spawns 29.1 /
+11.0 s; both builds succeed. Warm (the second build of each cache: 7
+spawns, the subset's known local-strategy failures, place 907–1,300
+trees): placement 20.4 → 14.6 s, wall 42.4 → 39.4 s.
+
+What remains is mostly the cold cache's 260,312 distinct-inode copies
+(`cas/<digest>-<mode>.<n>`, ~250 µs each: one directory, contended) and
+waiting for them: X needs one inode per distinct artifact, and
+rules_js's package trees repeat their files across configurations and
+packages. They persist in the cache: a cold X on a warm cache creates none.
+
+Peak RSS: the largest process of these builds is either bazel-rs during
+loading (3.8–4.1 GiB, before any spawn) or the `src/ts/neui` client build
+tool (a node process, 3.4–4.9 GiB from run to run, both binaries); the
+canary's "+0.7 GB" (RUSAGE_CHILDREN's maximum) was that tool, not
+placement.
