@@ -178,9 +178,12 @@ still shows it (review S2): a file the same device, inode and state, a link
 the same text, a runfiles directory the same device and, for every
 directory of it (the placement and each subdirectory), the same inode and
 modification time. A tree artifact is taken again by its directories alone
-(the same inode and modification time for each, never opened through a
-link) once it is settled: its files are not read again before the spawn,
-but each is checked after it, against its state at placement (below). A
+(the same device, inode, modification and change time for each, never
+opened through a link) once it is settled: its files are not read again
+before the spawn, but each is checked after it, against its state at
+placement (below). The change time catches a file replaced or removed
+and the directory's modification time put back (`cp -a`, `rsync -a`,
+`tar x`: no process can set a change time; review NIT 3). A
 spawn may replace its own input in X (`sed -i`, `mv` over it) or add a file
 anywhere in a placed tree or runfiles directory: its directory's time moves,
 the check after that spawn finds the store files unchanged, and the next
@@ -191,15 +194,30 @@ tree — the spawn that changed it when it declares the tree, otherwise the
 next one reading it (`input dependency <path> was modified during
 execution.`, the damaged store file removed): no spawn succeeds on a tree
 file whose state (inode, size, mode, modification time) changed since it
-was placed.
+was placed. Such a placement is marked damaged: every spawn that took it
+reports the file too — its own check may no longer see the change once the
+store file was removed and made again as another inode by a later
+placement (review NIT 4) — and it is never taken again.
 
 *Settled* (racy git): a change within the timestamp granularity of a
-directory's recorded time need not move it. Until a check finds every
-directory of the placement at least the racy margin old (2 s,
-`crate::digest_memo::RACY_MARGIN`, on a filesystem stamped by this host's
-clock) and the whole placement unchanged — directories and every file's
-state — each check reads the files too; from then on a change of any entry
-stamps a later time than the recorded one.
+directory's recorded times need not move them. Until a check finds every
+directory's modification and change time at least the racy margin old
+(2 s, `crate::digest_memo::RACY_MARGIN`, on a filesystem stamped by this
+host's clock) and the whole placement unchanged — directories and every
+file's state — each check reads the files too; from then on a change of
+any entry stamps later times than the recorded ones. A tree placed by this
+command (its directories just made, moved and sealed) settles at the first
+check 2 s after; one kept from an earlier command can be settled at once.
+
+A re-placed directory is swapped in in one step (`renameat2`
+RENAME_EXCHANGE, macOS RENAME_SWAP; moved aside where the filesystem cannot
+swap): a spawn reading it meanwhile finds the old placement or the new one.
+The old one stays in this process's temporaries (`<state>/execroot/.tmp-<pid>`)
+until the end of the execution phase (`execroot::finish`; swept by the
+next command after a kill), so a spawn whose working directory or open
+directory is in it keeps its entries (review SHOULD-FIX 2); its files are
+links of store files, which the collection keeps while they have other
+links.
 
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
@@ -338,10 +356,6 @@ next spawn that needs it.
   publication) and, removing a sealed (0555) tree directory with
   `fs::remove_dir_all`, warns `the output tree below execroot/ is
   incomplete` until a new binary runs.
-* A tree artifact placed in X shows its published directories'
-  modification times when those are settled, else a time a few seconds
-  before its placement (genuine's shows when its action wrote it; P11: a
-  settled time lets the tree be checked by its directories alone).
 * On macOS every source takes the unsettled path (the local-clock check is
   Linux-only), so it is hashed again after each standalone spawn (a cost,
   not a difference).
@@ -401,12 +415,11 @@ list per content.
 
 What P11 changed (the checks of reviews S1, S2, S4 kept):
 
-* A placed tree is a compact record (`local_execroot::PlacedTree`: a names arena, each
-  directory's inode and modification time, each file's store file and
-  state) and is taken again by its directories alone once settled (above:
-  directories at least the racy margin old; a tree built here is given its
-  published directories' times, or a time before the racy margin, before
-  it is moved into place, so it is settled at once). Its files are checked
+* A placed tree is a compact record (`local_execroot::PlacedTree`: a names
+  arena, each directory's inode, modification and change time, each
+  file's store file and state) and is taken again by its directories alone
+  once settled (above: directories' times at least the racy margin old).
+  Its files are checked
   after each process, each against its state at placement
   (`check_staging`, the blob rule of `check_staged`, through each
   directory opened once): S2's in-place change is still found — after the

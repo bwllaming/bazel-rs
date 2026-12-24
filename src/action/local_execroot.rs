@@ -89,13 +89,20 @@ pub(super) struct PlacedTree {
     files: Box<[PlacedTreeFile]>,
     /// The directories' and files' names.
     names: Box<[u8]>,
-    /// Whether every directory's modification time was settled (at least
-    /// the racy margin old, on a filesystem stamped by this host's clock)
-    /// when a check found the whole placement — directories and files —
-    /// unchanged: from then on any change of an entry moves its
-    /// directory's time, and the directories alone are checked
-    /// ([`PlacedTree::still_in_place`]).
+    /// Whether every directory's modification and change time were
+    /// settled (at least the racy margin old, on a filesystem stamped by
+    /// this host's clock) when a check found the whole placement —
+    /// directories and files — unchanged: from then on any change of an
+    /// entry moves its directory's times, and the directories alone are
+    /// checked ([`PlacedTree::still_in_place`]).
     settled: std::sync::atomic::AtomicBool,
+    /// The files (their places in path order) a check after a process
+    /// found changed ([`PlacedTree::modifications`]): every spawn that took
+    /// this placement reports them too — its own check may no longer see
+    /// the change (the store file removed, then made again as another inode
+    /// by a placement meanwhile) — and it is never taken again.
+    damaged: Mutex<Vec<u32>>,
+    damaged_any: std::sync::atomic::AtomicBool,
 }
 
 /// A directory of a [`PlacedTree`].
@@ -106,6 +113,10 @@ struct PlacedDirectory {
     name: NameRange,
     inode: u64,
     mtime: (i64, i64),
+    /// Its change time (review NIT 3): no process can set it, so a file
+    /// replaced or removed and the directory's modification time put back
+    /// (`cp -a`, `rsync -a`, `tar x` of the published tree) still shows.
+    ctime: (i64, i64),
     /// Its files, a range of [`PlacedTree::files`].
     files: std::ops::Range<u32>,
 }
@@ -120,6 +131,28 @@ struct PlacedTreeFile {
     mode: u32,
     ordinal: u32,
     state: InodeState,
+}
+
+/// What a directory of a [`PlacedTree`] is identified by: device, inode,
+/// modification and change time (the platform's field types made uniform:
+/// `st_dev` is 32-bit on macOS).
+struct DirectoryState {
+    device: u64,
+    inode: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl DirectoryState {
+    fn of(stat: &rustix::fs::Stat) -> Self {
+        let (state, ctime) = stat_inode_state(stat);
+        DirectoryState {
+            device: crate::platform::stat_dev(stat),
+            inode: state.inode,
+            mtime: state.mtime,
+            ctime,
+        }
+    }
 }
 
 /// A name in [`PlacedTree::names`].
@@ -153,60 +186,6 @@ impl StagedTree {
     /// removed ([`check_staged`]'s rule for a blob).
     pub(super) fn modifications(&self, x: &Path) -> Vec<PathBuf> {
         self.placed.modifications(&x.join(&self.name))
-    }
-}
-
-/// Give the directories of a tree built at `temporary` (not yet in place:
-/// no other process writes there) the modification time of the published
-/// tree's directory at `source` (genuine's execution root holds the
-/// action's own directory) when that is settled, else the racy margin and
-/// two seconds before now, whole seconds: settled at once
-/// ([`PlacedTree::settled`]), any later change of an entry stamps a later
-/// time. Moving a directory into place keeps its time. Best effort (an
-/// unsettled time only costs the file checks).
-fn settle_directories(
-    temporary: &Path,
-    source: &Path,
-    tree_directories: &BTreeSet<PathBuf>,
-    wanted: &[WantedTreeFile],
-) {
-    let now = SystemTime::now();
-    let fallback = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-        .saturating_sub(crate::digest_memo::RACY_MARGIN.as_secs() + 2);
-    // The tree's directories and those above its files (as recorded,
-    // [`PlacedTree::record`]).
-    let mut directories: BTreeSet<&Path> = BTreeSet::new();
-    directories.insert(Path::new(""));
-    for directory in tree_directories {
-        directories.extend(directory.ancestors());
-    }
-    for file in wanted {
-        if let Some(parent) = file.relative.parent() {
-            directories.extend(parent.ancestors());
-        }
-    }
-    for directory in directories {
-        let published = fs::symlink_metadata(source.join(directory))
-            .ok()
-            .filter(fs::Metadata::is_dir)
-            .map(|metadata| (metadata.mtime(), metadata.mtime_nsec()))
-            .filter(|mtime| time_settled(*mtime, now));
-        let (seconds, nanoseconds) = published.unwrap_or((i64::try_from(fallback).unwrap_or(0), 0));
-        let time = rustix::fs::Timespec {
-            tv_sec: seconds,
-            tv_nsec: nanoseconds,
-        };
-        let _ = rustix::fs::utimensat(
-            rustix::fs::CWD,
-            temporary.join(directory),
-            &rustix::fs::Timestamps {
-                last_access: time,
-                last_modification: time,
-            },
-            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-        );
     }
 }
 
@@ -366,6 +345,7 @@ impl PlacedTree {
                 name,
                 inode: 0,
                 mtime: (0, 0),
+                ctime: (0, 0),
                 files: first..u32::try_from(files.len()).unwrap_or(u32::MAX),
             });
         }
@@ -377,6 +357,8 @@ impl PlacedTree {
             files: files.into_boxed_slice(),
             names: names.into_boxed_slice(),
             settled: std::sync::atomic::AtomicBool::new(false),
+            damaged: Mutex::new(Vec::new()),
+            damaged_any: std::sync::atomic::AtomicBool::new(false),
         };
         // What X shows now.
         let mut directory_states = Vec::with_capacity(tree.directories.len());
@@ -388,14 +370,7 @@ impl PlacedTree {
                 failed = Some(target.join(tree.directory_path(at)));
                 return false;
             };
-            directory_states.push((
-                stat.st_dev,
-                stat.st_ino,
-                (
-                    stat.st_mtime,
-                    i64::try_from(stat.st_mtime_nsec).unwrap_or(i64::MAX),
-                ),
-            ));
+            directory_states.push(DirectoryState::of(&stat));
             let directory = &tree.directories[at];
             for file in &tree.files[directory.files.start as usize..directory.files.end as usize] {
                 let name = tree.name(file.name);
@@ -417,40 +392,53 @@ impl PlacedTree {
                 path.display()
             )));
         }
-        tree.device = directory_states.first().map_or(0, |(device, _, _)| *device);
-        for (directory, (_, inode, mtime)) in tree.directories.iter_mut().zip(directory_states) {
-            directory.inode = inode;
-            directory.mtime = mtime;
+        tree.device = directory_states.first().map_or(0, |state| state.device);
+        for (directory, state) in tree.directories.iter_mut().zip(directory_states) {
+            directory.inode = state.inode;
+            directory.mtime = state.mtime;
+            directory.ctime = state.ctime;
         }
         for (file, state) in tree.files.iter_mut().zip(file_states) {
             file.state = state;
         }
-        // Recorded as X shows it now: settled when every directory's time
-        // is (a tree built here was given settled times).
-        let now = SystemTime::now();
-        if tree
-            .directories
-            .iter()
-            .all(|directory| time_settled(directory.mtime, now))
-            && local_clock_device(tree.device, target)
-        {
+        // Recorded as X shows it now: settled when every directory's times
+        // are (a tree kept from an earlier command; one built here has just
+        // been made, moved and sealed).
+        if tree.directories_settled(SystemTime::now()) && local_clock_device(tree.device, target) {
             tree.settled.store(true, Ordering::Release);
         }
         Ok(tree)
     }
 
     /// Whether X at `target` still shows the placement: every directory a
-    /// real directory of this device with its inode and modification time
-    /// (review S2: an entry added, removed, renamed or replaced in it moves
-    /// that time) and, until the placement is settled
+    /// real directory of this device with its inode, modification and
+    /// change time (review S2: an entry added, removed, renamed or replaced
+    /// in it moves those times; review NIT 3: a modification time put back
+    /// leaves the change time moved) and, until the placement is settled
     /// ([`PlacedTree::settled`]), every file in its state — a change within
-    /// the timestamp granularity of a directory's recorded time need not
-    /// move it (racy git). Files changed in place (`chmod` and a write:
+    /// the timestamp granularity of a directory's recorded times need not
+    /// move them (racy git). Files changed in place (`chmod` and a write:
     /// no directory moves) are found after each process
-    /// ([`PlacedTree::modifications`]).
+    /// ([`PlacedTree::modifications`]); a placement found damaged there is
+    /// never taken again.
     fn still_in_place(&self, target: &Path) -> bool {
+        self.still_in_place_at(target, SystemTime::now())
+    }
+
+    /// Whether every directory's modification and change time are settled
+    /// at `start` ([`time_settled`]).
+    fn directories_settled(&self, start: SystemTime) -> bool {
+        self.directories.iter().all(|directory| {
+            time_settled(directory.mtime, start) && time_settled(directory.ctime, start)
+        })
+    }
+
+    /// [`PlacedTree::still_in_place`] by a check starting at `start`.
+    fn still_in_place_at(&self, target: &Path, start: SystemTime) -> bool {
+        if self.damaged_any.load(Ordering::Acquire) {
+            return false;
+        }
         let settled = self.settled.load(Ordering::Acquire);
-        let start = SystemTime::now();
         let mut still = true;
         self.walk(target, |at, fd| {
             let directory = &self.directories[at];
@@ -459,12 +447,11 @@ impl PlacedTree {
                 return false;
             };
             still = rustix::fs::fstat(fd).is_ok_and(|stat| {
-                stat.st_dev == self.device
-                    && stat.st_ino == directory.inode
-                    && (
-                        stat.st_mtime,
-                        i64::try_from(stat.st_mtime_nsec).unwrap_or(i64::MAX),
-                    ) == directory.mtime
+                let now = DirectoryState::of(&stat);
+                now.device == self.device
+                    && now.inode == directory.inode
+                    && now.mtime == directory.mtime
+                    && now.ctime == directory.ctime
             });
             if still && !settled {
                 still = self.files[directory.files.start as usize..directory.files.end as usize]
@@ -476,7 +463,8 @@ impl PlacedTree {
                             rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
                         )
                         .is_ok_and(|stat| {
-                            stat.st_dev == self.device && stat_inode_state(&stat).0 == file.state
+                            crate::platform::stat_dev(&stat) == self.device
+                                && stat_inode_state(&stat).0 == file.state
                         })
                     });
             }
@@ -484,10 +472,7 @@ impl PlacedTree {
         });
         if still
             && !settled
-            && self
-                .directories
-                .iter()
-                .all(|directory| time_settled(directory.mtime, start))
+            && self.directories_settled(start)
             && local_clock_device(self.device, target)
         {
             self.settled.store(true, Ordering::Release);
@@ -502,6 +487,18 @@ impl PlacedTree {
     /// file is removed.
     fn modifications(&self, target: &Path) -> Vec<PathBuf> {
         let mut modified: Vec<(u32, PathBuf)> = Vec::new();
+        // (Found changed by another spawn's check: changed for this one
+        // too, whatever its path and store file show now.)
+        let known: FxHashSet<u32> = if self.damaged_any.load(Ordering::Acquire) {
+            self.damaged
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied()
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
         self.walk(target, |at, fd| {
             let directory = &self.directories[at];
             for file in &self.files[directory.files.start as usize..directory.files.end as usize] {
@@ -528,10 +525,21 @@ impl PlacedTree {
                         let _ = fs::remove_file(&store);
                     }
                     modified.push((file.order, self.directory_path(at).join(name)));
+                } else if known.contains(&file.order) {
+                    modified.push((file.order, self.directory_path(at).join(name)));
                 }
             }
             true
         });
+        if !modified.is_empty() {
+            let mut damaged = self.damaged.lock().unwrap_or_else(|e| e.into_inner());
+            for (order, _) in &modified {
+                if !damaged.contains(order) {
+                    damaged.push(*order);
+                }
+            }
+            self.damaged_any.store(true, Ordering::Release);
+        }
         modified.sort_by_key(|(order, _)| *order);
         modified.into_iter().map(|(_, path)| path).collect()
     }
@@ -1454,8 +1462,8 @@ impl Placer<'_> {
         prof::add(prof::TREE_LOCK, since);
         // Taken again while X still shows the placement's every directory
         // (review S2: an entry added, removed, renamed or replaced anywhere
-        // in it moves its directory's modification time, a directory
-        // replaced its inode). Its files are checked after the process,
+        // in it moves its directory's modification and change time, a
+        // directory replaced its inode). Its files are checked after the process,
         // each against its state at placement ([`check_staging`]), which a
         // change in place (`chmod` and a write: no directory moves) cannot
         // keep: a spawn never succeeds on a tree file that changed since it
@@ -1543,7 +1551,6 @@ impl Placer<'_> {
                 }
                 link_or_copy(&file.store, &path, blob_mode(file.input))?;
             }
-            settle_directories(&temporary, origin, &tree.directories, &wanted);
             real_parents(&self.local.x, name)?;
             replace(&temporary, &target)?;
             // Sealed in place: moving a directory to another parent needs
@@ -2247,6 +2254,15 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
                 // runfiles directory a Python spawn wrote `__pycache__` into
                 // is placed again by the next spawn while others still read
                 // it). Moved aside first where the filesystem cannot swap.
+                // The old placement stays where `temporary` was, in this
+                // process's temporaries (`.tmp-<pid>`, removed with them at
+                // the end of the execution phase, crate::execroot::finish,
+                // or swept by the next command): a spawn whose working
+                // directory or open directory is in it (`cd "$RUNFILES"`, a
+                // walk) keeps its entries to the end (review SHOULD-FIX 2).
+                // Its files are links of store files, which the collection
+                // keeps while they have other links (it removes a blob of
+                // one link only).
                 match rustix::fs::renameat_with(
                     rustix::fs::CWD,
                     temporary,
@@ -2254,18 +2270,10 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
                     target,
                     rustix::fs::RenameFlags::EXCHANGE,
                 ) {
-                    Ok(()) => {
-                        // (The old placement is at `temporary` now.)
-                        let _ = crate::output_base::remove_tree(temporary);
-                        Ok(())
-                    }
+                    Ok(()) => Ok(()),
                     Err(_) => {
                         let aside = temporary.with_extension("old");
-                        fs::rename(target, &aside)
-                            .and_then(|()| fs::rename(temporary, target))
-                            .inspect(|()| {
-                                let _ = crate::output_base::remove_tree(&aside);
-                            })
+                        fs::rename(target, &aside).and_then(|()| fs::rename(temporary, target))
                     }
                 }
             }
@@ -2580,6 +2588,9 @@ mod tests {
         replace(&newer, &target).unwrap();
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(outside.join("kept")).unwrap(), "k");
+        // The old placement stays where the temporary was (a spawn reading
+        // it keeps its entries; the temporaries go at the command's end).
+        assert!(fs::symlink_metadata(newer.join("link")).is_ok_and(|m| m.file_type().is_symlink()));
         // A file over a file.
         let file = temp.path().join("file");
         fs::write(&file, "old").unwrap();
@@ -2617,9 +2628,11 @@ mod tests {
 
     /// A placed tree at `<temp>/x/tree` of `a.txt` and `sub/b.txt`, each a
     /// hardlink of its store file in `<temp>/cas`, directories sealed like a
-    /// placement's; `settled`: its directories' times set two minutes back
-    /// before it is recorded.
-    fn placed_tree(temp: &Path, settled: bool) -> (PathBuf, PathBuf, PlacedTree) {
+    /// placement's. `settle`: once the filesystem's clock has moved past
+    /// the directories' recorded times (a file changed now gets a later
+    /// change time: [`after_recorded_times`]), checked as by a check the
+    /// racy margin later (settled where the clock is local: Linux).
+    fn placed_tree(temp: &Path, settle: bool) -> (PathBuf, PathBuf, PlacedTree) {
         let cas = temp.join("cas");
         let target = temp.join("x/tree");
         fs::create_dir_all(&cas).unwrap();
@@ -2645,28 +2658,6 @@ mod tests {
             .collect();
         let directories: BTreeSet<PathBuf> = [PathBuf::from("sub")].into();
         seal_directories(&target, &directories).unwrap();
-        if settled {
-            let old = rustix::fs::Timespec {
-                tv_sec: SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs() as i64
-                    - 120,
-                tv_nsec: 0,
-            };
-            for directory in [target.join("sub"), target.clone()] {
-                rustix::fs::utimensat(
-                    rustix::fs::CWD,
-                    &directory,
-                    &rustix::fs::Timestamps {
-                        last_access: old,
-                        last_modification: old,
-                    },
-                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-                )
-                .unwrap();
-            }
-        }
         let wanted: Vec<WantedTreeFile> = relatives
             .iter()
             .zip(&inputs)
@@ -2690,7 +2681,39 @@ mod tests {
             &wanted,
         )
         .unwrap_or_else(|_| panic!("recorded"));
+        if settle {
+            after_recorded_times(temp, &placed);
+            let later =
+                SystemTime::now() + crate::digest_memo::RACY_MARGIN + Duration::from_secs(1);
+            assert!(placed.still_in_place_at(&target, later));
+            assert_eq!(
+                placed.settled.load(Ordering::Acquire),
+                cfg!(target_os = "linux")
+            );
+        }
         (target, cas, placed)
+    }
+
+    /// Wait until a change made now stamps a later change time than every
+    /// directory of `placed` recorded (the filesystem's clock is coarse):
+    /// touch a probe file below `temp` until its change time is later.
+    fn after_recorded_times(temp: &Path, placed: &PlacedTree) {
+        let latest = placed
+            .directories
+            .iter()
+            .map(|directory| directory.ctime.max(directory.mtime))
+            .max()
+            .unwrap();
+        let probe = temp.join("clock-probe");
+        fs::write(&probe, "").unwrap();
+        for mode in [0o600, 0o644].into_iter().cycle() {
+            fs::set_permissions(&probe, fs::Permissions::from_mode(mode)).unwrap();
+            let now = fs::symlink_metadata(&probe).unwrap();
+            if (now.ctime(), now.ctime_nsec()) > latest {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn writable(path: &Path) {
@@ -2719,14 +2742,24 @@ mod tests {
     /// after the process, which removes its damaged store file.
     #[test]
     fn placed_trees_are_checked_by_their_directories_and_after_by_their_files() {
-        // Unchanged: taken again, settled (two checks: the first one reads
-        // the files too), nothing modified.
+        // Linux: a placement whose directories are settled is checked by
+        // its directories alone; macOS stamps no local clock
+        // (reuse::local_clock_path), so its placements never settle and
+        // every check reads the files too.
+        let settles = cfg!(target_os = "linux");
+        // Unchanged: taken again (settled on Linux by the check the racy
+        // margin after its record, placed_tree), nothing modified.
         let mut temps = vec![temp()];
         let (target, _, placed) = placed_tree(temps[0].path(), true);
-        assert!(placed.still_in_place(&target));
-        assert!(placed.settled.load(Ordering::Acquire));
+        assert_eq!(placed.settled.load(Ordering::Acquire), settles);
         assert!(placed.still_in_place(&target));
         assert!(placed.modifications(&target).is_empty());
+        // A placement just made is not settled: its directories' change
+        // times are now.
+        temps.push(temp());
+        let (target, _, placed) = placed_tree(temps.last().unwrap().path(), false);
+        assert!(placed.still_in_place(&target));
+        assert!(!placed.settled.load(Ordering::Acquire));
 
         // A file replaced via mv.
         temps.push(temp());
@@ -2745,14 +2778,34 @@ mod tests {
         fs::write(target.join("sub/added.txt"), "added").unwrap();
         assert!(!placed.still_in_place(&target));
 
-        // A file changed in place: its directory keeps its time, the check
-        // after the process finds it (and removes the store file).
+        // Review NIT 3: a file replaced and its directory's modification
+        // time put back (`cp -a`, `rsync -a`): the change time moved.
+        temps.push(temp());
+        let (target, _, placed) = placed_tree(temps.last().unwrap().path(), true);
+        assert!(placed.still_in_place(&target));
+        let sub = target.join("sub");
+        let recorded = placed.directories[placed.directories.len() - 1].mtime;
+        writable(&sub);
+        fs::write(sub.join("new"), "sub/b.txt").unwrap();
+        fs::rename(sub.join("new"), sub.join("b.txt")).unwrap();
+        set_mtime(&sub, recorded);
+        let now = fs::symlink_metadata(&sub).unwrap();
+        assert_eq!((now.mtime(), now.mtime_nsec()), recorded);
+        assert!(!placed.still_in_place(&target));
+
+        // A file changed in place: no directory moves (taken again where
+        // settled); the check after the process finds it, removes its
+        // store file, and the placement is not taken again.
         temps.push(temp());
         let (target, cas, placed) = placed_tree(temps.last().unwrap().path(), true);
         assert!(placed.still_in_place(&target));
         writable(&target.join("sub/b.txt"));
         fs::write(target.join("sub/b.txt"), "sub/b.tx!").unwrap();
-        assert!(placed.still_in_place(&target), "no directory moved");
+        assert_eq!(
+            placed.still_in_place(&target),
+            settles,
+            "no directory moved"
+        );
         assert_eq!(
             placed.modifications(&target),
             vec![PathBuf::from("sub/b.txt")]
@@ -2768,39 +2821,61 @@ mod tests {
             },
         );
         assert!(
-            fs::symlink_metadata(store).is_err(),
+            fs::symlink_metadata(&store).is_err(),
             "damaged store file removed"
+        );
+        assert!(!placed.still_in_place(&target), "damaged");
+
+        // Review NIT 4: another spawn holding the same placement, whose own
+        // check can no longer see the change — the file and its store file
+        // made again as other inodes meanwhile (a placement after the
+        // removal) — still reports it.
+        // (Both made while the damaged inode still has its link in X: no
+        // inode number of theirs is the recorded one.)
+        fs::write(&store, "sub/b.txt").unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o444)).unwrap();
+        writable(&target.join("sub"));
+        fs::write(target.join("sub/new"), "sub/b.txt").unwrap();
+        fs::set_permissions(target.join("sub/new"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::rename(target.join("sub/new"), target.join("sub/b.txt")).unwrap();
+        assert_eq!(
+            placed.modifications(&target),
+            vec![PathBuf::from("sub/b.txt")]
         );
 
         // Not settled (its directories' times recent): a file replaced in
-        // the same timestamp tick is found by its inode.
+        // the same timestamp tick is found by its inode (and the
+        // directory's change time).
         temps.push(temp());
         let (target, _, placed) = placed_tree(temps.last().unwrap().path(), false);
         writable(&target.join("sub"));
         fs::write(target.join("sub/new"), "replaced").unwrap();
         fs::rename(target.join("sub/new"), target.join("sub/b.txt")).unwrap();
-        let sub = target.join("sub");
         let recorded = placed.directories[placed.directories.len() - 1].mtime;
-        let old = rustix::fs::Timespec {
-            tv_sec: recorded.0,
-            tv_nsec: recorded.1,
-        };
-        // (Its directory's time put back: the same tick.)
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            &sub,
-            &rustix::fs::Timestamps {
-                last_access: old,
-                last_modification: old,
-            },
-            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .unwrap();
+        set_mtime(&target.join("sub"), recorded);
         assert!(!placed.settled.load(Ordering::Acquire));
         assert!(!placed.still_in_place(&target));
         for temp in &temps {
             unseal(temp.path());
         }
+    }
+
+    /// Set `path`'s access and modification time (not following a link).
+    fn set_mtime(path: &Path, (seconds, nanoseconds): (i64, i64)) {
+        let time = rustix::fs::Timespec {
+            tv_sec: seconds,
+            tv_nsec: nanoseconds,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            path,
+            &rustix::fs::Timestamps {
+                last_access: time,
+                last_modification: time,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
     }
 
     /// Distinct artifacts of one content get ordinals in the order they
