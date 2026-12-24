@@ -62,6 +62,44 @@ impl Drop for Lock {
     }
 }
 
+/// Whether this process holds the output base lock exclusively: taken at
+/// startup ([`note_exclusive`], the CLI) or when execution starts
+/// ([`try_exclusive`]).
+static EXCLUSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The lock [`try_exclusive`] took, held until the process exits (or
+/// execs: the descriptor closes on exec).
+static LATE: std::sync::OnceLock<Lock> = std::sync::OnceLock::new();
+
+/// The CLI took the output base lock exclusively at startup.
+pub fn note_exclusive() {
+    EXCLUSIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this process holds the output base lock exclusively.
+pub fn exclusive_held() -> bool {
+    EXCLUSIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The output base lock of `state`, exclusively, taken now without
+/// waiting when this process does not hold it: a command that started
+/// before its cache existed took none (a command failing early creates
+/// nothing). Whether it is held now; never when another command holds it
+/// or the lock file is unusable.
+pub fn try_exclusive(state: &Path, owner: &str) -> bool {
+    if exclusive_held() {
+        return true;
+    }
+    match acquire(state, LockMode::Exclusive, owner, false, &mut |_| {}) {
+        Ok(lock) => {
+            let _ = LATE.set(lock);
+            note_exclusive();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Why the lock was not taken.
 #[derive(Debug)]
 pub enum LockError {

@@ -1,0 +1,35 @@
+{
+ "reference": "bazel 9.3.1",
+ "capture": "genuine 9.3.1 --batch --nosystem_rc --nohome_rc --noworkspace_rc, a scratch workspace built once (`build //:g`), then each command run with the working directory `bazel-ws` (the convenience link to <output_base>/execroot/_main, whose forest links MODULE.bazel); stderr without the JVM warning, the workspace path as <WS>",
+ "rows": [
+  {
+   "argv": [
+    "build",
+    "//:g"
+   ],
+   "exit": 2,
+   "stderr": [
+    "ERROR: bazel should not be called from a bazel output directory. The pertinent workspace directory is: '<WS>'"
+   ]
+  },
+  {
+   "argv": [
+    "info"
+   ],
+   "exit": 2,
+   "stderr": [
+    "ERROR: bazel should not be called from a bazel output directory. The pertinent workspace directory is: '<WS>'"
+   ]
+  },
+  {
+   "argv": [
+    "query",
+    "//:g"
+   ],
+   "exit": 2,
+   "stderr": [
+    "ERROR: bazel should not be called from a bazel output directory. The pertinent workspace directory is: '<WS>'"
+   ]
+  }
+ ]
+}

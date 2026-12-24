@@ -48,18 +48,25 @@ enum Placed {
         device: u64,
         state: InodeState,
     },
-    /// A real directory of the tree artifact published at `source`, and
-    /// its files (relative path, store file, state).
+    /// A real directory of the tree artifact published at `source` (its
+    /// device, inode and modification time), and its files (relative path,
+    /// store file, state).
     Tree {
         source: PathBuf,
         device: u64,
         inode: u64,
+        mtime: (i64, i64),
         files: Arc<Vec<(PathBuf, PathBuf, InodeState)>>,
     },
     /// A symlink with this text.
     Link(PathBuf),
-    /// A real runfiles directory (its device and inode).
-    Runfiles { device: u64, inode: u64 },
+    /// A real runfiles directory (its device, inode and modification
+    /// time).
+    Runfiles {
+        device: u64,
+        inode: u64,
+        mtime: (i64, i64),
+    },
     /// An output this command's spawn published, put back at its path
     /// ([`relink_published`]): a placement the output tree keeps, which an
     /// input placement checks again (its distinct inodes).
@@ -182,7 +189,7 @@ pub fn placement(exec: &Path, source: &Path) -> Option<PublishedPlacement> {
         } if published == source => Some(placement),
         // A tool's runfiles directory: this command's mapping of the
         // runfiles tree published at `source` (one per exec path).
-        Placed::Runfiles { device, inode } => Some(PublishedPlacement::Tree { device, inode }),
+        Placed::Runfiles { device, inode, .. } => Some(PublishedPlacement::Tree { device, inode }),
         _ => None,
     }
 }
@@ -246,28 +253,34 @@ pub(super) fn materialize_inputs(
 ) -> Result<Option<Staging>, String> {
     let clock = std::time::Instant::now();
     let _ensured = EnsuredDirectories::enter();
-    let placed = Placer {
+    let mut placer = Placer {
         local,
         cas,
         root,
         state: state(),
         staged: Vec::new(),
+        live: Vec::new(),
+        links: Vec::new(),
+        concurrent: None,
         repositories: FxHashMap::default(),
-    }
-    .run(spawn, inputs);
+    };
+    let placed = placer.run(spawn, inputs);
     COUNTS[MICROS].fetch_add(
         u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX),
         Ordering::Relaxed,
     );
     match placed {
-        Ok(staged) => {
+        Ok(()) => {
             count(SPAWNS);
             let mut clock = std::time::Instant::now();
-            let names = sibling_names::bind_staged(root, &staged);
+            let names = sibling_names::bind_staged(root, &placer.staged);
             staging_part(PART_NAMES, &mut clock);
             Ok(Some(Staging {
-                files: staged,
+                files: placer.staged,
                 names,
+                live: placer.live,
+                links: placer.links,
+                concurrent: placer.concurrent,
             }))
         }
         Err(Failure::Unsupported) => {
@@ -289,17 +302,21 @@ struct Placer<'a> {
     cas: &'a Path,
     root: &'a Path,
     state: Arc<CommandState>,
+    /// What the check after the process verifies; a change fails the
+    /// action (generated and store inputs).
     staged: Vec<StagedFile>,
+    /// Live sources: a change keeps the result from being persisted.
+    live: Vec<StagedFile>,
+    /// Inputs reached through links: X path, the file it must resolve to.
+    links: Vec<(PathBuf, PathBuf)>,
+    /// The first input that was not the keyed file when placed.
+    concurrent: Option<PathBuf>,
     /// Each repository's directory among this spawn's inputs.
     repositories: FxHashMap<OsString, PathBuf>,
 }
 
 impl Placer<'_> {
-    fn run(
-        mut self,
-        spawn: &Action,
-        inputs: &BTreeMap<PathBuf, Staged>,
-    ) -> Result<Vec<StagedFile>, Failure> {
+    fn run(&mut self, spawn: &Action, inputs: &BTreeMap<PathBuf, Staged>) -> Result<(), Failure> {
         // The unresolved source of each destination (its first mapping, as
         // prepare keeps it).
         let mut origins: FxHashMap<&Path, &Path> = FxHashMap::default();
@@ -412,7 +429,15 @@ impl Placer<'_> {
                         forest.insert(first);
                     }
                     match input {
-                        Staged::File(file) => self.verify_source(name, file)?,
+                        Staged::File(file) => {
+                            // Reached through a link: it must resolve to
+                            // the keyed file (S1); only such sources pay.
+                            let direct = self.local.workspace.join(name) == file.path;
+                            if direct || self.link_check(name, &file.path, &self.local.x.join(name))
+                            {
+                                self.verify_source(name, file)?;
+                            }
+                        }
                         Staged::SourceDirectory(_) => {}
                         Staged::Tree(_) | Staged::Symlink(_) => return Err(unsupported(6)),
                     }
@@ -441,7 +466,7 @@ impl Placer<'_> {
             self.runfiles_directory(runfiles_root, entries)?;
         }
         self.producer_siblings(inputs);
-        Ok(self.staged)
+        Ok(())
     }
 
     /// Every other output of the actions that produced the spawn's
@@ -649,10 +674,11 @@ impl Placer<'_> {
         if let Some(Placed::File {
             artifact,
             store,
+            device,
             state,
-            ..
         }) = self.state.get(name)
             && artifact == file.path
+            && still_file(&self.local.x.join(name), device, state)
         {
             self.staged.push(blob_staged(name, store, state));
             return Ok(());
@@ -704,10 +730,12 @@ impl Placer<'_> {
     /// A symlink with `text` at X path `name`.
     fn link(&mut self, name: &Path, text: &Path) -> Result<(), Failure> {
         let _placing = placing(name);
-        if matches!(self.state.get(name), Some(Placed::Link(placed)) if placed == text) {
+        let target = self.local.x.join(name);
+        if matches!(self.state.get(name), Some(Placed::Link(placed)) if placed == text)
+            && still_link(&target, text)
+        {
             return Ok(());
         }
-        let target = self.local.x.join(name);
         let current = fs::symlink_metadata(&target)
             .ok()
             .filter(|metadata| metadata.file_type().is_symlink())
@@ -729,8 +757,18 @@ impl Placer<'_> {
     /// its files' store inodes.
     fn tree(&mut self, name: &Path, tree: &Tree, origin: &Path) -> Result<(), Failure> {
         let _placing = placing(name);
-        if let Some(Placed::Tree { source, files, .. }) = self.state.get(name)
+        if let Some(Placed::Tree {
+            source,
+            device,
+            inode,
+            mtime,
+            files,
+        }) = self.state.get(name)
             && source == origin
+            && still_directory(&self.local.x.join(name), device, inode, mtime)
+            && files.iter().all(|(file, _, state)| {
+                still_file(&self.local.x.join(name).join(file), device, *state)
+            })
         {
             for (file, store, state) in files.iter() {
                 self.staged
@@ -796,6 +834,7 @@ impl Placer<'_> {
                 source: origin.to_path_buf(),
                 device: root_metadata.dev(),
                 inode: root_metadata.ino(),
+                mtime: (root_metadata.mtime(), root_metadata.mtime_nsec()),
                 files: Arc::new(files),
             },
         );
@@ -843,9 +882,15 @@ impl Placer<'_> {
                         if fs::canonicalize(&named).is_ok_and(|resolved| {
                             Some(resolved) == fs::canonicalize(&file.path).ok()
                         }) {
+                            if named != file.path {
+                                self.link_check(name, &file.path, &named);
+                            }
                             return Ok(RunfileEntry::Link(named));
                         }
                     }
+                }
+                if origin != file.path {
+                    self.link_check(name, &file.path, origin);
                 }
                 Ok(RunfileEntry::Link(origin.to_path_buf()))
             }
@@ -868,10 +913,16 @@ impl Placer<'_> {
         entries: Vec<(PathBuf, RunfileEntry)>,
     ) -> Result<(), Failure> {
         let _placing = placing(runfiles_root);
-        if matches!(self.state.get(runfiles_root), Some(Placed::Runfiles { .. })) {
+        let target = self.local.x.join(runfiles_root);
+        if let Some(Placed::Runfiles {
+            device,
+            inode,
+            mtime,
+        }) = self.state.get(runfiles_root)
+            && still_directory(&target, device, inode, mtime)
+        {
             return Ok(());
         }
-        let target = self.local.x.join(runfiles_root);
         let kept = fs::symlink_metadata(&target)
             .ok()
             .filter(|metadata| metadata.file_type().is_dir())
@@ -905,6 +956,7 @@ impl Placer<'_> {
             Placed::Runfiles {
                 device: metadata.dev(),
                 inode: metadata.ino(),
+                mtime: (metadata.mtime(), metadata.mtime_nsec()),
             },
         );
         Ok(())
@@ -973,10 +1025,12 @@ impl Placer<'_> {
     /// this command placed another one first.
     fn external(&mut self, link: &Path, directory: &Path) -> Result<PathBuf, Failure> {
         let _placing = placing(link);
-        if let Some(Placed::Link(placed)) = self.state.get(link) {
+        let target = self.local.x.join(link);
+        if let Some(Placed::Link(placed)) = self.state.get(link)
+            && still_link(&target, &placed)
+        {
             return Ok(placed);
         }
-        let target = self.local.x.join(link);
         let current = fs::symlink_metadata(&target)
             .ok()
             .filter(|metadata| metadata.file_type().is_symlink())
@@ -1011,32 +1065,32 @@ impl Placer<'_> {
     /// link ([`stage_live_link`]) without the link, checked after the
     /// process ([`check_staged`]); one modified in the last 2 s (or on a
     /// filesystem stamped by another host's clock) is hashed again then.
+    /// A source that is no longer the keyed file runs anyway, as in
+    /// genuine, but its result is not persisted ([`Placer::concurrent`]).
     fn verify_source(&mut self, name: &Path, file: &Input) -> Result<(), Failure> {
-        let changed = || {
-            Failure::Error(format!(
-                "input '{}' changed while it was being staged",
-                file.path.display()
-            ))
-        };
         let start = SystemTime::now();
         let Ok((metadata, directory)) = tree_file_metadata(&file.path) else {
-            return Err(changed());
+            self.note_concurrent(name);
+            return Ok(());
         };
         if !metadata.is_file()
             || metadata.size() != file.size
             || metadata.permissions().mode() & 0o7777 != file.mode
         {
-            return Err(changed());
+            self.note_concurrent(name);
+            return Ok(());
         }
         let settled = modified_before_margin(&metadata, start)
             && local_clock_device(metadata.dev(), &file.path);
         let Ok((digest, metadata)) = hash_linked_file(&file.path, metadata) else {
-            return Err(changed());
+            self.note_concurrent(name);
+            return Ok(());
         };
         if digest != file.digest {
-            return Err(changed());
+            self.note_concurrent(name);
+            return Ok(());
         }
-        self.staged.push(StagedFile {
+        self.live.push(StagedFile {
             destination: name.to_path_buf(),
             blob: file.path.clone(),
             state: inode_state(&metadata),
@@ -1060,35 +1114,109 @@ impl Placer<'_> {
     /// and executable bits now, and is checked like a tree link after the
     /// process.
     fn verify_in_place(&mut self, name: &Path, path: &Path, file: &Input) -> Result<(), Failure> {
-        let changed = || {
-            Failure::Error(format!(
-                "input '{}' changed while it was being staged",
-                path.display()
-            ))
+        // Outside the cache (a local repository's directory, live like a
+        // source): a change only keeps the result from being persisted,
+        // and the path must still resolve to that file after the process.
+        let live = !path.starts_with(self.root);
+        let changed = |placer: &mut Self| {
+            if live {
+                placer.note_concurrent(name);
+                Ok(())
+            } else {
+                Err(Failure::Error(format!(
+                    "input '{}' changed while it was being staged",
+                    path.display()
+                )))
+            }
         };
-        let path = fs::canonicalize(path).map_err(|_| changed())?;
-        let metadata = fs::symlink_metadata(&path).map_err(|_| changed())?;
+        let Ok(resolved) = fs::canonicalize(path) else {
+            return changed(self);
+        };
+        let Ok(metadata) = fs::symlink_metadata(&resolved) else {
+            return changed(self);
+        };
         if !metadata.is_file()
             || metadata.size() != file.size
             || metadata.permissions().mode() & 0o111 != file.executable
         {
-            return Err(changed());
+            return changed(self);
         }
-        let (digest, metadata) = hash_linked_file(&path, metadata).map_err(|_| changed())?;
+        let Ok((digest, metadata)) = hash_linked_file(&resolved, metadata) else {
+            return changed(self);
+        };
         if digest != file.digest {
-            return Err(changed());
+            return changed(self);
         }
-        self.staged.push(StagedFile {
+        let staged = StagedFile {
             destination: name.to_path_buf(),
-            blob: path,
+            blob: resolved.clone(),
             state: inode_state(&metadata),
             tree_link: Some(file.digest),
             ctime: (metadata.ctime(), metadata.ctime_nsec()),
             tree_directory: None,
-            live: false,
-        });
+            live,
+        };
+        if live {
+            self.links.push((name.to_path_buf(), resolved));
+            self.live.push(staged);
+        } else {
+            self.staged.push(staged);
+        }
         Ok(())
     }
+
+    /// The input at X path `name` was not the keyed file when it was
+    /// placed (or `name` no longer resolves to it): the spawn runs with
+    /// what is there, like genuine's, and its result is used by this
+    /// command but never persisted (the cache, the disk and remote caches;
+    /// `--guard_against_concurrent_changes=lite`).
+    fn note_concurrent(&mut self, name: &Path) {
+        self.concurrent.get_or_insert_with(|| name.to_path_buf());
+    }
+
+    /// A source X reaches at `name` through a link (of the workspace or a
+    /// repository: `src/link -> real.txt`, `third_party -> vendor/v1`)
+    /// must resolve to `file`, the file the key read, now and after the
+    /// process; a link pointed elsewhere since the key is a concurrent
+    /// change ([`Placer::note_concurrent`]). Whether it still did.
+    fn link_check(&mut self, name: &Path, file: &Path, at: &Path) -> bool {
+        let expected = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        if fs::canonicalize(at).is_ok_and(|found| found == expected) {
+            self.links.push((name.to_path_buf(), expected));
+            true
+        } else {
+            self.note_concurrent(name);
+            false
+        }
+    }
+}
+
+/// Whether X path `target` is still the regular file this command placed
+/// (device and inode, and the state it was placed in): a spawn may replace
+/// its own input in X (`sed -i`, `mv` over it), and a later spawn of the
+/// command must not take the replacement for the placed file.
+fn still_file(target: &Path, device: u64, state: InodeState) -> bool {
+    fs::symlink_metadata(target).is_ok_and(|current| {
+        current.is_file() && current.dev() == device && inode_state(&current) == state
+    })
+}
+
+/// Whether X path `target` is still the real directory this command
+/// placed (device, inode, modification time: an entry added, removed or
+/// renamed in it moves the latter).
+fn still_directory(target: &Path, device: u64, inode: u64, mtime: (i64, i64)) -> bool {
+    fs::symlink_metadata(target).is_ok_and(|current| {
+        current.is_dir()
+            && current.dev() == device
+            && current.ino() == inode
+            && (current.mtime(), current.mtime_nsec()) == mtime
+    })
+}
+
+/// Whether X path `target` is still a symlink with `text`.
+fn still_link(target: &Path, text: &Path) -> bool {
+    fs::symlink_metadata(target).is_ok_and(|current| current.file_type().is_symlink())
+        && fs::read_link(target).is_ok_and(|found| found == text)
 }
 
 /// A change time no file shows: a live source staged with it is hashed
@@ -1287,6 +1415,30 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
     })
 }
 
+/// After a standalone spawn (and every process it left): the first live
+/// input that was not the keyed file when placed, no longer resolves to it
+/// through its links, or changed while the spawn ran; `None` when every
+/// one is unchanged. Such a result is used but never persisted.
+pub(super) fn concurrent_change(x: &Path, staging: &Staging) -> Option<PathBuf> {
+    if let Some(name) = &staging.concurrent {
+        return Some(name.clone());
+    }
+    for (name, expected) in &staging.links {
+        if !fs::canonicalize(x.join(name)).is_ok_and(|found| found == *expected) {
+            return Some(name.clone());
+        }
+    }
+    if check_staged(&staging.live, x).is_ok() {
+        return None;
+    }
+    staging
+        .live
+        .iter()
+        .find(|file| check_staged(std::slice::from_ref(*file), x).is_err())
+        .or(staging.live.first())
+        .map(|file| file.destination.clone())
+}
+
 /// Before the spawn (AbstractAction.deleteOutputs,
 /// ActionOutputDirectoryHelper): every declared output is removed from X
 /// (never written through: an earlier build's output there is a hardlink
@@ -1305,16 +1457,7 @@ pub(super) fn prepare_outputs(
         let _placing = placing(name);
         real_parents(x, name)?;
         let target = x.join(name);
-        match fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.is_dir() => {
-                let aside = local.temporary("stale");
-                owner_writable(&target, &metadata);
-                fs::rename(&target, &aside).map_err(|e| io_error("cannot remove", &target, e))?;
-                let _ = crate::output_base::remove_tree(&aside);
-            }
-            Ok(_) => fs::remove_file(&target).map_err(|e| io_error("cannot remove", &target, e))?,
-            Err(_) => {}
-        }
+        delete_output(local, &target)?;
         state.forget(name);
         if spawn.extra.tree_outputs.contains(name) {
             fs::create_dir(&target).map_err(|e| io_error("cannot create directory", &target, e))?;
@@ -1337,6 +1480,38 @@ pub(super) fn prepare_outputs(
         state.forget(name);
     }
     Ok(())
+}
+
+/// Remove an output at `target` (X path) without writing through it
+/// (AbstractAction.deleteOutput, :514-543): a file or link is unlinked, a
+/// directory moved aside and removed; when that fails (a read-only parent,
+/// a process left it so), the parent directory — below X, always — is
+/// made writable for its owner and the removal tried again.
+fn delete_output(local: &crate::execroot::LocalRoot, target: &Path) -> Result<(), String> {
+    let remove = || -> io::Result<()> {
+        match fs::symlink_metadata(target) {
+            Ok(metadata) if metadata.is_dir() => {
+                let aside = local.temporary("stale");
+                owner_writable(target, &metadata);
+                fs::rename(target, &aside)?;
+                let _ = crate::output_base::remove_tree(&aside);
+                Ok(())
+            }
+            Ok(_) => fs::remove_file(target),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
+    remove().or_else(|_| {
+        if let Some(parent) = target
+            .parent()
+            .filter(|parent| parent.starts_with(&local.x))
+            && let Ok(metadata) = fs::symlink_metadata(parent)
+        {
+            owner_writable(parent, &metadata);
+        }
+        remove().map_err(|e| io_error("cannot remove", target, e))
+    })
 }
 
 /// After a successful spawn published its outputs into `cached`

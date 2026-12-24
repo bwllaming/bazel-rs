@@ -3548,6 +3548,16 @@ pub(crate) fn remember_published_file(root: &Path, path: &Path) {
     );
 }
 
+/// Test hook: remember the published path `path` as a cache check would
+/// for a symlink output or a tree (crate::output_tree links it).
+#[cfg(test)]
+pub(crate) fn remember_published_link(root: &Path, path: &Path) {
+    remember_outputs(
+        root,
+        vec![(path.to_path_buf(), PublishedValue::Link(path.to_path_buf()))],
+    );
+}
+
 /// Whether `path` is a published action output below the canonical cache
 /// root `root`: `<root>/actions/...`, normal components only.
 fn published_output(root: Option<&Path>, path: &Path) -> bool {
@@ -5187,16 +5197,20 @@ fn prepare_inner(
             frame(&mut hash, error.as_bytes());
         }
     }
-    // A spawn that never reaches a shared cache (`local`, `no-cache`) runs
+    // A spawn that never reaches a shared cache (`local`, `no-cache`), or
+    // that its own tags run unsandboxed (`no-sandbox`, `nosandbox`), runs
     // standalone in the workspace's own execution root (B103), whose path
     // its outputs may hold (`$PWD`, `realpath` of an input). The native
     // cache is shared by every worktree (genuine's action cache is per
     // output base), so such a key frames the workspace's state directory:
     // each worktree runs it once. Other keys, the REAPI key and aquery's
-    // are unchanged; the strategy never enters a key.
+    // are unchanged; the strategy (`--spawn_strategy=local`) never enters a
+    // key: such results are shared like genuine's disk cache shares them.
+    let unsandboxed_tag =
+        |key: &str| action.execution_info.contains(key) || extra.execution_info.contains_key(key);
     if action.write.is_none()
         && extra.transform.is_none()
-        && !may_be_cached(action)
+        && (!may_be_cached(action) || unsandboxed_tag("no-sandbox") || unsandboxed_tag("nosandbox"))
         && let Some(state) = crate::worktree::state_identity()
     {
         frame(&mut hash, b"local-execroot-v1");
@@ -6174,6 +6188,16 @@ fn inode_state(metadata: &fs::Metadata) -> InodeState {
 struct Staging {
     files: Vec<StagedFile>,
     names: sibling_names::Bindings,
+    /// The persistent execution root's (local_execroot): the live sources
+    /// a spawn reads there, checked after the process like `files` but a
+    /// change only keeps the result from being persisted (genuine's
+    /// `--guard_against_concurrent_changes=lite`); the inputs whose path
+    /// in the execution root reaches their file through a link, each with
+    /// the file it must still resolve to; and the first input found
+    /// changed already when it was placed.
+    live: Vec<StagedFile>,
+    links: Vec<(PathBuf, PathBuf)>,
+    concurrent: Option<PathBuf>,
 }
 
 impl std::ops::Deref for Staging {
@@ -7027,6 +7051,7 @@ fn stage_inputs_untimed(
     Ok(Staging {
         files: staged,
         names,
+        ..Staging::default()
     })
 }
 
@@ -10378,6 +10403,10 @@ fn execute_with_remote_inner(
     // the spawn was given while it ran (sibling_names). The command still
     // uses the outputs.
     let mut persist = true;
+    // A standalone spawn's live input that was not the keyed file
+    // (local_execroot::concurrent_change): its result is used, never
+    // persisted, like genuine's `--guard_against_concurrent_changes=lite`.
+    let mut concurrent: Option<PathBuf> = None;
     // Whether the spawn ran in a sandboxed worker (`--worker_sandboxing`).
     let worker_sandboxed = worker.as_ref().is_some_and(|(lease, _)| lease.sandboxed());
     if let Some(write) = &action.write {
@@ -10713,6 +10742,10 @@ fn execute_with_remote_inner(
         }
         check_staged(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
         persist &= staged.names_unchanged(&format!("action '{}'", action.id));
+        if local.is_some() {
+            concurrent = local_execroot::concurrent_change(&execroot, &staged);
+            persist &= concurrent.is_none();
+        }
         if link_source_directories || local.is_some() {
             check_linked_source_directories(inputs, Some(root))
                 .map_err(|e| format!("action '{}': {e}", action.id))?;
@@ -11163,6 +11196,17 @@ fn execute_with_remote_inner(
                 action.id
             ))),
         }
+    } else if let (Some(_), Some(_), Some(changed)) = (remote, &remote_spec, &concurrent)
+        && remote_write(remote_exec, fallback, write).any()
+    {
+        // RemoteExecutionService.uploadOutputs (:1772-1785): a local
+        // result whose main-repository source changed while it ran is not
+        // uploaded (`--guard_against_concurrent_changes=lite`, the default).
+        crate::note!(
+            "WARNING: {}: Skipping uploading outputs because of concurrent modifications with --guard_against_concurrent_changes enabled: {} was modified during execution",
+            crate::action_console::target_label(action),
+            execroot.join(changed).display()
+        );
     }
     // --sandbox_debug retains the sandbox build root after the build too
     // (SandboxOptions.sandbox_debug: "the sandbox root contents are left

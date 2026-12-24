@@ -338,12 +338,19 @@ fn build(scratch: &Scratch, workspace: &str, args: &[&str]) -> String {
 /// Two workspaces sharing one cache: each `local` genrule's `$PWD` is its
 /// own workspace's execution root, which exists after the build, and the
 /// second workspace runs the action again (a `local` key frames the
-/// workspace's state directory: its outputs may name it).
+/// workspace's state directory: its outputs may name it; so does a
+/// `no-sandbox` tag's). A plain genrule run standalone by
+/// `--spawn_strategy=local` is shared (the strategy never enters a key,
+/// as genuine's disk cache shares it): the second workspace's output names
+/// the first one's execution root (declared, docs/LOCAL_EXECROOT.md).
 #[test]
 fn two_workspaces_on_one_cache_each_run_in_their_own_execution_root() {
     let scratch = Scratch::new("local-execroot-two-");
     let rule = "genrule(name = 'pwd', srcs = ['src.txt'], outs = ['pwd.txt'], local = True, \
-                cmd = 'echo $$PWD > $@; realpath $< >> $@')\n";
+                cmd = 'echo $$PWD > $@; realpath $< >> $@')\n\
+                genrule(name = 'tagged', outs = ['tagged.txt'], tags = ['no-sandbox'], \
+                cmd = 'echo $$PWD > $@')\n\
+                genrule(name = 'plain', outs = ['plain.txt'], cmd = 'echo $$PWD > $@')\n";
     for name in ["ws1", "ws2"] {
         let ws = genrule_workspace(&scratch, name, rule);
         fs::write(ws.join("src.txt"), "src\n").unwrap();
@@ -371,6 +378,25 @@ fn two_workspaces_on_one_cache_each_run_in_their_own_execution_root() {
     // The same workspace again: a cache hit.
     let text = build(&scratch, "ws1", &["//:pwd"]);
     assert!(text.contains("0 actions executed"), "{text}");
+    for name in ["ws1", "ws2"] {
+        let text = build(&scratch, name, &["//:tagged"]);
+        assert!(text.contains("1 actions executed"), "{name}: {text}");
+        let output =
+            fs::read_to_string(scratch.info(name, "bazel-bin").join("tagged.txt")).unwrap();
+        assert_eq!(
+            output.trim_end(),
+            scratch.info(name, "execution_root").display().to_string()
+        );
+    }
+    for (name, executed) in [("ws1", "1"), ("ws2", "0")] {
+        let text = build(&scratch, name, &["--spawn_strategy=local", "//:plain"]);
+        assert!(
+            text.contains(&format!("{executed} actions executed")),
+            "{name}: {text}"
+        );
+        let output = fs::read_to_string(scratch.info(name, "bazel-bin").join("plain.txt")).unwrap();
+        assert_eq!(output.trim_end(), seen[0].display().to_string(), "{name}");
+    }
 }
 
 /// 32 standalone genrules at once share a generated file, a second
@@ -577,4 +603,287 @@ fn clean_and_gc_never_follow_the_execution_root_s_links() {
         fs::read_to_string(scratch.info("ws", "bazel-bin").join("list.txt")).unwrap(),
         "sub\n"
     );
+}
+
+/// Review S1: a source the spawn reaches through a link (here the
+/// workspace's own `link.txt -> a.txt`) must still resolve to the file the
+/// key read. A spawn of the same build re-points the link before the
+/// reader runs: the reader runs with what it finds (as genuine's), but its
+/// result is not persisted — the link back at `a.txt`, the next build runs
+/// it again instead of taking `b` for `a`'s key.
+#[test]
+fn a_link_re_pointed_after_the_key_is_never_persisted() {
+    let scratch = Scratch::new("local-execroot-relink-");
+    let ws = genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'repoint', outs = ['repoint.txt'], local = True, \
+         cmd = 'ln -sfn b.txt \"$$(dirname \"$$(readlink link.txt)\")/link.txt\"; echo done > $@')\n\
+         genrule(name = 'read', srcs = ['link.txt', ':repoint'], outs = ['read.txt'], local = True, \
+         cmd = 'cat $(location link.txt) > $@')\n",
+    );
+    fs::write(ws.join("a.txt"), "a\n").unwrap();
+    fs::write(ws.join("b.txt"), "b\n").unwrap();
+    std::os::unix::fs::symlink("a.txt", ws.join("link.txt")).unwrap();
+    settle(&ws, &["a.txt", "b.txt", "link.txt"]);
+    let read = || fs::read_to_string(scratch.info("ws", "bazel-bin").join("read.txt")).unwrap();
+    build(&scratch, "ws", &["//:read"]);
+    assert_eq!(read(), "b\n");
+    assert_eq!(
+        fs::read_link(ws.join("link.txt")).unwrap(),
+        Path::new("b.txt")
+    );
+    // The link back: `a`'s key again, which the first build never stored.
+    fs::remove_file(ws.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink("a.txt", ws.join("link.txt")).unwrap();
+    settle(&ws, &["link.txt"]);
+    let text = build(&scratch, "ws", &["//:read"]);
+    assert!(text.contains("1 actions executed"), "{text}");
+    assert_eq!(read(), "a\n");
+}
+
+/// Sources settled: modification times older than the racy margin.
+fn settle(ws: &Path, names: &[&str]) {
+    for name in names {
+        let old = rustix::fs::Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 0,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            ws.join(name),
+            &rustix::fs::Timestamps {
+                last_access: old,
+                last_modification: old,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
+    }
+}
+
+/// Review S2: a spawn that replaces its own input in the execution root
+/// (`mv` over it) leaves its store file unchanged; a later spawn of the
+/// same command consuming that input must get the placed file again, never
+/// the replacement under the original digest.
+#[test]
+fn a_replaced_input_is_placed_again_for_the_next_spawn() {
+    let scratch = Scratch::new("local-execroot-replaced-");
+    genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'gen', outs = ['gen.txt'], cmd = 'echo original > $@')\n\
+         genrule(name = 'clobber', srcs = [':gen'], outs = ['clobber.txt'], local = True, \
+         cmd = 'echo replaced > tmp.txt; mv tmp.txt $(location :gen); cat $(location :gen) > $@')\n\
+         genrule(name = 'consume', srcs = [':gen', ':clobber'], outs = ['consume.txt'], local = True, \
+         cmd = 'cat $(location :gen) > $@')\n",
+    );
+    build(&scratch, "ws", &["//:consume"]);
+    let bin = scratch.info("ws", "bazel-bin");
+    assert_eq!(
+        fs::read_to_string(bin.join("clobber.txt")).unwrap(),
+        "replaced\n"
+    );
+    assert_eq!(
+        fs::read_to_string(bin.join("consume.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(bin.join("gen.txt")).unwrap(),
+        "original\n"
+    );
+}
+
+/// Review S4: a source changed while its standalone spawn runs (here by
+/// the spawn itself: appended to and written back, its content the keyed
+/// one again) does not fail the action, as in genuine, but its result is
+/// never persisted: the next build runs the action again although the
+/// key is the same; with a disk cache the upload is skipped with genuine's
+/// warning. A generated input damaged in place (`chmod`) still fails the
+/// action.
+#[test]
+fn concurrent_source_changes_are_used_but_never_persisted() {
+    let scratch = Scratch::new("local-execroot-concurrent-");
+    let ws = genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'edit', srcs = ['src.txt'], outs = ['edit.txt'], local = True, \
+         cmd = 'cat $< > $@; cp $< saved.txt; echo more >> $<; cp saved.txt $<')\n\
+         genrule(name = 'edit_ns', srcs = ['src.txt'], outs = ['edit_ns.txt'], tags = ['no-sandbox'], \
+         cmd = 'cat $< > $@; cp $< saved.txt; echo more >> $<; cp saved.txt $<')\n\
+         genrule(name = 'gen', outs = ['gen.txt'], cmd = 'echo gen > $@')\n\
+         genrule(name = 'damage', srcs = [':gen'], outs = ['damage.txt'], local = True, \
+         cmd = 'chmod u+w $(location :gen); cat $(location :gen) > $@')\n",
+    );
+    fs::write(ws.join("src.txt"), "src\n").unwrap();
+    settle(&ws, &["src.txt"]);
+    for _ in 0..2 {
+        let text = build(&scratch, "ws", &["//:edit"]);
+        assert!(text.contains("1 actions executed"), "{text}");
+        assert!(!text.contains("WARNING"), "{text}");
+        assert_eq!(
+            fs::read_to_string(scratch.info("ws", "bazel-bin").join("edit.txt")).unwrap(),
+            "src\n"
+        );
+        settle(&ws, &["src.txt"]);
+    }
+    // A cacheable standalone spawn (`no-sandbox`) with a disk cache: the
+    // upload is skipped with genuine's warning
+    // (RemoteExecutionService.uploadOutputs, :1772-1785).
+    let disk = format!("--disk_cache={}", scratch.path().join("disk").display());
+    let text = build(&scratch, "ws", &[&disk, "//:edit_ns"]);
+    let execroot = scratch.info("ws", "execution_root");
+    assert!(
+        text.contains(&format!(
+            "WARNING: //:edit_ns: Skipping uploading outputs because of concurrent modifications with --guard_against_concurrent_changes enabled: {}/src.txt was modified during execution",
+            execroot.display()
+        )),
+        "{text}"
+    );
+    settle(&ws, &["src.txt"]);
+    let text = build(&scratch, "ws", &[&disk, "//:edit_ns"]);
+    assert!(text.contains("1 actions executed"), "{text}");
+    let output = scratch.run(
+        "ws",
+        &["build", "--experimental-builtin-modules=false", "//:damage"],
+    );
+    let text = stderr(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains(
+            "input dependency bazel-out/k8-fastbuild/bin/gen.txt was modified during execution."
+        ),
+        "{text}"
+    );
+}
+
+/// Review S3: only the command holding the output base lock exclusively
+/// plants and uses the execution root. One that cannot take it (here the
+/// lock file is unusable: a directory) runs its standalone spawns in
+/// per-action work directories.
+#[test]
+fn without_the_output_base_lock_standalone_spawns_use_work_directories() {
+    let scratch = Scratch::new("local-execroot-nolock-");
+    genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'pwd', outs = ['pwd.txt'], local = True, cmd = 'pwd -P > $@')\n",
+    );
+    let base = scratch.path().join("base");
+    fs::create_dir_all(base.join("lock")).unwrap();
+    let base_flag = format!("--output_base={}", base.display());
+    let output = scratch.run(
+        "ws",
+        &[
+            &base_flag,
+            "build",
+            "--experimental-builtin-modules=false",
+            "//:pwd",
+        ],
+    );
+    let text = stderr(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("the output base lock is not held"), "{text}");
+    let bin = base.join("execroot/_main/bazel-out/k8-fastbuild/bin");
+    let pwd = fs::read_to_string(bin.join("pwd.txt")).unwrap();
+    assert!(
+        pwd.starts_with(&format!("{}/work/", scratch.cache().display())),
+        "{pwd}"
+    );
+    // No forest was planted.
+    assert!(!base.join("execroot/_main/MODULE.bazel").exists());
+}
+
+/// Review S5, paired with tests/fixtures/local_execroot/in_output_directory.json
+/// (genuine 9.3.1): a command run from inside the execution root (through
+/// the `bazel-<workspace>` convenience link; its forest links MODULE.bazel)
+/// is refused with BlazeOptionHandler's IN_OUTPUT_DIRECTORY error, exit 2.
+#[test]
+fn commands_in_the_execution_root_are_refused_like_genuine() {
+    let scratch = Scratch::new("local-execroot-inside-");
+    let ws = genrule_workspace(
+        &scratch,
+        "ws",
+        "genrule(name = 'g', outs = ['g.txt'], cmd = 'echo g > $@', local = True)\n",
+    );
+    build(&scratch, "ws", &["//:g"]);
+    assert!(ws.join("bazel-ws").is_symlink());
+    let receipt: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture_dir().join("in_output_directory.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["reference"], "bazel 9.3.1");
+    for row in receipt["rows"].as_array().unwrap() {
+        let mut argv: Vec<&str> = row["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        argv.push("--experimental-builtin-modules=false");
+        let output = scratch.run("ws/bazel-ws", &argv);
+        assert_eq!(
+            output.status.code(),
+            row["exit"].as_i64().map(|code| code as i32),
+            "{argv:?}"
+        );
+        let lines: Vec<String> = stderr(&output)
+            .lines()
+            .map(|line| line.replace(&ws.display().to_string(), "<WS>"))
+            .collect();
+        let expected: Vec<&str> = row["stderr"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        assert_eq!(lines, expected, "{argv:?}");
+    }
+}
+
+/// Review S6: planting deletes the execution root's entries, so it never
+/// plants through a link or into the workspace. An execution root that is
+/// a symlink to a directory keeps that directory's files; an output base
+/// inside or equal to the workspace keeps the workspace whole; both build
+/// with per-action work directories and say why.
+#[test]
+fn planting_never_deletes_through_links_or_in_the_workspace() {
+    let scratch = Scratch::new("local-execroot-guard-");
+    let rule = "genrule(name = 'pwd', outs = ['pwd.txt'], local = True, cmd = 'pwd -P > $@')\n";
+    let ws = genrule_workspace(&scratch, "ws", rule);
+    fs::write(ws.join("keep.txt"), "keep\n").unwrap();
+    // X a link to a directory of files.
+    let victim = scratch.path().join("victim");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("precious.txt"), "precious\n").unwrap();
+    let linked = scratch.path().join("linked-base");
+    fs::create_dir_all(linked.join("execroot")).unwrap();
+    std::os::unix::fs::symlink(&victim, linked.join("execroot/_main")).unwrap();
+    let inside = ws.join("ob");
+    for base in [&linked, &inside, &ws] {
+        let flag = format!("--output_base={}", base.display());
+        let output = scratch.run(
+            "ws",
+            &[
+                &flag,
+                "build",
+                "--experimental-builtin-modules=false",
+                "//:pwd",
+            ],
+        );
+        let text = stderr(&output);
+        assert!(output.status.success(), "{}: {text}", base.display());
+        assert!(
+            text.contains("cannot prepare the execution root"),
+            "{}: {text}",
+            base.display()
+        );
+        assert_eq!(
+            fs::read_to_string(victim.join("precious.txt")).unwrap(),
+            "precious\n"
+        );
+        assert_eq!(fs::read_to_string(ws.join("keep.txt")).unwrap(), "keep\n");
+        assert_eq!(fs::read_to_string(ws.join("BUILD")).unwrap(), rule);
+    }
+    assert!(!victim.join("MODULE.bazel").exists());
 }

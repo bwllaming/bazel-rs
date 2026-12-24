@@ -207,13 +207,13 @@ pub fn publish(
                 .directories
                 .get(parent)
                 .and_then(|directory| directory.entries.get(name))
+                // A recorded real tree directory (EntryKind::Tree) never
+                // matches: its source path alone does not tell a tree
+                // republished under the same key, nor files added to the
+                // directory. It takes the per-entry check: this command's
+                // placement stays (placed), anything else is linked anew.
                 .is_some_and(|entry| {
-                    entry.source == source_hash(source)
-                        && (entry.kind == EntryKind::from(kind)
-                            || matches!(
-                                (entry.kind, kind),
-                                (EntryKind::Tree { .. }, crate::action::PublishedKind::Link)
-                            ))
+                    entry.kind == EntryKind::from(kind) && entry.source == source_hash(source)
                 })
         {
             tree.published.unchanged += 1;
@@ -1182,6 +1182,52 @@ mod tests {
         fs::write(record_path(&execution_root(cache)), b"BZRSOTRE").unwrap();
         assert_eq!(publish(), (0, 2, 2));
         crate::dir_stamps::SETTLE_ALL.with(|settle| settle.set(false));
+    }
+
+    /// A real tree directory recorded for an output (a standalone spawn's
+    /// placement, EntryKind::Tree) is never kept by its record alone, even
+    /// in a directory that shows its stamp: the source path does not tell a
+    /// tree republished under the same key, nor files added to the
+    /// directory. Without this command's placement it is linked anew.
+    #[test]
+    fn a_recorded_real_tree_directory_is_never_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = fs::canonicalize(temp.path()).unwrap();
+        let cache = cache.as_path();
+        let tree = cache.join("actions/t/outputs/bazel-out/k8-fastbuild/bin/pkg/tree");
+        write(&tree.join("f"), "fresh");
+        crate::action::remember_published_link(cache, &tree);
+        let mut results = BTreeMap::new();
+        results.insert("t".to_owned(), result(&[&tree]));
+        let root = execution_root(cache);
+        let parent = Path::new("bazel-out/k8-fastbuild/bin/pkg");
+        // A stale real directory at the output's path, recorded as the
+        // tree's placement in a directory showing its stamp.
+        write(&root.join(parent).join("tree/stale"), "stale");
+        let placed = fs::symlink_metadata(root.join(parent).join("tree")).unwrap();
+        let mut record = Record::default();
+        record.directories.insert(
+            parent.to_path_buf(),
+            RecordedDirectory {
+                stamp: DirectoryStamp::at(&root.join(parent)).unwrap(),
+                entries: BTreeMap::from([(
+                    OsString::from("tree"),
+                    Entry {
+                        source: source_hash(&tree),
+                        kind: EntryKind::Tree {
+                            device: placed.dev(),
+                            inode: placed.ino(),
+                        },
+                    },
+                )]),
+            },
+        );
+        record.write(&record_path(&root)).unwrap();
+        assert_eq!(publish(cache, &results, &HashSet::new()).error, None);
+        let linked = root.join(parent).join("tree");
+        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(linked.join("f")).unwrap(), "fresh");
+        assert!(!linked.join("stale").exists());
     }
 
     #[test]

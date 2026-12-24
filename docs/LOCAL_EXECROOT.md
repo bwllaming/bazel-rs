@@ -81,6 +81,34 @@ the output tree's publication. X on another file system than the cache (an
 `BAZEL_RS_LOCAL_EXECROOT=0`. A planting failure is a warning and keeps them
 too (genuine fails the build).
 
+Planting is guarded (review S3, S6):
+
+* only the command holding the output base lock exclusively plants and uses
+  X. A command that started before its cache existed took no lock (a
+  command failing early creates nothing, docs/COMMANDS.md); it takes it
+  when execution starts, without waiting (`output_base::try_exclusive`).
+  When another command holds it, or the lock file is unusable, standalone
+  spawns run in per-action work directories (a warning says so);
+* `<state>/execroot` and X must be real directories (`lstat`), created
+  when missing, never through a link, and X must canonicalize to itself;
+* nothing of the workspace may lie at or below X, and X may lie inside the
+  workspace only inside the cache (`bazel-rs-out`, a `--cache-dir` there) —
+  an `--output_base` inside or equal to the workspace keeps per-action
+  directories, with a warning.
+
+The prefix of the entries planting keeps is `bazel-` whatever
+`--symlink_prefix` says, as genuine's (`getProductName() + "-"`,
+ExecutionTool.java:272-277): a custom prefix's convenience links are
+planted like any workspace entry.
+
+A command run inside X (`cd bazel-<workspace>`: the forest links the
+workspace's MODULE.bazel, so X is found as the workspace) is refused as
+genuine refuses it (BlazeOptionHandler.checkCwdInWorkspace, :173-181,
+IN_OUTPUT_DIRECTORY, exit 2): `ERROR: bazel should not be called from a
+bazel output directory. The pertinent workspace directory is: '<workspace>'`
+— the workspace's parent holds DO_NOT_BUILD_HERE (review S5; genuine receipt
+`tests/fixtures/local_execroot/in_output_directory.json`).
+
 **Which spawns.** The generic process spawns of `execute_with_remote_inner`
 whose strategy resolves to `standalone` (any of the triggers above), not
 path-mapped (those cannot run standalone), not workers or Java spawns.
@@ -123,6 +151,14 @@ another):
   holds every output of every action that ran, and a tool may read a
   sibling it was not given. Undeclared: never keyed or verified.
 
+A placement recorded earlier in the command is taken again only while X
+still shows it (review S2): a file the same device, inode and state, a link
+the same text, a tree or runfiles directory the same device, inode and
+modification time (a tree's files their states too). A spawn may replace its
+own input in X (`sed -i`, `mv` over it): the check after that spawn finds
+the store file unchanged, and the next spawn needing the input gets it
+placed again instead of the replacement.
+
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
 `BAZEL_RS_DEBUG_LOCAL_EXECROOT=1` names the place).
@@ -140,6 +176,29 @@ compiled-in input, a repository link) by its content where X presents it.
 Source directories are read again after the process. Undeclared reads are
 not keyed, as in genuine.
 
+**Concurrent changes of sources** (review S1, S4). X can only present the
+live source, so a source that is not the keyed file when the spawn is placed
+— or after it ran — does not fail the action: like genuine (which runs the
+spawn with the live file and, under the default
+`--guard_against_concurrent_changes=lite`, RemoteOptions.java:463-476, only
+skips the upload of a result whose main-repository source changed), the
+spawn runs and its result is used by the command, but never persisted: the
+entry gets the transient manifest format (not reused by later commands) and
+is not written to the disk or remote cache. When such a write was due,
+genuine's warning is printed (RemoteExecutionService.uploadOutputs,
+:1772-1785): `WARNING: <label>: Skipping uploading outputs because of
+concurrent modifications with --guard_against_concurrent_changes enabled:
+<execution root>/<path> was modified during execution`. This covers
+live sources (and files of local repositories outside the cache): their
+keyed size, mode and content at placement and their state after the process
+(an unsettled one hashed again). A source the spawn reaches through a link
+— of the workspace (`src/link -> real.txt`) or a directory link
+(`third_party -> vendor/v1`) — must also resolve (`canonicalize` of its X
+path) to the file the key read, at placement and after the process; only
+link-reached sources pay for it. Generated and store inputs keep failing the
+action when damaged (`input dependency <path> was modified during
+execution.`, the store file removed).
+
 **Outputs** (`prepare_outputs`, `relink_published`). Before the spawn every
 declared output is removed from X (AbstractAction.deleteOutputs,
 :438-470) — an earlier build's output there is a hardlink of a store blob,
@@ -156,17 +215,24 @@ never stashed for reuse (`reusable = false`); `--sandbox_debug` does not
 apply.
 
 **Keys.** A `local`/`no-cache` action (`!may_be_cached`: it never reaches a
-shared cache) frames the workspace's state directory (`local-execroot-v1`):
-its outputs may hold X's path, and the native cache is shared by every
-worktree, where genuine's action cache is per output base. Other keys, the
-REAPI key and aquery's are unchanged; the strategy never enters a key.
+shared cache), and one tagged `no-sandbox`/`nosandbox` (its own property
+runs it standalone), frames the workspace's state directory
+(`local-execroot-v1`): its outputs may hold X's path, and the native cache is
+shared by every worktree, where genuine's action cache is per output base.
+Other keys, the REAPI key and aquery's are unchanged; the strategy never
+enters a key, so an action run standalone by `--spawn_strategy=local`,
+`--strategy=M=local` or the sandbox fallback is shared across worktrees:
+worktree B may get outputs naming worktree A's X — as genuine shares such
+results through `--disk_cache` (declared below).
 
 **The output tree** (docs/INFO.md "The output tree"). Record version 3 adds
 `EntryKind::Tree`: a real directory a standalone spawn placed (a tree
 artifact, a tool's runfiles directory) is kept by the publication after the
-graph, and so is a distinct-inode copy of a file; the next build's
-publication keeps a recorded tree in a clean directory. Anything this
-command did not place is linked as before (and a real directory there
+graph, and so is a distinct-inode copy of a file. A recorded tree is never
+kept by its record alone (review S7: its source path does not tell a tree
+republished under the same key, nor files added to the directory): the next
+build's publication links it anew unless that build placed it. Anything
+this command did not place is linked as before (and a real directory there
 replaced). `replace_entry` removes a directory without following links,
 read-only directories made writable first.
 
@@ -214,6 +280,23 @@ next spawn that needs it.
   artifact's X path.
 * `build --nobuild` leaves no execution root (genuine: an empty one).
 * `local-spawn-runner.<n>` uses a process-unique number (genuine: random).
+* Cacheable standalone spawns (`--spawn_strategy=local`, `--strategy=M=local`,
+  the sandbox fallback) are shared across worktrees by their key: worktree B
+  can get outputs naming worktree A's X, as with genuine's `--disk_cache`.
+  `local`, `no-cache`, `no-sandbox` and `nosandbox` actions are per worktree.
+* A process running as root that writes into an undeclared X entry (a
+  generated file another spawn placed, a published output) or into
+  `external/<repo>` writes into a shared store inode (a blob, a sealed tree
+  file); the damage is caught the next time the file is used (the store's
+  checks). `external/<repo>` is read-only for other users (sealed trees),
+  where genuine's is writable.
+* An older binary sharing the state reads record v3 as no record (one full
+  publication) and, removing a sealed (0555) tree directory with
+  `fs::remove_dir_all`, warns `the output tree below execroot/ is
+  incomplete` until a new binary runs.
+* On macOS every source takes the unsettled path (the local-clock check is
+  Linux-only), so it is hashed again after each standalone spawn (a cost,
+  not a difference).
 
 ## Phase 2 (not done)
 

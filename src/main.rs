@@ -285,6 +285,14 @@ fn run() -> Result<(), String> {
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let root = workspace::workspace_root(&cwd)?;
+    // BlazeOptionHandler.checkCwdInWorkspace (:173-181): a workspace found
+    // inside an output base's execution root (its symlink forest links the
+    // workspace's MODULE.bazel; `cd bazel-<workspace>`) is refused,
+    // IN_OUTPUT_DIRECTORY (exit 2).
+    if let Some(message) = bazel_rs::execroot::output_directory_error(&root) {
+        eprintln!("ERROR: {message}");
+        exit(2);
+    }
     // `gc` applies the policy a `build` of this workspace would: its rc
     // options are build's.
     let rc_command = if command == "gc" {
@@ -7078,6 +7086,7 @@ fn hold_output_base_lock(cache: &Path, root: &Path, command: &str) {
     ) {
         Ok(lock) => {
             let _ = OUTPUT_BASE_LOCK.set(lock);
+            bazel_rs::output_base::note_exclusive();
         }
         Err(bazel_rs::output_base::LockError::Held) => fail_with(
             9,

@@ -288,6 +288,12 @@ fn owner_label(action: &Action) -> String {
     Owner::of(action).label
 }
 
+/// The action's target label as genuine's `Spawn.getTargetLabel()` prints
+/// it (a remote cache upload's warnings).
+pub fn target_label(action: &Action) -> String {
+    owner_label(action)
+}
+
 /// An action's recorded output as the console shows it: each stream, or
 /// the `--experimental_ui_max_stdouterr_bytes` notice in its place
 /// (crate::output_filter).

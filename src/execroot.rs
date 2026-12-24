@@ -74,10 +74,31 @@ fn enabled() -> bool {
     std::env::var_os("BAZEL_RS_LOCAL_EXECROOT").is_none_or(|value| value != "0")
 }
 
-/// The prefix of the entries a forest never touches: the convenience
-/// symlinks' and `bazel-out` (SymlinkForest's `prefix`, the
-/// `--symlink_prefix` default; `bazel-rs-out`, the default cache, too).
+/// The prefix of the entries a forest never touches: `bazel-out`, the
+/// convenience symlinks of the default `--symlink_prefix` and
+/// `bazel-rs-out`, the default cache. Genuine's is the product name and a
+/// dash whatever `--symlink_prefix` says (ExecutionTool.java:272-277,
+/// `getProductName() + "-"`), so a custom prefix's links are planted too.
 const KEPT_PREFIX: &str = "bazel-";
+
+/// BlazeOptionHandler.checkCwdInWorkspace (:173-181) and
+/// getNotInRealWorkspaceError (:642-654): a workspace whose parent holds
+/// DO_NOT_BUILD_HERE is an output base's execution root (its forest links
+/// the workspace's MODULE.bazel): the error naming the workspace the
+/// marker records.
+pub fn output_directory_error(workspace: &Path) -> Option<String> {
+    let marker = workspace.parent()?.join(MARKER);
+    // snapshot-unrecorded: before any recording, the workspace's own
+    // discovery; Path.exists follows links, as genuine's.
+    fs::metadata(&marker).ok()?;
+    let mut message = "bazel should not be called from a bazel output directory. ".to_owned();
+    if let Ok(bytes) = fs::read(&marker) {
+        // FileSystemUtils.readContentAsLatin1: one char per byte.
+        let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+        message.push_str(&format!("The pertinent workspace directory is: '{text}'"));
+    }
+    Some(message)
+}
 
 /// `<state>/execroot/DO_NOT_BUILD_HERE`, holding the workspace's path, as
 /// genuine writes it into `<output_base>/execroot`: package discovery never
@@ -117,6 +138,15 @@ pub fn plant(cache: &Path) {
     let Some(workspace) = crate::worktree::workspace() else {
         return;
     };
+    // X is the workspace's one execution root: only the command holding
+    // the output base lock exclusively may plant and use it (a command
+    // that started before its cache existed takes the lock now).
+    if !crate::output_base::try_exclusive(&crate::worktree::state_directory(cache), "build") {
+        crate::note!(
+            "bazel-rs: warning: the output base lock is not held (another command holds it, or it cannot be taken): standalone spawns run in per-action directories"
+        );
+        return;
+    }
     match plant_at(cache, workspace) {
         Ok(Some(root)) => {
             *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(root));
@@ -130,9 +160,46 @@ pub fn plant(cache: &Path) {
 
 fn plant_at(cache: &Path, workspace: &Path) -> Result<Option<LocalRoot>, String> {
     let state = crate::worktree::state_directory(cache);
-    let x = crate::output_tree::execution_root_below(&state);
-    fs::create_dir_all(&x).map_err(|e| io("cannot create", &x, &e))?;
-    let x = fs::canonicalize(&x).map_err(|e| io("cannot resolve", &x, &e))?;
+    fs::create_dir_all(&state).map_err(|e| io("cannot create", &state, &e))?;
+    let state = fs::canonicalize(&state).map_err(|e| io("cannot resolve", &state, &e))?;
+    // `<state>/execroot` and X must be real directories of their own:
+    // planting deletes X's entries, never through a link.
+    let execroot = state.join("execroot");
+    let x = execroot.join(crate::output_tree::MAIN_DIRECTORY);
+    for directory in [&execroot, &x] {
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "'{}' is not a directory (a link or a file)",
+                    directory.display()
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                fs::create_dir(directory).map_err(|e| io("cannot create", directory, &e))?;
+            }
+            Err(error) => return Err(io("cannot inspect", directory, &error)),
+        }
+    }
+    if fs::canonicalize(&x).ok().as_deref() != Some(x.as_path()) {
+        return Err(format!("'{}' does not resolve to itself", x.display()));
+    }
+    // Nothing of the workspace may lie at or below X, and X may lie in the
+    // workspace only inside the cache (`bazel-rs-out`, a `--cache-dir`
+    // there), never as a workspace directory of its own (an
+    // `--output_base` inside or equal to the workspace).
+    let workspace_resolved =
+        fs::canonicalize(workspace).map_err(|e| io("cannot resolve", workspace, &e))?;
+    let cache_resolved = fs::canonicalize(cache).map_err(|e| io("cannot resolve", cache, &e))?;
+    if workspace_resolved.starts_with(&x)
+        || (x.starts_with(&workspace_resolved) && !x.starts_with(&cache_resolved))
+    {
+        return Err(format!(
+            "the execution root '{}' lies inside the workspace '{}' outside the cache",
+            x.display(),
+            workspace_resolved.display()
+        ));
+    }
     // Outputs are published from X into the cache by rename and hardlink:
     // an output base on another file system keeps per-action directories.
     let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev()).ok();
