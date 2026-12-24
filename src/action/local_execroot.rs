@@ -2240,13 +2240,34 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) => match fs::symlink_metadata(target) {
             Ok(metadata) if metadata.is_dir() => {
-                let aside = temporary.with_extension("old");
                 owner_writable(target, &metadata);
-                fs::rename(target, &aside)
-                    .and_then(|()| fs::rename(temporary, target))
-                    .inspect(|()| {
-                        let _ = crate::output_base::remove_tree(&aside);
-                    })
+                // Swapped in one step (renameat2 RENAME_EXCHANGE, macOS
+                // RENAME_SWAP): a spawn reading the directory meanwhile finds
+                // the old placement or the new one, never neither (a tool's
+                // runfiles directory a Python spawn wrote `__pycache__` into
+                // is placed again by the next spawn while others still read
+                // it). Moved aside first where the filesystem cannot swap.
+                match rustix::fs::renameat_with(
+                    rustix::fs::CWD,
+                    temporary,
+                    rustix::fs::CWD,
+                    target,
+                    rustix::fs::RenameFlags::EXCHANGE,
+                ) {
+                    Ok(()) => {
+                        // (The old placement is at `temporary` now.)
+                        let _ = crate::output_base::remove_tree(temporary);
+                        Ok(())
+                    }
+                    Err(_) => {
+                        let aside = temporary.with_extension("old");
+                        fs::rename(target, &aside)
+                            .and_then(|()| fs::rename(temporary, target))
+                            .inspect(|()| {
+                                let _ = crate::output_base::remove_tree(&aside);
+                            })
+                    }
+                }
             }
             // A directory cannot replace a file or a link (an earlier output
             // tree's link of a tree or runfiles directory): it goes first.
