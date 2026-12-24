@@ -49,23 +49,23 @@ enum Placed {
         state: InodeState,
     },
     /// A real directory of the tree artifact published at `source` (its
-    /// device, inode and modification time), and its files (relative path,
-    /// store file, state).
+    /// device and inode), every directory of it ([`Directories`]), and its
+    /// files (relative path, store file, state).
     Tree {
         source: PathBuf,
         device: u64,
         inode: u64,
-        mtime: (i64, i64),
+        directories: Directories,
         files: Arc<Vec<(PathBuf, PathBuf, InodeState)>>,
     },
     /// A symlink with this text.
     Link(PathBuf),
-    /// A real runfiles directory (its device, inode and modification
-    /// time).
+    /// A real runfiles directory (its device and inode) and every
+    /// directory of it ([`Directories`]).
     Runfiles {
         device: u64,
         inode: u64,
-        mtime: (i64, i64),
+        directories: Directories,
     },
     /// An output this command's spawn published, put back at its path
     /// ([`relink_published`]): a placement the output tree keeps, which an
@@ -75,6 +75,12 @@ enum Placed {
         placement: PublishedPlacement,
     },
 }
+
+/// Every directory of a placed tree or runfiles directory, the placement
+/// itself first (`""`): its path below the placement, inode and
+/// modification time. An entry added, removed or renamed anywhere in the
+/// placement moves its directory's time ([`still_directories`]).
+type Directories = Arc<Vec<(PathBuf, u64, (i64, i64))>>;
 
 /// The per-command state: what each X path holds (by its path relative to
 /// X), and the distinct artifacts of each content in the order they were
@@ -760,12 +766,12 @@ impl Placer<'_> {
         if let Some(Placed::Tree {
             source,
             device,
-            inode,
-            mtime,
+            directories,
             files,
+            ..
         }) = self.state.get(name)
             && source == origin
-            && still_directory(&self.local.x.join(name), device, inode, mtime)
+            && still_directories(&self.local.x.join(name), device, &directories)
             && files.iter().all(|(file, _, state)| {
                 still_file(&self.local.x.join(name).join(file), device, *state)
             })
@@ -818,6 +824,10 @@ impl Placer<'_> {
         }
         let root_metadata =
             fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
+        let directories = directory_identities(
+            &target,
+            std::iter::once(Path::new("")).chain(tree.directories.iter().map(PathBuf::as_path)),
+        )?;
         let mut files = Vec::with_capacity(wanted.len());
         for (file, _, store, _) in wanted {
             let path = target.join(&file);
@@ -834,7 +844,7 @@ impl Placer<'_> {
                 source: origin.to_path_buf(),
                 device: root_metadata.dev(),
                 inode: root_metadata.ino(),
-                mtime: (root_metadata.mtime(), root_metadata.mtime_nsec()),
+                directories,
                 files: Arc::new(files),
             },
         );
@@ -916,10 +926,10 @@ impl Placer<'_> {
         let target = self.local.x.join(runfiles_root);
         if let Some(Placed::Runfiles {
             device,
-            inode,
-            mtime,
+            directories,
+            ..
         }) = self.state.get(runfiles_root)
-            && still_directory(&target, device, inode, mtime)
+            && still_directories(&target, device, &directories)
         {
             return Ok(());
         }
@@ -951,12 +961,17 @@ impl Placer<'_> {
         }
         let metadata =
             fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
+        let subdirectories = runfiles_directories(&entries);
+        let directories = directory_identities(
+            &target,
+            std::iter::once(Path::new("")).chain(subdirectories.iter().copied()),
+        )?;
         self.state.set(
             runfiles_root,
             Placed::Runfiles {
                 device: metadata.dev(),
                 inode: metadata.ino(),
-                mtime: (metadata.mtime(), metadata.mtime_nsec()),
+                directories,
             },
         );
         Ok(())
@@ -1201,15 +1216,41 @@ fn still_file(target: &Path, device: u64, state: InodeState) -> bool {
     })
 }
 
-/// Whether X path `target` is still the real directory this command
-/// placed (device, inode, modification time: an entry added, removed or
-/// renamed in it moves the latter).
-fn still_directory(target: &Path, device: u64, inode: u64, mtime: (i64, i64)) -> bool {
-    fs::symlink_metadata(target).is_ok_and(|current| {
-        current.is_dir()
-            && current.dev() == device
-            && current.ino() == inode
-            && (current.mtime(), current.mtime_nsec()) == mtime
+/// The identity of each directory `relatives` names below the placed
+/// directory `target` ([`Directories`]).
+fn directory_identities<'p>(
+    target: &Path,
+    relatives: impl Iterator<Item = &'p Path>,
+) -> Result<Directories, Failure> {
+    let mut directories = Vec::new();
+    for relative in relatives {
+        let path = target.join(relative);
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|e| io_error("cannot inspect", &path, e))?;
+        directories.push((
+            relative.to_path_buf(),
+            metadata.ino(),
+            (metadata.mtime(), metadata.mtime_nsec()),
+        ));
+    }
+    Ok(Arc::new(directories))
+}
+
+/// Whether every directory of the placement at X path `target` is still
+/// the real directory this command placed (device, inode, modification
+/// time: an entry added, removed or renamed in it moves the latter).
+fn still_directories(
+    target: &Path,
+    device: u64,
+    directories: &[(PathBuf, u64, (i64, i64))],
+) -> bool {
+    directories.iter().all(|(relative, inode, mtime)| {
+        fs::symlink_metadata(target.join(relative)).is_ok_and(|current| {
+            current.is_dir()
+                && current.dev() == device
+                && current.ino() == *inode
+                && (current.mtime(), current.mtime_nsec()) == *mtime
+        })
     })
 }
 
@@ -1270,13 +1311,9 @@ fn tree_holds(
         })
 }
 
-/// Whether the real directory `directory` holds exactly `entries` (links
-/// with their texts, empty files) and the directories above them.
-fn runfiles_hold(directory: &Path, entries: &[(PathBuf, RunfileEntry)]) -> bool {
-    let mut found: BTreeMap<PathBuf, fs::Metadata> = BTreeMap::new();
-    if !walk(directory, Path::new(""), &mut found) {
-        return false;
-    }
+/// The directories of a runfiles directory holding `entries` (below it:
+/// every entry's ancestors but itself).
+fn runfiles_directories(entries: &[(PathBuf, RunfileEntry)]) -> BTreeSet<&Path> {
     let mut directories: BTreeSet<&Path> = BTreeSet::new();
     for (name, _) in entries {
         for ancestor in name.ancestors().skip(1) {
@@ -1285,6 +1322,17 @@ fn runfiles_hold(directory: &Path, entries: &[(PathBuf, RunfileEntry)]) -> bool 
             }
         }
     }
+    directories
+}
+
+/// Whether the real directory `directory` holds exactly `entries` (links
+/// with their texts, empty files) and the directories above them.
+fn runfiles_hold(directory: &Path, entries: &[(PathBuf, RunfileEntry)]) -> bool {
+    let mut found: BTreeMap<PathBuf, fs::Metadata> = BTreeMap::new();
+    if !walk(directory, Path::new(""), &mut found) {
+        return false;
+    }
+    let directories = runfiles_directories(entries);
     found.len() == entries.len() + directories.len()
         && directories
             .iter()

@@ -71,6 +71,10 @@ static EXCLUSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// execs: the descriptor closes on exec).
 static LATE: std::sync::OnceLock<Lock> = std::sync::OnceLock::new();
 
+/// Another command held the output base lock when [`try_exclusive`] asked
+/// for it: this command must not write into the execution root.
+static HELD_ELSEWHERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The CLI took the output base lock exclusively at startup.
 pub fn note_exclusive() {
     EXCLUSIVE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -84,20 +88,34 @@ pub fn exclusive_held() -> bool {
 /// The output base lock of `state`, exclusively, taken now without
 /// waiting when this process does not hold it: a command that started
 /// before its cache existed took none (a command failing early creates
-/// nothing). Whether it is held now; never when another command holds it
-/// or the lock file is unusable.
-pub fn try_exclusive(state: &Path, owner: &str) -> bool {
+/// nothing). `Ok` when it is held now; else why not: another command
+/// holds it ([`LockError::Held`], remembered: [`held_elsewhere`]) or the
+/// lock file is unusable ([`LockError::Io`]: a read-only cache, which a
+/// command started on an existing cache runs unlocked on as well).
+pub fn try_exclusive(state: &Path, owner: &str) -> Result<(), LockError> {
     if exclusive_held() {
-        return true;
+        return Ok(());
     }
     match acquire(state, LockMode::Exclusive, owner, false, &mut |_| {}) {
         Ok(lock) => {
             let _ = LATE.set(lock);
             note_exclusive();
-            true
+            Ok(())
         }
-        Err(_) => false,
+        Err(LockError::Held) => {
+            HELD_ELSEWHERE.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err(LockError::Held)
+        }
+        Err(error) => Err(error),
     }
+}
+
+/// Whether another command held the output base lock when this one asked
+/// for it at execution start ([`try_exclusive`]): that command may be
+/// running standalone spawns in the execution root, so this one leaves the
+/// execution root alone — no forest, no output tree publication.
+pub fn held_elsewhere() -> bool {
+    HELD_ELSEWHERE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Why the lock was not taken.

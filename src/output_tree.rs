@@ -104,11 +104,25 @@ pub struct Published {
 /// (crate::digest_memo::RACY_MARGIN) and unchanged while this build
 /// published, so the directories a build changed are checked once more by
 /// the next one.
+///
+/// Nothing is written when another command held the output base lock at
+/// this command's execution start (crate::output_base::held_elsewhere):
+/// that command's standalone spawns may be running in X, and an output's
+/// link or a store file's hardlink dropped at a path such a spawn has just
+/// cleared (local_execroot::prepare_outputs) would take its writes
+/// (`open(O_TRUNC)` through a store inode). The outputs stay in the cache;
+/// `run` runs its program from there.
 pub fn publish(
     cache: &Path,
     results: &BTreeMap<String, ActionResult>,
     runfiles_trees: &HashSet<String>,
 ) -> Published {
+    if crate::output_base::held_elsewhere() {
+        crate::note!(
+            "bazel-rs: warning: the output tree below execroot/ is not updated: another command holds the output base lock"
+        );
+        return Published::default();
+    }
     let start = SystemTime::now();
     let root = execution_root(cache);
     let actions = cache.join("actions");

@@ -132,19 +132,34 @@ pub const SPAWN_RUNNER_PREFIX: &str = "local-spawn-runner.";
 pub fn plant(cache: &Path) {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = None;
     crate::action::reset_local_execroot();
-    if !enabled() {
-        return;
-    }
     let Some(workspace) = crate::worktree::workspace() else {
         return;
     };
     // X is the workspace's one execution root: only the command holding
     // the output base lock exclusively may plant and use it (a command
-    // that started before its cache existed takes the lock now).
-    if !crate::output_base::try_exclusive(&crate::worktree::state_directory(cache), "build") {
-        crate::note!(
-            "bazel-rs: warning: the output base lock is not held (another command holds it, or it cannot be taken): standalone spawns run in per-action directories"
-        );
+    // that started before its cache existed takes the lock now). One that
+    // finds another command holding it leaves X alone altogether, its
+    // output tree too (crate::output_tree::publish): that command's
+    // standalone spawns may be running there. Asked whether X is enabled
+    // or not: the output tree is written either way.
+    match crate::output_base::try_exclusive(&crate::worktree::state_directory(cache), "build") {
+        Ok(()) => {}
+        Err(crate::output_base::LockError::Held) => {
+            crate::note!(
+                "bazel-rs: warning: the output base lock is not held (another command holds it): standalone spawns run in per-action directories"
+            );
+            return;
+        }
+        Err(crate::output_base::LockError::Io(error)) => {
+            if enabled() {
+                crate::note!(
+                    "bazel-rs: warning: the output base lock is not held (it cannot be taken: {error}): standalone spawns run in per-action directories"
+                );
+            }
+            return;
+        }
+    }
+    if !enabled() {
         return;
     }
     match plant_at(cache, workspace) {

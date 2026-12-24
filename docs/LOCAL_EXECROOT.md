@@ -87,8 +87,30 @@ Planting is guarded (review S3, S6):
   X. A command that started before its cache existed took no lock (a
   command failing early creates nothing, docs/COMMANDS.md); it takes it
   when execution starts, without waiting (`output_base::try_exclusive`).
-  When another command holds it, or the lock file is unusable, standalone
-  spawns run in per-action work directories (a warning says so);
+  When the lock file is unusable (a read-only cache, which a command
+  started on an existing cache runs unlocked on too), standalone spawns run
+  in per-action work directories and the output tree is published as
+  before. When another command holds it, that command's standalone spawns
+  may be running in X, so this one leaves X alone: no forest, standalone
+  spawns in per-action directories, and no output tree publication
+  (`output_tree::publish` writes nothing: a link or a store file's hardlink
+  dropped at a path such a spawn has just cleared would take its
+  `open(O_TRUNC)` writes, through a store inode as root). Two warnings say
+  so: `the output base lock is not held (another command holds it):
+  standalone spawns run in per-action directories` and `the output tree
+  below execroot/ is not updated: another command holds the output base
+  lock`. The outputs stay in the cache: `build` succeeds (its `bazel-bin`
+  paths show the holder's tree), and `run` runs the program from its
+  published cache path, as it always does (the executable and runfiles
+  directory of the runfiles tree's cache entry; X never enters its command
+  line). Still written, as before: the convenience links' directories
+  (`bazel-out/<cfg>/{bin,testlogs}`, made before execution, as genuine's
+  OutputDirectoryLinksUtils.createLink makes them; `mkdir` only),
+  `<state>/execroot/DO_NOT_BUILD_HERE` (outside X), and `test`'s testlogs
+  links and `coverage`'s combined report (`bazel-out/<cfg>/testlogs`,
+  `bazel-out/_coverage`: test actions never run in X and no action output
+  lies there, so no standalone spawn writes those paths; the combined
+  report reads the coverage files through the testlogs links);
 * `<state>/execroot` and X must be real directories (`lstat`), created
   when missing, never through a link, and X must canonicalize to itself;
 * nothing of the workspace may lie at or below X, and X may lie inside the
@@ -153,11 +175,13 @@ another):
 
 A placement recorded earlier in the command is taken again only while X
 still shows it (review S2): a file the same device, inode and state, a link
-the same text, a tree or runfiles directory the same device, inode and
+the same text, a tree or runfiles directory the same device and, for every
+directory of it (the placement and each subdirectory), the same inode and
 modification time (a tree's files their states too). A spawn may replace its
-own input in X (`sed -i`, `mv` over it): the check after that spawn finds
-the store file unchanged, and the next spawn needing the input gets it
-placed again instead of the replacement.
+own input in X (`sed -i`, `mv` over it) or add a file anywhere in a placed
+tree or runfiles directory: the check after that spawn finds the store files
+unchanged, and the next spawn needing the input gets it placed again instead
+of the replacement or the addition.
 
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
@@ -237,7 +261,9 @@ replaced). `replace_entry` removes a directory without following links,
 read-only directories made writable first.
 
 **Concurrency.** The exclusive output base lock (docs/COMMANDS.md, 0.5.26)
-gives one command per workspace; within it the done-set and striped locks
+gives one command per workspace in X (a command that started before its
+cache existed and finds the lock held leaves X alone: Planting, above);
+within it the done-set and striped locks
 serialize the placement of each path. A program started by `run` that runs
 bazel in its workspace (the lock is released at exec) re-plants by
 difference.

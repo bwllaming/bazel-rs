@@ -665,21 +665,66 @@ fn settle(ws: &Path, names: &[&str]) {
 /// Review S2: a spawn that replaces its own input in the execution root
 /// (`mv` over it) leaves its store file unchanged; a later spawn of the
 /// same command consuming that input must get the placed file again, never
-/// the replacement under the original digest.
+/// the replacement under the original digest. Likewise a file a spawn adds
+/// into a subdirectory of a placed tree artifact or of a tool's runfiles
+/// directory (every directory of a placement is checked, not only its
+/// root): the next spawn gets the placement again, without it.
 #[test]
 fn a_replaced_input_is_placed_again_for_the_next_spawn() {
     let scratch = Scratch::new("local-execroot-replaced-");
-    genrule_workspace(
+    let ws = genrule_workspace(
         &scratch,
         "ws",
-        "genrule(name = 'gen', outs = ['gen.txt'], cmd = 'echo original > $@')\n\
+        "load(':defs.bzl', 'probe', 'tool', 'tree')\n\
+         genrule(name = 'gen', outs = ['gen.txt'], cmd = 'echo original > $@')\n\
          genrule(name = 'clobber', srcs = [':gen'], outs = ['clobber.txt'], local = True, \
          cmd = 'echo replaced > tmp.txt; mv tmp.txt $(location :gen); cat $(location :gen) > $@')\n\
          genrule(name = 'consume', srcs = [':gen', ':clobber'], outs = ['consume.txt'], local = True, \
-         cmd = 'cat $(location :gen) > $@')\n",
+         cmd = 'cat $(location :gen) > $@')\n\
+         tree(name = 'tree')\n\
+         tool(name = 'tool', data = ['sub/data.txt'])\n\
+         probe(name = 'grow', tree = ':tree', tool = ':tool', \
+         cmd = 'chmod u+w {tree}/sub; echo added > {tree}/sub/added.txt; \
+         echo added > {runfiles}/_main/sub/added.txt; \
+         find {tree} {runfiles}/_main/sub -name added.txt | wc -l > {out}')\n\
+         probe(name = 'look', tree = ':tree', tool = ':tool', after = [':grow'], \
+         cmd = 'find {tree} {runfiles}/_main/sub -name added.txt | wc -l > {out}')\n",
     );
-    build(&scratch, "ws", &["//:consume"]);
+    fs::create_dir_all(ws.join("sub")).unwrap();
+    fs::write(ws.join("sub/data.txt"), "data\n").unwrap();
+    fs::write(
+        ws.join("defs.bzl"),
+        "def _tree(ctx):\n    out = ctx.actions.declare_directory(ctx.label.name)\n    \
+         ctx.actions.run_shell(outputs = [out], command = 'mkdir -p %s/sub && echo f > %s/sub/f.txt' % (out.path, out.path))\n    \
+         return [DefaultInfo(files = depset([out]))]\n\n\
+         tree = rule(implementation = _tree)\n\n\
+         def _tool(ctx):\n    exe = ctx.actions.declare_file(ctx.label.name + '.sh')\n    \
+         ctx.actions.write(exe, '#!/bin/sh\\necho tool\\n', is_executable = True)\n    \
+         return [DefaultInfo(executable = exe, runfiles = ctx.runfiles(files = ctx.files.data))]\n\n\
+         tool = rule(implementation = _tool, executable = True, \
+         attrs = {'data': attr.label_list(allow_files = True)})\n\n\
+         def _probe(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + '.txt')\n    \
+         tool = ctx.attr.tool[DefaultInfo].files_to_run\n    \
+         ctx.actions.run_shell(outputs = [out], inputs = ctx.files.tree + ctx.files.after, tools = [tool], \
+         command = ctx.attr.cmd.format(tree = ctx.files.tree[0].path, \
+         runfiles = tool.executable.path + '.runfiles', out = out.path), \
+         execution_requirements = {'local': '1'})\n    \
+         return [DefaultInfo(files = depset([out]))]\n\n\
+         probe = rule(implementation = _probe, attrs = {'tree': attr.label(), \
+         'tool': attr.label(executable = True, cfg = 'target'), 'after': attr.label_list(), \
+         'cmd': attr.string()})\n",
+    )
+    .unwrap();
+    build(&scratch, "ws", &["//:consume", "//:look"]);
     let bin = scratch.info("ws", "bazel-bin");
+    assert_eq!(
+        fs::read_to_string(bin.join("grow.txt")).unwrap().trim(),
+        "2"
+    );
+    assert_eq!(
+        fs::read_to_string(bin.join("look.txt")).unwrap().trim(),
+        "0"
+    );
     assert_eq!(
         fs::read_to_string(bin.join("clobber.txt")).unwrap(),
         "replaced\n"
@@ -886,4 +931,189 @@ fn planting_never_deletes_through_links_or_in_the_workspace() {
         assert_eq!(fs::read_to_string(ws.join("BUILD")).unwrap(), rule);
     }
     assert!(!victim.join("MODULE.bazel").exists());
+}
+
+/// The holder side of [`a_command_that_finds_the_lock_held_leaves_the_execution_root_alone`]:
+/// a repository rule that signals it is fetching, then waits for the test
+/// to take the output base lock.
+const HOLD_BZL: &str = "def _hold(rctx):\n    \
+    rctx.execute(['sh', '-c', 'touch \"$0/started\"; i=0; \
+    while [ ! -e \"$0/go\" ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done', \
+    rctx.os.environ['HOLD_MARKS']], timeout = 180)\n    \
+    rctx.file('BUILD', \"exports_files(['data.txt'])\\n\")\n    \
+    rctx.file('data.txt', 'data\\n')\n\n\
+    hold = repository_rule(implementation = _hold)\n";
+
+/// Every entry below `root`: path, kind, inode, and a file's content or a
+/// link's text.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let what = if metadata.is_symlink() {
+                format!("l {}", fs::read_link(&path).unwrap().display())
+            } else if metadata.is_dir() {
+                pending.push(path.clone());
+                "d".to_owned()
+            } else {
+                format!("f {}", fs::read_to_string(&path).unwrap())
+            };
+            found.insert(
+                path.strip_prefix(root).unwrap().to_path_buf(),
+                format!("{} {what}", metadata.ino()),
+            );
+        }
+    }
+    found
+}
+
+/// Review S3 (residual): a command that started without a cache (so it
+/// took no output base lock) and finds another command holding the lock
+/// when its execution starts leaves the execution root alone: no forest,
+/// standalone spawns in per-action directories and no output tree
+/// publication (the holder's spawns may be running in X). X stays exactly
+/// as the holder has it, and the command still works from the cache:
+/// `build` succeeds, `run` runs the program from its published cache path.
+#[test]
+fn a_command_that_finds_the_lock_held_leaves_the_execution_root_alone() {
+    let scratch = Scratch::new("local-execroot-held-");
+    let ws = genrule_workspace(
+        &scratch,
+        "ws",
+        "load(':defs.bzl', 'tool')\n\
+         genrule(name = 'pwd', srcs = ['@hold//:data.txt'], outs = ['pwd.txt'], local = True, \
+         cmd = 'pwd -P > $@; cat $< >> $@')\n\
+         tool(name = 'tool', data = ['@hold//:data.txt'])\n",
+    );
+    fs::write(
+        ws.join("MODULE.bazel"),
+        "module(name = 'main')\nhold = use_repo_rule('//:hold.bzl', 'hold')\nhold(name = 'hold')\n",
+    )
+    .unwrap();
+    fs::write(ws.join("hold.bzl"), HOLD_BZL).unwrap();
+    fs::write(
+        ws.join("defs.bzl"),
+        "def _tool(ctx):\n    exe = ctx.actions.declare_file(ctx.label.name + '.sh')\n    \
+         ctx.actions.write(exe, '#!/bin/sh\\necho tool ran \"$0\"\\n', is_executable = True)\n    \
+         return [DefaultInfo(executable = exe, runfiles = ctx.runfiles(files = ctx.files.data))]\n\n\
+         tool = rule(implementation = _tool, executable = True, \
+         attrs = {'data': attr.label_list(allow_files = True)})\n",
+    )
+    .unwrap();
+    for (index, [command, target]) in [["build", "//:pwd"], ["run", "//:tool"]]
+        .into_iter()
+        .enumerate()
+    {
+        let cache = scratch.path().join(format!("cache{index}"));
+        let base = scratch.path().join(format!("base{index}"));
+        let marks = scratch.path().join(format!("marks{index}"));
+        fs::create_dir_all(&marks).unwrap();
+        let mut child = Command::new(TIMEOUT)
+            .args(["--kill-after=5s", "300s", env!("CARGO_BIN_EXE_bazel-rs")])
+            .arg("--ignore_all_rc_files")
+            .arg(format!("--cache-dir={}", cache.display()))
+            .arg(format!("--output_base={}", base.display()))
+            .args([command, "--experimental-builtin-modules=false"])
+            .arg(format!("--repo_env=HOLD_MARKS={}", marks.display()))
+            .arg(target)
+            .current_dir(&ws)
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The command is fetching: it started without a cache, so it took
+        // no output base lock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        while !marks.join("started").exists() {
+            if child.try_wait().unwrap().is_some() || std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let output = child.wait_with_output().unwrap();
+                panic!("{command}: never fetched @hold: {}", stderr(&output));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Another command takes the lock meanwhile, its X holding an
+        // output it is producing.
+        fs::create_dir_all(&base).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(base.join("lock"))
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).expect("the command took the lock at startup");
+        let x = base.join("execroot/_main");
+        let bin = x.join("bazel-out/k8-fastbuild/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("pwd.txt"), "the holder's\n").unwrap();
+        let before = snapshot(&x);
+        fs::write(marks.join("go"), "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = stderr(&output);
+        assert!(output.status.success(), "{command}: {text}");
+        assert!(
+            text.contains(
+                "bazel-rs: warning: the output base lock is not held (another command holds it): standalone spawns run in per-action directories"
+            ),
+            "{command}: {text}"
+        );
+        assert!(
+            text.contains(
+                "bazel-rs: warning: the output tree below execroot/ is not updated: another command holds the output base lock"
+            ),
+            "{command}: {text}"
+        );
+        // Every entry the holder had is untouched; the only new ones are
+        // the convenience links' directories (`bazel-out/<cfg>/testlogs`:
+        // made before execution, as genuine's
+        // OutputDirectoryLinksUtils.createLink makes them), no file or link.
+        let after = snapshot(&x);
+        for (path, what) in &before {
+            assert_eq!(after.get(path), Some(what), "{command}: {}", path.display());
+        }
+        let added: Vec<(&PathBuf, &String)> = after
+            .iter()
+            .filter(|(path, _)| !before.contains_key(*path))
+            .collect();
+        assert!(
+            added.iter().all(|(_, what)| what.ends_with(" d")),
+            "{command}: {added:?}"
+        );
+        assert!(
+            !x.join("MODULE.bazel").exists(),
+            "{command}: a forest was planted"
+        );
+        if command == "build" {
+            // The output, in the cache: run in a per-action directory.
+            let mut found = Vec::new();
+            for entry in fs::read_dir(cache.join("actions")).unwrap() {
+                let path = entry
+                    .unwrap()
+                    .path()
+                    .join("outputs/bazel-out/k8-fastbuild/bin/pwd.txt");
+                if let Ok(text) = fs::read_to_string(&path) {
+                    found.push(text);
+                }
+            }
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].starts_with(&format!("{}/work/", cache.display()))
+                    && found[0].ends_with("\ndata\n"),
+                "{found:?}"
+            );
+        } else {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                stdout.starts_with(&format!("tool ran {}/", cache.display()))
+                    && stdout.trim_end().ends_with("/tool.sh"),
+                "{stdout}\n{text}"
+            );
+        }
+        drop(lock);
+    }
 }
