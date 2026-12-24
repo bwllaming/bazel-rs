@@ -48,16 +48,8 @@ enum Placed {
         device: u64,
         state: InodeState,
     },
-    /// A real directory of the tree artifact published at `source` (its
-    /// device and inode), every directory of it ([`Directories`]), and its
-    /// files (relative path, store file, state).
-    Tree {
-        source: PathBuf,
-        device: u64,
-        inode: u64,
-        directories: Directories,
-        files: Arc<Vec<(PathBuf, PathBuf, InodeState)>>,
-    },
+    /// A real directory of a tree artifact ([`PlacedTree`]).
+    Tree(Arc<PlacedTree>),
     /// A symlink with this text.
     Link(PathBuf),
     /// A real runfiles directory (its device and inode) and every
@@ -82,12 +74,487 @@ enum Placed {
 /// placement moves its directory's time ([`still_directories`]).
 type Directories = Arc<Vec<(PathBuf, u64, (i64, i64))>>;
 
+/// A tree artifact this command placed in X, compactly (no path per file):
+/// every directory of it — the placement itself first, then in path order
+/// (a parent before its children) — with its inode and modification time,
+/// and every file, grouped by directory, with its store file and its state
+/// at placement.
+pub(super) struct PlacedTree {
+    /// The published tree it presents.
+    source: PathBuf,
+    /// The store (`cas/`) its files are linked from.
+    cas: PathBuf,
+    device: u64,
+    directories: Box<[PlacedDirectory]>,
+    files: Box<[PlacedTreeFile]>,
+    /// The directories' and files' names.
+    names: Box<[u8]>,
+    /// Whether every directory's modification time was settled (at least
+    /// the racy margin old, on a filesystem stamped by this host's clock)
+    /// when a check found the whole placement — directories and files —
+    /// unchanged: from then on any change of an entry moves its
+    /// directory's time, and the directories alone are checked
+    /// ([`PlacedTree::still_in_place`]).
+    settled: std::sync::atomic::AtomicBool,
+}
+
+/// A directory of a [`PlacedTree`].
+struct PlacedDirectory {
+    /// Its parent's index (the placement itself: its own).
+    parent: u32,
+    /// Its name in the parent (empty for the placement itself).
+    name: NameRange,
+    inode: u64,
+    mtime: (i64, i64),
+    /// Its files, a range of [`PlacedTree::files`].
+    files: std::ops::Range<u32>,
+}
+
+/// A file of a [`PlacedTree`]: its name in its directory, its place among
+/// the tree's files in path order, its store file (`cas/<digest>-<mode>`,
+/// or the `ordinal`th distinct copy) and its state at placement.
+struct PlacedTreeFile {
+    name: NameRange,
+    order: u32,
+    digest: Sha256Digest,
+    mode: u32,
+    ordinal: u32,
+    state: InodeState,
+}
+
+/// A name in [`PlacedTree::names`].
+#[derive(Clone, Copy)]
+struct NameRange {
+    start: u32,
+    len: u32,
+}
+
+/// A tree file being placed ([`Placer::tree`]).
+struct WantedTreeFile<'a> {
+    relative: &'a PathBuf,
+    input: &'a Input,
+    ordinal: u32,
+    store: PathBuf,
+    metadata: fs::Metadata,
+}
+
+/// A placed tree a spawn reads ([`Staging::trees`]): its X path, its
+/// placement, and its place among the staged files (the check's messages
+/// keep the inputs' order).
+pub(super) struct StagedTree {
+    pub(super) name: PathBuf,
+    placed: Arc<PlacedTree>,
+    pub(super) position: usize,
+}
+
+impl StagedTree {
+    /// The tree's files that changed since they were placed (each by its
+    /// path relative to the tree), in path order; a changed store file is
+    /// removed ([`check_staged`]'s rule for a blob).
+    pub(super) fn modifications(&self, x: &Path) -> Vec<PathBuf> {
+        self.placed.modifications(&x.join(&self.name))
+    }
+}
+
+/// Give the directories of a tree built at `temporary` (not yet in place:
+/// no other process writes there) the modification time of the published
+/// tree's directory at `source` (genuine's execution root holds the
+/// action's own directory) when that is settled, else the racy margin and
+/// two seconds before now, whole seconds: settled at once
+/// ([`PlacedTree::settled`]), any later change of an entry stamps a later
+/// time. Moving a directory into place keeps its time. Best effort (an
+/// unsettled time only costs the file checks).
+fn settle_directories(
+    temporary: &Path,
+    source: &Path,
+    tree_directories: &BTreeSet<PathBuf>,
+    wanted: &[WantedTreeFile],
+) {
+    let now = SystemTime::now();
+    let fallback = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+        .saturating_sub(crate::digest_memo::RACY_MARGIN.as_secs() + 2);
+    // The tree's directories and those above its files (as recorded,
+    // [`PlacedTree::record`]).
+    let mut directories: BTreeSet<&Path> = BTreeSet::new();
+    directories.insert(Path::new(""));
+    for directory in tree_directories {
+        directories.extend(directory.ancestors());
+    }
+    for file in wanted {
+        if let Some(parent) = file.relative.parent() {
+            directories.extend(parent.ancestors());
+        }
+    }
+    for directory in directories {
+        let published = fs::symlink_metadata(source.join(directory))
+            .ok()
+            .filter(fs::Metadata::is_dir)
+            .map(|metadata| (metadata.mtime(), metadata.mtime_nsec()))
+            .filter(|mtime| time_settled(*mtime, now));
+        let (seconds, nanoseconds) = published.unwrap_or((i64::try_from(fallback).unwrap_or(0), 0));
+        let time = rustix::fs::Timespec {
+            tv_sec: seconds,
+            tv_nsec: nanoseconds,
+        };
+        let _ = rustix::fs::utimensat(
+            rustix::fs::CWD,
+            temporary.join(directory),
+            &rustix::fs::Timestamps {
+                last_access: time,
+                last_modification: time,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        );
+    }
+}
+
+/// Whether a modification time is at least the racy margin
+/// (crate::digest_memo::RACY_MARGIN) older than `start`
+/// ([`modified_before_margin`]): any change from `start` on stamps a later
+/// one, at every timestamp granularity up to the margin.
+fn time_settled((seconds, nanoseconds): (i64, i64), start: SystemTime) -> bool {
+    u64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(
+                seconds,
+                u32::try_from(nanoseconds.clamp(0, 999_999_999)).unwrap_or(0),
+            ))
+        })
+        .and_then(|time| time.checked_add(crate::digest_memo::RACY_MARGIN))
+        .is_some_and(|time| time <= start)
+}
+
+impl PlacedTree {
+    fn name(&self, range: NameRange) -> &OsStr {
+        let start = range.start as usize;
+        OsStr::from_bytes(&self.names[start..start + range.len as usize])
+    }
+
+    /// The path of directory `index` relative to the placement.
+    fn directory_path(&self, index: usize) -> PathBuf {
+        let mut names = Vec::new();
+        let mut at = index;
+        while at != 0 {
+            names.push(self.name(self.directories[at].name));
+            at = self.directories[at].parent as usize;
+        }
+        names.iter().rev().collect()
+    }
+
+    /// The store file of `file`.
+    fn store(&self, file: &PlacedTreeFile) -> PathBuf {
+        match file.ordinal {
+            0 => self.cas.join(format!("{}-{:o}", file.digest, file.mode)),
+            ordinal => self
+                .cas
+                .join(format!("{}-{:o}.{ordinal}", file.digest, file.mode)),
+        }
+    }
+
+    /// Visit the placement at `target` directory by directory (in order,
+    /// each opened below its parent, never through a link): `visit` gets
+    /// each directory's index and its descriptor, or `None` when it cannot
+    /// be opened (nor any directory below it); it returns false to stop.
+    fn walk(&self, target: &Path, mut visit: impl FnMut(usize, Option<&fs::File>) -> bool) {
+        // The open directories from the placement down to the last one
+        // (each opened below its parent, never through a link:
+        // crate::dir_stamps::open_directory).
+        let mut open: Vec<(usize, Option<fs::File>)> = Vec::new();
+        for index in 0..self.directories.len() {
+            let fd = if index == 0 {
+                crate::dir_stamps::open_directory(None, target).ok()
+            } else {
+                let parent = self.directories[index].parent as usize;
+                while open.last().is_some_and(|(at, _)| *at != parent) {
+                    open.pop();
+                }
+                match open.last() {
+                    Some((_, Some(parent))) => crate::dir_stamps::open_directory(
+                        Some(parent),
+                        Path::new(self.name(self.directories[index].name)),
+                    )
+                    .ok(),
+                    _ => None,
+                }
+            };
+            if !visit(index, fd.as_ref()) {
+                return;
+            }
+            open.push((index, fd));
+        }
+    }
+
+    /// Record the tree just placed (or kept) at `target` for `source`:
+    /// every directory — `directories` and those above its files — and
+    /// file as X shows them now.
+    fn record(
+        target: &Path,
+        source: &Path,
+        cas: &Path,
+        directories: &BTreeSet<PathBuf>,
+        wanted: &[WantedTreeFile],
+    ) -> Result<Self, Failure> {
+        let mut paths: BTreeSet<&Path> = BTreeSet::new();
+        paths.insert(Path::new(""));
+        for directory in directories {
+            paths.extend(
+                directory
+                    .ancestors()
+                    .filter(|path| !path.as_os_str().is_empty()),
+            );
+        }
+        for file in wanted {
+            if let Some(parent) = file.relative.parent() {
+                paths.extend(
+                    parent
+                        .ancestors()
+                        .filter(|path| !path.as_os_str().is_empty()),
+                );
+            }
+        }
+        let index: FxHashMap<&Path, u32> = paths
+            .iter()
+            .enumerate()
+            .map(|(at, path)| (*path, u32::try_from(at).unwrap_or(u32::MAX)))
+            .collect();
+        let mut names: Vec<u8> = Vec::new();
+        let push_name = |names: &mut Vec<u8>, name: &OsStr| {
+            let start = u32::try_from(names.len()).unwrap_or(u32::MAX);
+            names.extend_from_slice(name.as_bytes());
+            NameRange {
+                start,
+                len: u32::try_from(name.len()).unwrap_or(u32::MAX),
+            }
+        };
+        // Each directory's files in path order (their order among all).
+        let mut by_directory: Vec<Vec<(u32, &WantedTreeFile)>> = vec![Vec::new(); paths.len()];
+        for (order, file) in wanted.iter().enumerate() {
+            let parent = file.relative.parent().unwrap_or(Path::new(""));
+            let at = index.get(parent).copied().unwrap_or(0) as usize;
+            by_directory[at].push((u32::try_from(order).unwrap_or(u32::MAX), file));
+        }
+        let mut placed_directories = Vec::with_capacity(paths.len());
+        let mut files = Vec::with_capacity(wanted.len());
+        for (at, path) in paths.iter().enumerate() {
+            let parent = path
+                .parent()
+                .and_then(|parent| index.get(parent).copied())
+                .unwrap_or(0);
+            let name = push_name(&mut names, path.file_name().unwrap_or_default());
+            let first = u32::try_from(files.len()).unwrap_or(u32::MAX);
+            for (order, file) in &by_directory[at] {
+                files.push(PlacedTreeFile {
+                    name: push_name(&mut names, file.relative.file_name().unwrap_or_default()),
+                    order: *order,
+                    digest: file.input.digest,
+                    mode: blob_mode(file.input),
+                    ordinal: file.ordinal,
+                    // Filled in from X below.
+                    state: InodeState {
+                        inode: 0,
+                        size: 0,
+                        mtime: (0, 0),
+                        mode: 0,
+                    },
+                });
+            }
+            placed_directories.push(PlacedDirectory {
+                parent,
+                name,
+                inode: 0,
+                mtime: (0, 0),
+                files: first..u32::try_from(files.len()).unwrap_or(u32::MAX),
+            });
+        }
+        let mut tree = PlacedTree {
+            source: source.to_path_buf(),
+            cas: cas.to_path_buf(),
+            device: 0,
+            directories: placed_directories.into_boxed_slice(),
+            files: files.into_boxed_slice(),
+            names: names.into_boxed_slice(),
+            settled: std::sync::atomic::AtomicBool::new(false),
+        };
+        // What X shows now.
+        let mut directory_states = Vec::with_capacity(tree.directories.len());
+        let mut file_states = Vec::with_capacity(tree.files.len());
+        let mut failed: Option<PathBuf> = None;
+        tree.walk(target, |at, fd| {
+            let inspected = fd.and_then(|fd| rustix::fs::fstat(fd).ok());
+            let Some(stat) = inspected else {
+                failed = Some(target.join(tree.directory_path(at)));
+                return false;
+            };
+            directory_states.push((
+                stat.st_dev,
+                stat.st_ino,
+                (
+                    stat.st_mtime,
+                    i64::try_from(stat.st_mtime_nsec).unwrap_or(i64::MAX),
+                ),
+            ));
+            let directory = &tree.directories[at];
+            for file in &tree.files[directory.files.start as usize..directory.files.end as usize] {
+                let name = tree.name(file.name);
+                match fd.and_then(|fd| {
+                    rustix::fs::statat(fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()
+                }) {
+                    Some(stat) => file_states.push(stat_inode_state(&stat).0),
+                    None => {
+                        failed = Some(target.join(tree.directory_path(at)).join(name));
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        if let Some(path) = failed {
+            return Err(Failure::Error(format!(
+                "cannot inspect '{}': not as placed",
+                path.display()
+            )));
+        }
+        tree.device = directory_states.first().map_or(0, |(device, _, _)| *device);
+        for (directory, (_, inode, mtime)) in tree.directories.iter_mut().zip(directory_states) {
+            directory.inode = inode;
+            directory.mtime = mtime;
+        }
+        for (file, state) in tree.files.iter_mut().zip(file_states) {
+            file.state = state;
+        }
+        // Recorded as X shows it now: settled when every directory's time
+        // is (a tree built here was given settled times).
+        let now = SystemTime::now();
+        if tree
+            .directories
+            .iter()
+            .all(|directory| time_settled(directory.mtime, now))
+            && local_clock_device(tree.device, target)
+        {
+            tree.settled.store(true, Ordering::Release);
+        }
+        Ok(tree)
+    }
+
+    /// Whether X at `target` still shows the placement: every directory a
+    /// real directory of this device with its inode and modification time
+    /// (review S2: an entry added, removed, renamed or replaced in it moves
+    /// that time) and, until the placement is settled
+    /// ([`PlacedTree::settled`]), every file in its state — a change within
+    /// the timestamp granularity of a directory's recorded time need not
+    /// move it (racy git). Files changed in place (`chmod` and a write:
+    /// no directory moves) are found after each process
+    /// ([`PlacedTree::modifications`]).
+    fn still_in_place(&self, target: &Path) -> bool {
+        let settled = self.settled.load(Ordering::Acquire);
+        let start = SystemTime::now();
+        let mut still = true;
+        self.walk(target, |at, fd| {
+            let directory = &self.directories[at];
+            let Some(fd) = fd else {
+                still = false;
+                return false;
+            };
+            still = rustix::fs::fstat(fd).is_ok_and(|stat| {
+                stat.st_dev == self.device
+                    && stat.st_ino == directory.inode
+                    && (
+                        stat.st_mtime,
+                        i64::try_from(stat.st_mtime_nsec).unwrap_or(i64::MAX),
+                    ) == directory.mtime
+            });
+            if still && !settled {
+                still = self.files[directory.files.start as usize..directory.files.end as usize]
+                    .iter()
+                    .all(|file| {
+                        rustix::fs::statat(
+                            fd,
+                            self.name(file.name),
+                            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                        )
+                        .is_ok_and(|stat| {
+                            stat.st_dev == self.device && stat_inode_state(&stat).0 == file.state
+                        })
+                    });
+            }
+            still
+        });
+        if still
+            && !settled
+            && self
+                .directories
+                .iter()
+                .all(|directory| time_settled(directory.mtime, start))
+            && local_clock_device(self.device, target)
+        {
+            self.settled.store(true, Ordering::Release);
+        }
+        still
+    }
+
+    /// The files of the placement at `target` that changed since they were
+    /// placed, in path order, as [`check_staged`] judges a staged blob: the
+    /// file at its path in the placed state, or (another file there) its
+    /// store file still in that state, is unchanged; a changed one's store
+    /// file is removed.
+    fn modifications(&self, target: &Path) -> Vec<PathBuf> {
+        let mut modified: Vec<(u32, PathBuf)> = Vec::new();
+        self.walk(target, |at, fd| {
+            let directory = &self.directories[at];
+            for file in &self.files[directory.files.start as usize..directory.files.end as usize] {
+                let name = self.name(file.name);
+                // (The store file's path only when the file at its path is
+                // another, or changed.)
+                let stored = || {
+                    fs::symlink_metadata(self.store(file))
+                        .ok()
+                        .map(|metadata| inode_state(&metadata))
+                        .filter(|state| state.inode == file.state.inode)
+                };
+                let current = fd
+                    .and_then(|fd| {
+                        rustix::fs::statat(fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()
+                    })
+                    .map(|stat| stat_inode_state(&stat).0)
+                    .filter(|state| state.inode == file.state.inode)
+                    .or_else(stored);
+                if current.is_some_and(|current| current != file.state) {
+                    if stored().is_some() {
+                        let store = self.store(file);
+                        forget_produced(&store);
+                        let _ = fs::remove_file(&store);
+                    }
+                    modified.push((file.order, self.directory_path(at).join(name)));
+                }
+            }
+            true
+        });
+        modified.sort_by_key(|(order, _)| *order);
+        modified.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// The heap bytes it holds (P11 profile).
+    fn footprint(&self) -> usize {
+        self.source.capacity()
+            + self.cas.capacity()
+            + self.names.len()
+            + self.directories.len() * std::mem::size_of::<PlacedDirectory>()
+            + self.files.len() * std::mem::size_of::<PlacedTreeFile>()
+    }
+}
+
 /// The per-command state: what each X path holds (by its path relative to
 /// X), and the distinct artifacts of each content in the order they were
 /// first placed (their ordinals).
 struct CommandState {
     done: Shards<FxHashMap<PathBuf, Placed>>,
-    ordinals: Mutex<FxHashMap<(Sha256Digest, u32), Vec<PathBuf>>>,
+    /// Per content: each distinct artifact's ordinal (in the order first
+    /// placed: the number of artifacts of the content before it), by the
+    /// artifact's [`artifact_key`].
+    ordinals: Mutex<FxHashMap<(Sha256Digest, u32), FxHashMap<u128, u32>>>,
     /// The action entries whose outputs are placed as producer siblings.
     siblings: Mutex<FxHashSet<PathBuf>>,
 }
@@ -143,27 +610,38 @@ impl CommandState {
     /// The ordinal of `input`'s artifact among the distinct artifacts of
     /// its content placed in X by this command: 0 for the first.
     fn ordinal(&self, input: &Input) -> usize {
+        let key = artifact_key(&input.path);
         let mut ordinals = self.ordinals.lock().unwrap_or_else(|e| e.into_inner());
         let artifacts = ordinals
             .entry((input.digest, blob_mode(input)))
             .or_default();
-        match artifacts
-            .iter()
-            .position(|artifact| *artifact == input.path)
-        {
-            Some(ordinal) => ordinal,
-            None => {
-                artifacts.push(input.path.clone());
-                artifacts.len() - 1
-            }
+        if let Some(ordinal) = artifacts.get(&key) {
+            return *ordinal as usize;
         }
+        let ordinal = artifacts.len();
+        artifacts.insert(key, u32::try_from(ordinal).unwrap_or(u32::MAX));
+        ordinal
     }
+}
+
+/// An artifact's identity among the ordinals (P11: its published path's
+/// SHA-256, 128 bits of it, instead of the path: a placed artifact cost a
+/// path, ~0.2 KB, for the rest of the command; two of a command's artifacts
+/// share a key with a probability below 1e-25, and only their distinct
+/// inodes would then be one).
+fn artifact_key(path: &Path) -> u128 {
+    let hash: [u8; 32] = Sha256::digest(path.as_os_str().as_bytes()).into();
+    let mut low = [0u8; 16];
+    low.copy_from_slice(&hash[..16]);
+    u128::from_le_bytes(low)
 }
 
 /// The lock of an X path (its stripe), held while it is placed.
 fn placing(path: &Path) -> std::sync::MutexGuard<'static, ()> {
-    static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
-    let stripe = usize::try_from(crate::digest_memo::path_hash(path)).unwrap_or(0) % 64;
+    // Many stripes: a tree's placement holds its stripe while its files
+    // are linked, which other paths should not wait for.
+    static STRIPES: [Mutex<()>; 1024] = [const { Mutex::new(()) }; 1024];
+    let stripe = usize::try_from(crate::digest_memo::path_hash(path)).unwrap_or(0) % 1024;
     let since = std::time::Instant::now();
     let guard = STRIPES[stripe].lock().unwrap_or_else(|e| e.into_inner());
     prof::add(prof::LOCK_WAIT, since);
@@ -186,12 +664,10 @@ pub fn placement(exec: &Path, source: &Path) -> Option<PublishedPlacement> {
             device,
             inode: state.inode,
         }),
-        Placed::Tree {
-            source: tree,
-            device,
-            inode,
-            ..
-        } if tree == source => Some(PublishedPlacement::Tree { device, inode }),
+        Placed::Tree(tree) if tree.source == source => Some(PublishedPlacement::Tree {
+            device: tree.device,
+            inode: tree.directories[0].inode,
+        }),
         Placed::Relinked {
             source: published,
             placement,
@@ -232,7 +708,7 @@ fn count(slot: usize) {
 /// the placement time goes (microseconds) and how often.
 pub(super) mod prof {
     use std::sync::atomic::{AtomicU64, Ordering};
-    pub(in crate::action) const NAMES: [&str; 23] = [
+    pub(in crate::action) const NAMES: [&str; 28] = [
         "resolve",
         "file_hit",
         "file_slow",
@@ -256,9 +732,14 @@ pub(super) mod prof {
         "prepare_outputs",
         "relink",
         "after_concurrent",
+        "tree_lock",
+        "tree_check_settled",
+        "tree_check_unsettled",
+        "ensure_blob",
+        "ensure_copy",
     ];
-    pub(in crate::action) static MICROS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
-    pub(in crate::action) static CALLS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+    pub(in crate::action) static MICROS: [AtomicU64; 28] = [const { AtomicU64::new(0) }; 28];
+    pub(in crate::action) static CALLS: [AtomicU64; 28] = [const { AtomicU64::new(0) }; 28];
     /// Extra counts: tree files checked by the shortcut, tree files placed
     /// or kept on the slow path, runfiles entries handled, siblings placed.
     pub(in crate::action) static EXTRA: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -303,6 +784,11 @@ pub(super) mod prof {
     pub(in crate::action) const PREPARE_OUTPUTS: usize = 20;
     pub(in crate::action) const RELINK: usize = 21;
     pub(in crate::action) const AFTER_CONCURRENT: usize = 22;
+    pub(in crate::action) const TREE_LOCK: usize = 23;
+    pub(in crate::action) const TREE_CHECK_SETTLED: usize = 24;
+    pub(in crate::action) const TREE_CHECK_UNSETTLED: usize = 25;
+    pub(in crate::action) const ENSURE_BLOB: usize = 26;
+    pub(in crate::action) const ENSURE_COPY: usize = 27;
 }
 
 /// P11 profile: the per-command records' footprint (entries, estimated
@@ -324,22 +810,9 @@ pub(super) fn state_footprint() -> (usize, usize, usize) {
                 Placed::File {
                     artifact, store, ..
                 } => path(artifact) + path(store),
-                Placed::Tree {
-                    source,
-                    directories,
-                    files,
-                    ..
-                } => {
-                    tree_files += files.len();
-                    path(source)
-                        + directories
-                            .iter()
-                            .map(|(p, _, _)| path(p) + 40)
-                            .sum::<usize>()
-                        + files
-                            .iter()
-                            .map(|(a, b, _)| path(a) + path(b) + 80)
-                            .sum::<usize>()
+                Placed::Tree(tree) => {
+                    tree_files += tree.files.len();
+                    tree.footprint()
                 }
                 Placed::Link(text) => path(text),
                 Placed::Runfiles { directories, .. } => directories
@@ -349,6 +822,10 @@ pub(super) fn state_footprint() -> (usize, usize, usize) {
                 Placed::Relinked { source, .. } => path(source),
             };
         }
+    }
+    let ordinals = state.ordinals.lock().unwrap_or_else(|e| e.into_inner());
+    for artifacts in ordinals.values() {
+        bytes += artifacts.capacity() * (16 + 4 + 1);
     }
     (entries, bytes, tree_files)
 }
@@ -387,16 +864,20 @@ pub(super) fn materialize_inputs(
 ) -> Result<Option<Staging>, String> {
     let clock = std::time::Instant::now();
     let _ensured = EnsuredDirectories::enter();
+    let _real = RealDirectories::enter();
     let mut placer = Placer {
         local,
         cas,
         root,
         state: state(),
         staged: Vec::new(),
+        trees: Vec::new(),
+        staged_trees: FxHashMap::default(),
         live: Vec::new(),
         links: Vec::new(),
         concurrent: None,
         repositories: FxHashMap::default(),
+        externals: FxHashMap::default(),
     };
     let placed = placer.run(spawn, inputs);
     COUNTS[MICROS].fetch_add(
@@ -413,6 +894,7 @@ pub(super) fn materialize_inputs(
             staging_part(PART_NAMES, &mut clock);
             Ok(Some(Staging {
                 files: placer.staged,
+                trees: placer.trees,
                 names,
                 live: placer.live,
                 links: placer.links,
@@ -441,6 +923,12 @@ struct Placer<'a> {
     /// What the check after the process verifies; a change fails the
     /// action (generated and store inputs).
     staged: Vec<StagedFile>,
+    /// The tree artifacts among them, each checked file by file after the
+    /// process like `staged` ([`check_staging`]), at its place among them;
+    /// each one's index by its X path (a tree an alias names and the spawn
+    /// reads directly too is checked once).
+    trees: Vec<StagedTree>,
+    staged_trees: FxHashMap<PathBuf, usize>,
     /// Live sources: a change keeps the result from being persisted.
     live: Vec<StagedFile>,
     /// Inputs reached through links: X path, the file it must resolve to.
@@ -449,6 +937,9 @@ struct Placer<'a> {
     concurrent: Option<PathBuf>,
     /// Each repository's directory among this spawn's inputs.
     repositories: FxHashMap<OsString, PathBuf>,
+    /// Each repository's `external/<repository>` link this spawn checked:
+    /// the directory it links.
+    externals: FxHashMap<OsString, PathBuf>,
 }
 
 impl Placer<'_> {
@@ -622,29 +1113,50 @@ impl Placer<'_> {
     /// verified; what this command placed at a path stays; failures only
     /// leave a sibling out.
     fn producer_siblings(&mut self, inputs: &BTreeMap<PathBuf, Staged>) {
-        let mut entries: BTreeSet<PathBuf> = BTreeSet::new();
+        // The entries' paths borrowed from the inputs (`<root>/actions/<key>`
+        // is a prefix of each output's path); those this command has not
+        // seen yet, taken under one lock.
+        let actions = self.root.join("actions");
+        let entry_of = |path: &Path| -> Option<PathBuf> {
+            let key = path.strip_prefix(&actions).ok()?.components().next()?;
+            Some(actions.join(key))
+        };
+        let mut seen: FxHashSet<&OsStr> = FxHashSet::default();
+        let mut entries: Vec<PathBuf> = Vec::new();
         for input in inputs.values() {
-            match input {
-                Staged::File(file) => entries.extend(action_entry(self.root, &file.path)),
-                Staged::Tree(tree) => entries.extend(
-                    tree.files
-                        .values()
-                        .next()
-                        .and_then(|file| action_entry(self.root, &file.path)),
-                ),
-                Staged::SourceDirectory(_) | Staged::Symlink(_) => {}
+            let path = match input {
+                Staged::File(file) => &file.path,
+                Staged::Tree(tree) => match tree.files.values().next() {
+                    Some(file) => &file.path,
+                    None => continue,
+                },
+                Staged::SourceDirectory(_) | Staged::Symlink(_) => continue,
+            };
+            let Some(key) = path
+                .strip_prefix(&actions)
+                .ok()
+                .and_then(|below| below.components().next())
+            else {
+                continue;
+            };
+            if seen.insert(key.as_os_str()) {
+                entries.extend(entry_of(path));
             }
         }
-        for entry in entries {
-            if !self
+        let entries: Vec<PathBuf> = {
+            let mut siblings = self
                 .state
                 .siblings
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(entry.clone())
-            {
-                continue;
-            }
+                .unwrap_or_else(|e| e.into_inner());
+            let mut entries: Vec<PathBuf> = entries
+                .into_iter()
+                .filter(|entry| siblings.insert(entry.clone()))
+                .collect();
+            entries.sort();
+            entries
+        };
+        for entry in entries {
             let Ok(bytes) = read_manifest(&entry.join("manifest.json"), self.root) else {
                 continue;
             };
@@ -915,30 +1427,58 @@ impl Placer<'_> {
         Ok(())
     }
 
+    /// The placed tree at X path `name`, checked after the process.
+    fn stage_tree(&mut self, name: &Path, placed: Arc<PlacedTree>) {
+        self.staged_trees
+            .insert(name.to_path_buf(), self.trees.len());
+        self.trees.push(StagedTree {
+            name: name.to_path_buf(),
+            placed,
+            position: self.staged.len(),
+        });
+    }
+
     /// The tree artifact published at `origin` at X path `name`: a real
     /// directory (its directories read-only, like the published tree) of
     /// its files' store inodes.
     fn tree(&mut self, name: &Path, tree: &Tree, origin: &Path) -> Result<(), Failure> {
+        if self
+            .staged_trees
+            .get(name)
+            .is_some_and(|at| self.trees[*at].placed.source == origin)
+        {
+            return Ok(());
+        }
         let since = std::time::Instant::now();
         let _placing = placing(name);
-        if let Some(Placed::Tree {
-            source,
-            device,
-            directories,
-            files,
-            ..
-        }) = self.state.get(name)
-            && source == origin
-            && still_directories(&self.local.x.join(name), device, &directories)
-            && files.iter().all(|(file, _, state)| {
-                still_file(&self.local.x.join(name).join(file), device, *state)
-            })
-        {
-            for (file, store, state) in files.iter() {
-                self.staged
-                    .push(blob_staged(&name.join(file), store.clone(), *state));
+        prof::add(prof::TREE_LOCK, since);
+        // Taken again while X still shows the placement's every directory
+        // (review S2: an entry added, removed, renamed or replaced anywhere
+        // in it moves its directory's modification time, a directory
+        // replaced its inode). Its files are checked after the process,
+        // each against its state at placement ([`check_staging`]), which a
+        // change in place (`chmod` and a write: no directory moves) cannot
+        // keep: a spawn never succeeds on a tree file that changed since it
+        // was placed.
+        if let Some(Placed::Tree(placed)) = self.state.get(name)
+            && placed.source == origin
+            && {
+                let check = std::time::Instant::now();
+                let settled = placed.settled.load(Ordering::Acquire);
+                let still = placed.still_in_place(&self.local.x.join(name));
+                prof::add(
+                    if settled {
+                        prof::TREE_CHECK_SETTLED
+                    } else {
+                        prof::TREE_CHECK_UNSETTLED
+                    },
+                    check,
+                );
+                still
             }
-            prof::extra(prof::X_TREE_HIT_FILES, files.len() as u64);
+        {
+            prof::extra(prof::X_TREE_HIT_FILES, placed.files.len() as u64);
+            self.stage_tree(name, placed);
             prof::add(prof::TREE_HIT, since);
             return Ok(());
         }
@@ -952,16 +1492,31 @@ impl Placer<'_> {
         }
         let since = std::time::Instant::now();
         // The store file of every tree file.
-        let mut wanted: Vec<(PathBuf, &Input, PathBuf, fs::Metadata)> = Vec::new();
+        let mut wanted: Vec<WantedTreeFile> = Vec::with_capacity(tree.files.len());
         for (file, input) in &tree.files {
             let ordinal = self.state.ordinal(input);
+            let ensure = std::time::Instant::now();
             let store = match ordinal {
                 0 => ensure_blob(self.cas, input, self.root)?,
                 ordinal => ensure_copy(self.cas, input, self.root, ordinal)?,
             };
+            prof::add(
+                if ordinal == 0 {
+                    prof::ENSURE_BLOB
+                } else {
+                    prof::ENSURE_COPY
+                },
+                ensure,
+            );
             let metadata =
                 store_metadata(&store).map_err(|e| io_error("cannot inspect", &store, e))?;
-            wanted.push((file.clone(), input, store, metadata));
+            wanted.push(WantedTreeFile {
+                relative: file,
+                input,
+                ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+                store,
+                metadata,
+            });
         }
         prof::add(prof::TREE_ENSURE, since);
         let since = std::time::Instant::now();
@@ -981,13 +1536,14 @@ impl Placer<'_> {
                 fs::create_dir_all(temporary.join(directory))
                     .map_err(|e| io_error("cannot create", &temporary.join(directory), e))?;
             }
-            for (file, input, store, _) in &wanted {
-                let path = temporary.join(file);
+            for file in &wanted {
+                let path = temporary.join(file.relative);
                 if let Some(parent) = path.parent() {
                     fs::create_dir_all(parent).map_err(|e| io_error("cannot create", parent, e))?;
                 }
-                link_or_copy(store, &path, blob_mode(input))?;
+                link_or_copy(&file.store, &path, blob_mode(file.input))?;
             }
+            settle_directories(&temporary, origin, &tree.directories, &wanted);
             real_parents(&self.local.x, name)?;
             replace(&temporary, &target)?;
             // Sealed in place: moving a directory to another parent needs
@@ -997,32 +1553,15 @@ impl Placer<'_> {
         }
         prof::add(prof::TREE_BUILD, since);
         let since = std::time::Instant::now();
-        let root_metadata =
-            fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
-        let directories = directory_identities(
+        let placed = Arc::new(PlacedTree::record(
             &target,
-            std::iter::once(Path::new("")).chain(tree.directories.iter().map(PathBuf::as_path)),
-        )?;
-        let mut files = Vec::with_capacity(wanted.len());
-        for (file, _, store, _) in wanted {
-            let path = target.join(&file);
-            let metadata =
-                fs::symlink_metadata(&path).map_err(|e| io_error("cannot inspect", &path, e))?;
-            let state = inode_state(&metadata);
-            self.staged
-                .push(blob_staged(&name.join(&file), store.clone(), state));
-            files.push((file, store, state));
-        }
-        self.state.set(
-            name,
-            Placed::Tree {
-                source: origin.to_path_buf(),
-                device: root_metadata.dev(),
-                inode: root_metadata.ino(),
-                directories,
-                files: Arc::new(files),
-            },
-        );
+            origin,
+            self.cas,
+            &tree.directories,
+            &wanted,
+        )?);
+        self.state.set(name, Placed::Tree(Arc::clone(&placed)));
+        self.stage_tree(name, placed);
         prof::add(prof::TREE_RECORD, since);
         Ok(())
     }
@@ -1088,12 +1627,15 @@ impl Placer<'_> {
             };
             if let Some(directory) = directory {
                 let named = directory.join(relative);
+                // The keyed file itself needs no resolving (P11: two
+                // `canonicalize` per runfile and spawn otherwise).
+                if named == file.path {
+                    return Ok(RunfileEntry::Link(named));
+                }
                 if fs::canonicalize(&named)
                     .is_ok_and(|resolved| Some(resolved) == fs::canonicalize(&file.path).ok())
                 {
-                    if named != file.path {
-                        self.link_check(name, &file.path, &named);
-                    }
+                    self.link_check(name, &file.path, &named);
                     return Ok(RunfileEntry::Link(named));
                 }
             }
@@ -1197,8 +1739,18 @@ impl Placer<'_> {
                 .to_path_buf(),
             Staged::Tree(_) | Staged::Symlink(_) => return Err(unsupported(12)),
         };
-        let link = Path::new("external").join(repository);
-        let placed = self.external(&link, &directory)?;
+        // The repository's link is checked (and placed) once per spawn,
+        // not for each of its files the spawn reads.
+        let placed = match self.externals.get(repository) {
+            Some(placed) => placed.clone(),
+            None => {
+                let link = Path::new("external").join(repository);
+                let placed = self.external(&link, &directory)?;
+                self.externals
+                    .insert(repository.to_os_string(), placed.clone());
+                placed
+            }
+        };
         let Staged::File(file) = input else {
             return Ok(());
         };
@@ -1497,11 +2049,7 @@ fn strip_suffix<'a>(path: &'a Path, suffix: &Path) -> Option<&'a Path> {
 
 /// Whether the real directory `directory` holds exactly the tree: its
 /// directories and its files as the wanted store inodes.
-fn tree_holds(
-    directory: &Path,
-    tree: &Tree,
-    wanted: &[(PathBuf, &Input, PathBuf, fs::Metadata)],
-) -> bool {
+fn tree_holds(directory: &Path, tree: &Tree, wanted: &[WantedTreeFile]) -> bool {
     let mut found: BTreeMap<PathBuf, fs::Metadata> = BTreeMap::new();
     if !walk(directory, Path::new(""), &mut found) {
         return false;
@@ -1511,9 +2059,11 @@ fn tree_holds(
             .directories
             .iter()
             .all(|name| found.get(name).is_some_and(fs::Metadata::is_dir))
-        && wanted.iter().all(|(name, _, _, store)| {
-            found.get(name).is_some_and(|metadata| {
-                metadata.is_file() && metadata.dev() == store.dev() && metadata.ino() == store.ino()
+        && wanted.iter().all(|file| {
+            found.get(file.relative).is_some_and(|metadata| {
+                metadata.is_file()
+                    && metadata.dev() == file.metadata.dev()
+                    && metadata.ino() == file.metadata.ino()
             })
         })
 }
@@ -1600,9 +2150,51 @@ fn real_parents(x: &Path, name: &Path) -> Result<(), String> {
     let mut path = x.to_path_buf();
     for component in parent.components() {
         path.push(component);
+        let known = REAL_DIRECTORIES.with(|known| {
+            known
+                .borrow()
+                .as_ref()
+                .is_some_and(|known| known.contains(&path))
+        });
+        if known {
+            continue;
+        }
         real_directory(&path)?;
+        REAL_DIRECTORIES.with(|known| {
+            if let Some(known) = known.borrow_mut().as_mut() {
+                known.insert(path.clone());
+            }
+        });
     }
     Ok(())
+}
+
+thread_local! {
+    /// The directories [`real_parents`] found (or made) real during one
+    /// placement, preparation or relinking of a spawn on this thread
+    /// ([`RealDirectories`]).
+    static REAL_DIRECTORIES: std::cell::RefCell<Option<FxHashSet<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While alive, [`real_parents`] on this thread checks each directory once
+/// (P11: every output's every ancestor was inspected for each output of a
+/// spawn): what one spawn's placement writes into X never turns its own
+/// directories into links again, so the check of a later path in the same
+/// directory would find it again.
+struct RealDirectories;
+
+impl RealDirectories {
+    fn enter() -> Self {
+        REAL_DIRECTORIES.with(|known| *known.borrow_mut() = Some(FxHashSet::default()));
+        RealDirectories
+    }
+}
+
+impl Drop for RealDirectories {
+    fn drop(&mut self) {
+        REAL_DIRECTORIES.with(|known| *known.borrow_mut() = None);
+    }
 }
 
 fn real_directory(path: &Path) -> Result<(), String> {
@@ -1724,6 +2316,7 @@ fn prepare_outputs_untimed(
     spawn: &Action,
     outputs: &[PathBuf],
 ) -> Result<(), String> {
+    let _real = RealDirectories::enter();
     let state = state();
     let x = &local.x;
     for name in outputs {
@@ -1799,6 +2392,7 @@ pub(super) fn relink_published(local: &crate::execroot::LocalRoot, cached: &Path
 }
 
 fn relink_published_untimed(local: &crate::execroot::LocalRoot, cached: &Path, action: &Action) {
+    let _real = RealDirectories::enter();
     let state = state();
     for name in &action.outputs {
         let _placing = placing(name);
@@ -1998,6 +2592,194 @@ mod tests {
         assert!(!runfiles_hold(&root, &other));
         fs::write(root.join("_main/extra"), "").unwrap();
         assert!(!runfiles_hold(&root, &entries));
+    }
+
+    /// A placed tree at `<temp>/x/tree` of `a.txt` and `sub/b.txt`, each a
+    /// hardlink of its store file in `<temp>/cas`, directories sealed like a
+    /// placement's; `settled`: its directories' times set two minutes back
+    /// before it is recorded.
+    fn placed_tree(temp: &Path, settled: bool) -> (PathBuf, PathBuf, PlacedTree) {
+        let cas = temp.join("cas");
+        let target = temp.join("x/tree");
+        fs::create_dir_all(&cas).unwrap();
+        fs::create_dir_all(target.join("sub")).unwrap();
+        let relatives = [PathBuf::from("a.txt"), PathBuf::from("sub/b.txt")];
+        let inputs: Vec<Input> = relatives
+            .iter()
+            .map(|relative| {
+                let content = relative.to_string_lossy().into_owned();
+                let input = Input {
+                    path: temp.join("published/tree").join(relative),
+                    digest: digest(content.as_bytes()),
+                    size: content.len() as u64,
+                    executable: 0,
+                    mode: 0o444,
+                };
+                let blob = blob_path(&cas, &input);
+                fs::write(&blob, &content).unwrap();
+                fs::set_permissions(&blob, fs::Permissions::from_mode(0o444)).unwrap();
+                fs::hard_link(&blob, target.join(relative)).unwrap();
+                input
+            })
+            .collect();
+        let directories: BTreeSet<PathBuf> = [PathBuf::from("sub")].into();
+        seal_directories(&target, &directories).unwrap();
+        if settled {
+            let old = rustix::fs::Timespec {
+                tv_sec: SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64
+                    - 120,
+                tv_nsec: 0,
+            };
+            for directory in [target.join("sub"), target.clone()] {
+                rustix::fs::utimensat(
+                    rustix::fs::CWD,
+                    &directory,
+                    &rustix::fs::Timestamps {
+                        last_access: old,
+                        last_modification: old,
+                    },
+                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                )
+                .unwrap();
+            }
+        }
+        let wanted: Vec<WantedTreeFile> = relatives
+            .iter()
+            .zip(&inputs)
+            .map(|(relative, input)| {
+                let store = blob_path(&cas, input);
+                let metadata = fs::symlink_metadata(&store).unwrap();
+                WantedTreeFile {
+                    relative,
+                    input,
+                    ordinal: 0,
+                    store,
+                    metadata,
+                }
+            })
+            .collect();
+        let placed = PlacedTree::record(
+            &target,
+            &temp.join("published/tree"),
+            &cas,
+            &directories,
+            &wanted,
+        )
+        .unwrap_or_else(|_| panic!("recorded"));
+        (target, cas, placed)
+    }
+
+    fn writable(path: &Path) {
+        let mode = fs::symlink_metadata(path).unwrap().permissions().mode();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200)).unwrap();
+    }
+
+    /// Every directory below `root` writable again (the temporary
+    /// directory can be removed).
+    fn unseal(root: &Path) {
+        let mut found = BTreeMap::new();
+        walk(root, Path::new(""), &mut found);
+        for (name, metadata) in found {
+            if metadata.is_dir() {
+                writable(&root.join(name));
+            }
+        }
+    }
+
+    /// Review S2 with the tree shortcut (P11): a placed tree is taken again
+    /// while its directories are unchanged — once settled, without reading
+    /// its files — and each of its files is checked after the process. A
+    /// file replaced by `mv` and a file added to a subdirectory move their
+    /// directory (the placement is not taken again); a file changed in
+    /// place (`chmod` and a write, no directory moves) is found by the check
+    /// after the process, which removes its damaged store file.
+    #[test]
+    fn placed_trees_are_checked_by_their_directories_and_after_by_their_files() {
+        // Unchanged: taken again, settled (two checks: the first one reads
+        // the files too), nothing modified.
+        let mut temps = vec![temp()];
+        let (target, _, placed) = placed_tree(temps[0].path(), true);
+        assert!(placed.still_in_place(&target));
+        assert!(placed.settled.load(Ordering::Acquire));
+        assert!(placed.still_in_place(&target));
+        assert!(placed.modifications(&target).is_empty());
+
+        // A file replaced via mv.
+        temps.push(temp());
+        let (target, _, placed) = placed_tree(temps.last().unwrap().path(), true);
+        assert!(placed.still_in_place(&target));
+        writable(&target.join("sub"));
+        fs::write(target.join("sub/new"), "replaced").unwrap();
+        fs::rename(target.join("sub/new"), target.join("sub/b.txt")).unwrap();
+        assert!(!placed.still_in_place(&target));
+
+        // A file added to a subdirectory.
+        temps.push(temp());
+        let (target, _, placed) = placed_tree(temps.last().unwrap().path(), true);
+        assert!(placed.still_in_place(&target));
+        writable(&target.join("sub"));
+        fs::write(target.join("sub/added.txt"), "added").unwrap();
+        assert!(!placed.still_in_place(&target));
+
+        // A file changed in place: its directory keeps its time, the check
+        // after the process finds it (and removes the store file).
+        temps.push(temp());
+        let (target, cas, placed) = placed_tree(temps.last().unwrap().path(), true);
+        assert!(placed.still_in_place(&target));
+        writable(&target.join("sub/b.txt"));
+        fs::write(target.join("sub/b.txt"), "sub/b.tx!").unwrap();
+        assert!(placed.still_in_place(&target), "no directory moved");
+        assert_eq!(
+            placed.modifications(&target),
+            vec![PathBuf::from("sub/b.txt")]
+        );
+        let store = blob_path(
+            &cas,
+            &Input {
+                path: PathBuf::new(),
+                digest: digest(b"sub/b.txt"),
+                size: 9,
+                executable: 0,
+                mode: 0o444,
+            },
+        );
+        assert!(
+            fs::symlink_metadata(store).is_err(),
+            "damaged store file removed"
+        );
+
+        // Not settled (its directories' times recent): a file replaced in
+        // the same timestamp tick is found by its inode.
+        temps.push(temp());
+        let (target, _, placed) = placed_tree(temps.last().unwrap().path(), false);
+        writable(&target.join("sub"));
+        fs::write(target.join("sub/new"), "replaced").unwrap();
+        fs::rename(target.join("sub/new"), target.join("sub/b.txt")).unwrap();
+        let sub = target.join("sub");
+        let recorded = placed.directories[placed.directories.len() - 1].mtime;
+        let old = rustix::fs::Timespec {
+            tv_sec: recorded.0,
+            tv_nsec: recorded.1,
+        };
+        // (Its directory's time put back: the same tick.)
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            &sub,
+            &rustix::fs::Timestamps {
+                last_access: old,
+                last_modification: old,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
+        assert!(!placed.settled.load(Ordering::Acquire));
+        assert!(!placed.still_in_place(&target));
+        for temp in &temps {
+            unseal(temp.path());
+        }
     }
 
     /// Distinct artifacts of one content get ordinals in the order they

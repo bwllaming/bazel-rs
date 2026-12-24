@@ -739,6 +739,70 @@ fn a_replaced_input_is_placed_again_for_the_next_spawn() {
     );
 }
 
+/// P11, the tree shortcut: a placed tree is taken again by its
+/// directories alone once settled, and each of its files is checked after
+/// every process. A file of a placed tree changed in place by a spawn that
+/// does not declare the tree (`chmod` and a write: no directory moves)
+/// fails the next spawn that reads it, with the check's message, instead of
+/// giving it the damaged content. (`wait` lets the placement's directories
+/// settle; `middle`'s check then reads the files once and settles it, so
+/// `second` takes the directories alone.)
+#[test]
+fn a_tree_file_changed_in_place_fails_the_next_spawn_reading_it() {
+    let scratch = Scratch::new("local-execroot-in-place-");
+    let ws = genrule_workspace(
+        &scratch,
+        "ws",
+        "load(':defs.bzl', 'probe', 'tree')\n\
+         tree(name = 'tree')\n\
+         probe(name = 'first', tree = ':tree', cmd = 'cat {tree}/sub/f.txt > {out}')\n\
+         genrule(name = 'wait', srcs = [':first'], outs = ['wait.txt'], local = True, \
+         cmd = 'sleep 3; echo waited > $@')\n\
+         probe(name = 'middle', tree = ':tree', after = [':wait'], cmd = 'cat {tree}/sub/f.txt > {out}')\n\
+         genrule(name = 'damage', srcs = [':middle'], outs = ['damage.txt'], local = True, \
+         cmd = 'f=bazel-out/k8-fastbuild/bin/tree/sub/f.txt; chmod u+w $$f; echo damaged > $$f; cat $$f > $@')\n\
+         probe(name = 'second', tree = ':tree', after = [':damage'], cmd = 'cat {tree}/sub/f.txt > {out}')\n",
+    );
+    fs::write(
+        ws.join("defs.bzl"),
+        "def _tree(ctx):\n    out = ctx.actions.declare_directory(ctx.label.name)\n    \
+         ctx.actions.run_shell(outputs = [out], command = 'mkdir -p %s/sub && echo f > %s/sub/f.txt' % (out.path, out.path))\n    \
+         return [DefaultInfo(files = depset([out]))]\n\n\
+         tree = rule(implementation = _tree)\n\n\
+         def _probe(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + '.txt')\n    \
+         ctx.actions.run_shell(outputs = [out], inputs = ctx.files.tree + ctx.files.after, \
+         command = ctx.attr.cmd.format(tree = ctx.files.tree[0].path, out = out.path), \
+         execution_requirements = {'local': '1'})\n    \
+         return [DefaultInfo(files = depset([out]))]\n\n\
+         probe = rule(implementation = _probe, attrs = {'tree': attr.label(), \
+         'after': attr.label_list(), 'cmd': attr.string()})\n",
+    )
+    .unwrap();
+    let output = scratch.run(
+        "ws",
+        &[
+            "build",
+            "--experimental-builtin-modules=false",
+            "--keep_going",
+            "//:second",
+        ],
+    );
+    let text = stderr(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains(
+            "input dependency bazel-out/k8-fastbuild/bin/tree/sub/f.txt was modified during execution."
+        ),
+        "{text}"
+    );
+    let bin = scratch.info("ws", "bazel-bin");
+    assert_eq!(fs::read_to_string(bin.join("middle.txt")).unwrap(), "f\n");
+    assert_eq!(
+        fs::read_to_string(bin.join("damage.txt")).unwrap(),
+        "damaged\n"
+    );
+}
+
 /// Review S4: a source changed while its standalone spawn runs (here by
 /// the spawn itself: appended to and written back, its content the keyed
 /// one again) does not fail the action, as in genuine, but its result is

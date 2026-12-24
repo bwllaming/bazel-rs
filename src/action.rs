@@ -5818,19 +5818,20 @@ fn copy_verified(source: &Path, target: &Path, expected: Sha256Digest) -> Result
         .open(target)
         .map_err(|e| io_error("cannot write", target, e))?;
     let mut hash = Sha256::new();
-    let mut buffer = vec![0; BUFFER_BYTES];
-    loop {
-        let count = input
-            .read(&mut buffer)
-            .map_err(|e| io_error("cannot read", source, e))?;
-        if count == 0 {
-            break;
+    with_copy_buffer(|buffer| -> Result<(), String> {
+        loop {
+            let count = input
+                .read(buffer)
+                .map_err(|e| io_error("cannot read", source, e))?;
+            if count == 0 {
+                return Ok(());
+            }
+            hash.update(&buffer[..count]);
+            output
+                .write_all(&buffer[..count])
+                .map_err(|e| io_error("cannot write", target, e))?;
         }
-        hash.update(&buffer[..count]);
-        output
-            .write_all(&buffer[..count])
-            .map_err(|e| io_error("cannot write", target, e))?;
-    }
+    })?;
     if Sha256Digest(hash.finalize().into()) != expected {
         let _ = fs::remove_file(target);
         return Err(format!(
@@ -5975,16 +5976,44 @@ fn creating<'a>(stripes: &'a [Mutex<()>; 64], input: &Input) -> std::sync::Mutex
 /// (verified: the copy must hold the keyed digest), with the blob's mode.
 /// Returns the candidate's lstat.
 fn copy_candidate(source: &Path, candidate: &Path, input: &Input) -> Result<fs::Metadata, String> {
+    // An executable blob must be an inode no child can hold open for
+    // writing: re-created under the exclusive spawn lock (a kernel copy,
+    // `spawn_lock::seal`) only when a process start may have overlapped
+    // the verified copy's write (P11: every distinct-inode copy of a tree
+    // file is 0555; a second copy under the lock for each of them held up
+    // every process start).
+    let before = (input.executable != 0)
+        .then(crate::spawn_lock::spawn_snapshot)
+        .flatten();
     copy_verified(source, candidate, input.digest)?;
     if input.executable != 0 {
-        // The verified copy hashes while it writes, too slow for the
-        // exclusive spawn lock; re-create the executable blob as an inode
-        // no child can hold open for writing (a kernel copy).
-        crate::spawn_lock::seal(candidate).map_err(|e| io_error("cannot seal", candidate, e))?;
+        crate::spawn_lock::seal_if_spawned(candidate, before)
+            .map_err(|e| io_error("cannot seal", candidate, e))?;
     }
     set_mode(candidate, blob_mode(input))?;
     fs::symlink_metadata(candidate).map_err(|e| io_error("cannot inspect", candidate, e))
 }
+
+/// Run `body` with this thread's copy buffer ([`BUFFER_BYTES`], allocated
+/// once per thread: a small file's copy no longer zeroes a fresh MiB).
+fn with_copy_buffer<T>(body: impl FnOnce(&mut [u8]) -> T) -> T {
+    thread_local! {
+        static COPY_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    COPY_BUF.with(|buffer| match buffer.try_borrow_mut() {
+        Ok(mut buffer) => {
+            if buffer.len() < BUFFER_BYTES {
+                buffer.resize(BUFFER_BYTES, 0);
+            }
+            body(&mut buffer)
+        }
+        // (Re-entered: a buffer of its own.)
+        Err(_) => body(&mut vec![0; BUFFER_BYTES]),
+    })
+}
+
+/// Distinct copies created by this process (P11 profile).
+static COPIES_CREATED: AtomicU64 = AtomicU64::new(0);
 
 /// The `ordinal`th distinct copy (from 1) of `input`'s blob,
 /// `cas/<digest>-<mode>.<ordinal>`: the blob's bytes and mode in an inode
@@ -6027,6 +6056,7 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
         }
     };
     if store_candidate(&candidate, &copy, || blob_valid(&copy, input))? {
+        COPIES_CREATED.fetch_add(1, Ordering::Relaxed);
         remember_created(&copy, &state, input.digest);
     }
     Ok(copy)
@@ -6187,6 +6217,10 @@ fn inode_state(metadata: &fs::Metadata) -> InodeState {
 #[derive(Default)]
 struct Staging {
     files: Vec<StagedFile>,
+    /// The persistent execution root's placed tree artifacts
+    /// (local_execroot), each checked file by file after the process like
+    /// `files`, at its place among them ([`check_staging`]).
+    trees: Vec<local_execroot::StagedTree>,
     names: sibling_names::Bindings,
     /// The persistent execution root's (local_execroot): the live sources
     /// a spawn reads there, checked after the process like `files` but a
@@ -6769,8 +6803,8 @@ pub fn report_staging() {
         let extra = prof::EXTRA.each_ref().map(|n| n.load(Ordering::Relaxed));
         let (entries, bytes, tree_files) = local_execroot::state_footprint();
         line.push_str(&format!(
-            " | tree_hit_files={} tree_slow_files={} runfile_entries={} siblings={} alias_trees={} alias_tree_files={} | state entries={entries} bytes={bytes} tree_files={tree_files}",
-            extra[0], extra[1], extra[2], extra[3], extra[4], extra[5]
+            " | tree_hit_files={} tree_slow_files={} runfile_entries={} siblings={} alias_trees={} alias_tree_files={} copies_created={} | state entries={entries} bytes={bytes} tree_files={tree_files}",
+            extra[0], extra[1], extra[2], extra[3], extra[4], extra[5], COPIES_CREATED.load(Ordering::Relaxed)
         ));
         crate::snapshot::diag::line_fmt(format_args!("{line}"));
     }
@@ -7184,12 +7218,62 @@ fn check_linked_source_directories(
 /// by identical bytes and modes).
 fn check_staged(staged: &[StagedFile], execroot: &Path) -> Result<(), String> {
     let mut clock = std::time::Instant::now();
-    let modified = check_staged_untimed(staged, execroot);
+    let modified = staged_modifications(staged, execroot);
     staging_part(PART_CHECK, &mut clock);
-    modified
+    modified_inputs(
+        modified
+            .into_iter()
+            .map(|index| staged[index].destination.display().to_string()),
+    )
 }
 
-fn check_staged_untimed(staged: &[StagedFile], execroot: &Path) -> Result<(), String> {
+/// [`check_staged`] of a staging with placed trees (the persistent
+/// execution root's): each tree's files after the staged files before it,
+/// in the inputs' order.
+fn check_staging(staging: &Staging, execroot: &Path) -> Result<(), String> {
+    if staging.trees.is_empty() {
+        return check_staged(&staging.files, execroot);
+    }
+    let mut clock = std::time::Instant::now();
+    let mut modified: Vec<((usize, usize, usize), String)> =
+        staged_modifications(&staging.files, execroot)
+            .into_iter()
+            .map(|index| {
+                (
+                    (index, 1, 0),
+                    staging.files[index].destination.display().to_string(),
+                )
+            })
+            .collect();
+    for (at, tree) in staging.trees.iter().enumerate() {
+        for (order, path) in tree.modifications(execroot).into_iter().enumerate() {
+            modified.push((
+                (tree.position, 0, (at << 32) | order),
+                tree.name.join(path).display().to_string(),
+            ));
+        }
+    }
+    staging_part(PART_CHECK, &mut clock);
+    modified.sort_by_key(|(key, _)| *key);
+    modified_inputs(modified.into_iter().map(|(_, path)| path))
+}
+
+/// The check's verdict on the modified inputs (their destinations).
+fn modified_inputs(modified: impl Iterator<Item = String>) -> Result<(), String> {
+    let messages: Vec<String> = modified
+        .map(|path| format!("input dependency {path} was modified during execution."))
+        .collect();
+    if messages.is_empty() {
+        Ok(())
+    } else {
+        // LinuxSandboxedSpawnRunner.java:507-510.
+        Err(messages.join("\n"))
+    }
+}
+
+/// The staged files that were modified (their indices, in order), each
+/// changed blob removed.
+fn staged_modifications(staged: &[StagedFile], execroot: &Path) -> Vec<usize> {
     let mut modified = Vec::new();
     // The execution root's directories, opened once each relative to it:
     // `lstat` of an input's destination through its directory is the same
@@ -7227,7 +7311,7 @@ fn check_staged_untimed(staged: &[StagedFile], execroot: &Path) -> Result<(), St
             .map(|stat| stat_inode_state(&stat).0)
             .filter(|state| state.inode == inode)
     };
-    for file in staged {
+    for (index, file) in staged.iter().enumerate() {
         let state = |path: &Path| {
             fs::symlink_metadata(path)
                 .ok()
@@ -7278,19 +7362,10 @@ fn check_staged_untimed(staged: &[StagedFile], execroot: &Path) -> Result<(), St
             }
         };
         if changed {
-            modified.push(file.destination.display().to_string());
+            modified.push(index);
         }
     }
-    if modified.is_empty() {
-        Ok(())
-    } else {
-        // LinuxSandboxedSpawnRunner.java:507-510.
-        Err(modified
-            .iter()
-            .map(|path| format!("input dependency {path} was modified during execution."))
-            .collect::<Vec<_>>()
-            .join("\n"))
-    }
+    modified
 }
 
 /// The state and change time of the tree file `path` in its directory
@@ -10859,7 +10934,7 @@ fn execute_with_remote_inner(
             }
             return Err(message);
         }
-        check_staged(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
+        check_staging(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
         persist &= staged.names_unchanged(&format!("action '{}'", action.id));
         if local.is_some() {
             concurrent = local_execroot::concurrent_change(&execroot, &staged);

@@ -175,13 +175,31 @@ another):
 
 A placement recorded earlier in the command is taken again only while X
 still shows it (review S2): a file the same device, inode and state, a link
-the same text, a tree or runfiles directory the same device and, for every
+the same text, a runfiles directory the same device and, for every
 directory of it (the placement and each subdirectory), the same inode and
-modification time (a tree's files their states too). A spawn may replace its
-own input in X (`sed -i`, `mv` over it) or add a file anywhere in a placed
-tree or runfiles directory: the check after that spawn finds the store files
-unchanged, and the next spawn needing the input gets it placed again instead
-of the replacement or the addition.
+modification time. A tree artifact is taken again by its directories alone
+(the same inode and modification time for each, never opened through a
+link) once it is settled: its files are not read again before the spawn,
+but each is checked after it, against its state at placement (below). A
+spawn may replace its own input in X (`sed -i`, `mv` over it) or add a file
+anywhere in a placed tree or runfiles directory: its directory's time moves,
+the check after that spawn finds the store files unchanged, and the next
+spawn needing the input gets it placed again instead of the replacement or
+the addition. A tree file changed in place (`chmod` and a write: no
+directory moves) is caught by the check after every spawn that reads the
+tree — the spawn that changed it when it declares the tree, otherwise the
+next one reading it (`input dependency <path> was modified during
+execution.`, the damaged store file removed): no spawn succeeds on a tree
+file whose state (inode, size, mode, modification time) changed since it
+was placed.
+
+*Settled* (racy git): a change within the timestamp granularity of a
+directory's recorded time need not move it. Until a check finds every
+directory of the placement at least the racy margin old (2 s,
+`crate::digest_memo::RACY_MARGIN`, on a filesystem stamped by this host's
+clock) and the whole placement unchanged — directories and every file's
+state — each check reads the files too; from then on a change of any entry
+stamps a later time than the recorded one.
 
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;
