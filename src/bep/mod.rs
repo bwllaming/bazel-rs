@@ -1922,16 +1922,27 @@ fn write_stderr(execution_root: &Path, index: usize, stderr: &str) -> Option<Pat
 }
 
 /// A FailureDetail: the message, and for a spawn's non-zero exit its
-/// Spawn category (failure_details.proto Spawn.Code NON_ZERO_EXIT).
+/// Spawn category (failure_details.proto Spawn.Code NON_ZERO_EXIT); a spawn
+/// no requested strategy can execute is NO_USABLE_STRATEGY_FOUND, its
+/// message ending in a newline like SpawnStrategyResolver's (a text block;
+/// genuine capture tests/fixtures/strategy_refusal).
 fn failure_detail(error: &str, exit_code: i32) -> Msg {
     let reported = crate::action_console::reported(error);
-    let message = match &reported {
+    let mut message = match &reported {
         Some(reported) => reported.message,
         None => error
             .split_once("\nstdout:\n")
             .map_or(error, |(head, _)| head),
     }
     .to_owned();
+    if message.contains(crate::sandbox::NO_USABLE_STRATEGY) {
+        message.push('\n');
+        return Msg::new().str(1, "message", message).msg(
+            123,
+            "spawn",
+            Msg::new().enumeration(1, "code", (11, "NO_USABLE_STRATEGY_FOUND")),
+        );
+    }
     let spawn_exit = match &reported {
         Some(reported) => reported
             .message

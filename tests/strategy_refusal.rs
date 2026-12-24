@@ -18,10 +18,21 @@
 //!
 //! Every row of the receipt is replayed on a fresh cache and compared: the
 //! exit code, stdout and stderr's lines that do not depend on timing or
-//! loading. Normalized: `INFO: Found N targets...`, which genuine's merged
-//! analysis and execution prints after the actions or, when an action fails
-//! first, not at all (declared, docs/PROGRESS.md), and the order of the
-//! action failures of a `--keep_going` build (concurrent in both).
+//! loading, and for the rows with a build event file the failure-bearing
+//! events (ActionExecuted, TargetComplete and BuildFinished: exit codes and
+//! failure details, the Spawn code NO_USABLE_STRATEGY_FOUND). Normalized:
+//! `INFO: Found N targets...`, which genuine's merged analysis and
+//! execution prints after the actions or, when an action fails first, not
+//! at all (declared, docs/PROGRESS.md); the order of the action failures of
+//! a `--keep_going` build (concurrent in both); and the bare `FAILED: `
+//! line genuine prints after any failed build with a build event file
+//! (declared, docs/BEP.md).
+//!
+//! B104 review: a test's tags enter its strategy selection only as legal
+//! execution-info keys (TestTargetProperties.getExecutionInfo), so a test
+//! tagged `nosandbox` runs sandboxed under the default strategy and under
+//! an explicit `processwrapper-sandbox`; one tagged `no-sandbox` runs
+//! `local` by default and is refused under `processwrapper-sandbox`.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -60,6 +71,7 @@ fn console(text: &str, ws: &str) -> Vec<String> {
         "Executed ",
         "There were tests",
         "Couldn't start",
+        "Use --verbose_failures",
     ];
     let processes = |line: &str| {
         line.strip_prefix("INFO: ")
@@ -111,6 +123,38 @@ fn normalized(lines: &[String]) -> Vec<String> {
     lines
 }
 
+/// capture.py's `bep_events`: the failure-bearing events of a build event
+/// JSON file.
+fn bep_events(path: &Path) -> serde_json::Value {
+    let mut events = Vec::new();
+    for line in fs::read_to_string(path).unwrap().lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(action) = event.get("action") {
+            events.push(serde_json::json!({
+                "event": "action",
+                "label": action.get("label"),
+                "type": action.get("type"),
+                "exitCode": action.get("exitCode"),
+                "failureDetail": action.get("failureDetail"),
+            }));
+        } else if let Some(completed) = event.get("completed") {
+            events.push(serde_json::json!({
+                "event": "completed",
+                "label": event["id"]["targetCompleted"]["label"],
+                "success": completed.get("success").cloned().unwrap_or(serde_json::json!(false)),
+                "failureDetail": completed.get("failureDetail"),
+            }));
+        } else if let Some(finished) = event.get("finished") {
+            events.push(serde_json::json!({
+                "event": "finished",
+                "exitCode": finished.get("exitCode"),
+                "failureDetail": finished.get("failureDetail"),
+            }));
+        }
+    }
+    serde_json::Value::Array(events)
+}
+
 fn strings(value: &serde_json::Value) -> Vec<String> {
     value
         .as_array()
@@ -140,19 +184,26 @@ fn explicit_sandbox_strategies_refuse_unsandboxable_spawns_like_genuine() {
         fs::copy(entry.path(), ws.join(entry.file_name())).unwrap();
     }
     let rows = receipt["rows"].as_object().unwrap();
-    assert!(rows.len() >= 16, "{} rows", rows.len());
+    assert!(rows.len() >= 20, "{} rows", rows.len());
     let mut mismatches = Vec::new();
     for (name, row) in rows {
         let argv = strings(&row["argv"]);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let cache = scratch.0.path().join("cases").join(name);
+        let bep = scratch.0.path().join("bep").join(format!("{name}.json"));
+        let mut argv = with_explicit_modules(&argv);
+        let bep_flag = format!("--build_event_json_file={}", bep.display());
+        if row.get("bep").is_some() {
+            fs::create_dir_all(bep.parent().unwrap()).unwrap();
+            argv.insert(2, &bep_flag);
+        }
         let output = Command::new(TIMEOUT)
             .args(["--kill-after=5s", "300s", env!("CARGO_BIN_EXE_bazel-rs")])
             .args([
                 "--ignore_all_rc_files",
                 &format!("--cache-dir={}", cache.display()),
             ])
-            .args(with_explicit_modules(&argv))
+            .args(&argv)
             .current_dir(&ws)
             .env("PATH", "/usr/bin:/bin")
             // Genuine's console only: no native result lines.
@@ -165,7 +216,16 @@ fn explicit_sandbox_strategies_refuse_unsandboxable_spawns_like_genuine() {
         let stderr = console(&String::from_utf8_lossy(&output.stderr), &ws_text);
         let expected_code = row["exit_code"].as_i64().unwrap();
         let expected_stdout = strings(&row["stdout"]);
-        let expected_stderr = strings(&row["stderr"]);
+        let mut expected_stderr = strings(&row["stderr"]);
+        if let Some(events) = row.get("bep") {
+            expected_stderr.retain(|line| line != "FAILED: ");
+            let native = bep_events(&bep);
+            if &native != events {
+                mismatches.push(format!(
+                    "{name}: build events {native:#}\ngenuine {events:#}"
+                ));
+            }
+        }
         if i64::from(output.status.code().unwrap_or(-1)) != expected_code
             || normalized(&stdout) != normalized(&expected_stdout)
             || normalized(&stderr) != normalized(&expected_stderr)

@@ -20,8 +20,11 @@ directories). Three genrules run workspace/probe.sh on all three trees:
 the first's execution root) and `probe_nosb` (`no-sandbox`). Cases: the
 default strategy (processwrapper-sandbox on hosts without user namespaces),
 an explicit `--spawn_strategy=processwrapper-sandbox`, and
-`--spawn_strategy=local`. Each case runs on a fresh output base (genuine) or
-cache (native).
+`--spawn_strategy=local`; and a test (`probe_test`, the trees as runfiles,
+its log printing the probe's lines) under the default strategy and under
+`--spawn_strategy=local`: a runfile links the tree's execution-root path,
+which for a tree without files is the published read-only tree in both.
+Each case runs on a fresh output base (genuine) or cache (native).
 
   capture.py --bazel <genuine bazel 9.3.1> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -36,6 +39,12 @@ CASES = [
     ("processwrapper", ["--spawn_strategy=processwrapper-sandbox"], ["probe_sb", "probe_sb2"]),
     ("local", ["--spawn_strategy=local"], ["probe_sb", "probe_nosb"]),
 ]
+# `test` cases: the probe_test's log (its tree runfiles), sandboxed and not.
+TEST_CASES = [
+    ("test_default", []),
+    ("test_local", ["--spawn_strategy=local"]),
+]
+PROBE_LINE = re.compile(r"^(umask: |full |empty_tree |dirs_only )")
 
 
 def main():
@@ -78,6 +87,22 @@ def main():
         for probe in probes:
             with open(os.path.join(bin_dir, probe + ".txt")) as f:
                 rows[f"{case}/{probe}"] = f.read().splitlines()
+    for case, flags in TEST_CASES:
+        base = os.path.join(scratch, "cases", case)
+        if args.bazel:
+            prefix = [args.bazel, "--nosystem_rc", "--nohome_rc", "--noworkspace_rc",
+                      f"--output_user_root={scratch}/our", f"--output_base={base}", "--batch",
+                      "--host_jvm_args=-Xmx6g"]
+            extra = [f"--repository_cache={scratch}/repocache", "--lockfile_mode=off"]
+        else:
+            prefix = [args.native, "--ignore_all_rc_files", f"--cache-dir={base}"]
+            extra = os.environ.get("NATIVE_FLAGS", "").split()
+        argv = prefix + ["test"] + extra + ["--test_output=all"] + flags + ["//:probe_test"]
+        run = subprocess.run(argv, cwd=ws, env=env, capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"{case}: exit {run.returncode}\n{run.stdout}{run.stderr}")
+        rows[f"{case}/probe_test"] = [line for line in run.stdout.splitlines()
+                                      if PROBE_LINE.match(line)]
     version = subprocess.run([args.bazel, "--version"], capture_output=True,
                              text=True).stdout.strip() if args.bazel else "native"
     subprocess.run(["chmod", "-R", "u+w", scratch])

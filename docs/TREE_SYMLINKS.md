@@ -151,15 +151,26 @@ action and a test's runfile sources.
   output built so far. The native error adds the reason to Bazel's text.
 * Directory cycles fail earlier, naming a shorter path (above).
 * Published trees keep their empty directories, like genuine's output tree,
-  and so do the trees an unsandboxed spawn sees. A sandboxed spawn sees only
-  a tree's files and the directories above them, like genuine's sandboxes
-  (B105, docs/HARDLINK_STAGING.md; before, native staged the empty
-  directories too). A tree without files (empty, or only empty directories)
-  is a read-only copy of its directories (0555, writes fail) where genuine's
+  and so do the trees an unsandboxed spawn sees. A sandboxed build spawn
+  (`sandboxed`, `processwrapper-sandbox`) sees only a tree's files and the
+  directories above them, like genuine's sandboxes (B105,
+  docs/HARDLINK_STAGING.md; before, native staged the empty directories
+  too). A tree without files (empty, or only empty directories) is a
+  read-only copy of its directories (0555, writes fail) where genuine's
   sandbox links the published tree: `stat -L`, the modes and the denied
   writes agree, `lstat`/`readlink`/`realpath` show a directory instead of an
-  absolute link (genuine capture tests/fixtures/sandboxed_tree_inputs,
-  tests/sandboxed_tree_inputs.rs).
+  absolute link. A test's runfiles link a tree's execution-root path, as
+  genuine's do: its files for a tree with files (no empty directory), and
+  for a tree without files the same read-only copy, under every strategy
+  (genuine: the published tree in the sandbox and the runfiles tree alike).
+  Not like genuine: a test under `--spawn_strategy=local` sees a tree with
+  files as its files in a private root (genuine: the published tree,
+  empty directories and 0555 included; tests keep per-action roots,
+  docs/LOCAL_EXECROOT.md), and sandboxed persistent workers (genuine's
+  WorkerExecRoot) and Java compilations (crate::action::java) still see a
+  tree's empty directories and a writable tree without files. Genuine
+  capture tests/fixtures/sandboxed_tree_inputs,
+  tests/sandboxed_tree_inputs.rs.
 * Link targets keep their executable bits but are read-only (0444/0555
   blobs), like every native input; genuine shows the target's own mode (a
   0644 source stays 0644).

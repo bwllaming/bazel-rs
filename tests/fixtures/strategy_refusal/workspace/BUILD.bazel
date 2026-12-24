@@ -54,3 +54,15 @@ local_test(
 local_test(
     name = "plain_test",
 )
+
+# A test's tags: `no-sandbox` is a legal execution-info key, the legacy
+# `nosandbox` tag is not (TargetUtils.legalExecInfoKeys drops it).
+local_test(
+    name = "nosb_test",
+    tags = ["no-sandbox"],
+)
+
+local_test(
+    name = "nosandbox_test",
+    tags = ["nosandbox"],
+)

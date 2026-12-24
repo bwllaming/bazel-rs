@@ -1,4 +1,4 @@
-load(":defs.bzl", "make_tree")
+load(":defs.bzl", "make_tree", "probe_test")
 
 # A tree with files and empty directories (top-level, beside files, and a
 # directory holding only empty directories).
@@ -46,3 +46,10 @@ TREES = [
     ("probe_sb2", []),
     ("probe_nosb", ["no-sandbox"]),
 ]]
+
+# A test's tree runfiles.
+probe_test(
+    name = "probe_test",
+    probe = "probe.sh",
+    trees = TREES,
+)

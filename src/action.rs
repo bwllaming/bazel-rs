@@ -7099,13 +7099,22 @@ fn stage_inputs_untimed(
 /// checks after the spawn; a root spawn writes only this copy. Reuse
 /// (reuse::reconcile) removes it like any directory no input file needs.
 fn stage_sandboxed_tree(path: &Path, tree: &Tree) -> Result<(), String> {
+    stage_fileless_tree(path, &tree.directories)
+}
+
+/// A tree without files at `path` (absent): its `directories` (relative to
+/// it), all with the published tree's mode 0555 ([`stage_sandboxed_tree`];
+/// a test's runfiles, crate::test_runner).
+pub(crate) fn stage_fileless_tree<'a>(
+    path: &Path,
+    directories: impl IntoIterator<Item = &'a PathBuf> + Copy,
+) -> Result<(), String> {
     ensure_directory(path)?;
-    for directory in &tree.directories {
+    for directory in directories {
         ensure_directory(&path.join(directory))?;
     }
-    for directory in tree
-        .directories
-        .iter()
+    for directory in directories
+        .into_iter()
         .map(|directory| path.join(directory))
         .chain(std::iter::once(path.to_path_buf()))
     {
@@ -8685,9 +8694,13 @@ pub fn read_symlink_input(path: &Path) -> Result<ContentInput, String> {
 /// A runfile's source read by content ([`read_content_source`]).
 pub enum ContentSource {
     File(ContentInput),
-    /// A tree artifact: its files by their paths below the tree (none for
-    /// an empty tree).
+    /// A tree artifact with files: its files by their paths below the tree.
     Tree(Vec<(PathBuf, ContentInput)>),
+    /// A tree artifact without files: its (empty) directories by their
+    /// paths below the tree, none for an empty tree. A spawn's input map
+    /// holds the tree itself (SpawnInputExpander), which genuine presents
+    /// as the published read-only tree ([`stage_fileless_tree`]).
+    FilelessTree(Vec<PathBuf>),
 }
 
 /// [`read_content_input`] for a runfile that may be a tree artifact (or
@@ -8709,6 +8722,9 @@ pub fn read_content_source(cache_root: &Path, path: &Path) -> Result<ContentSour
             .map(|input| ContentSource::File(ContentInput(Staged::File(input))));
     }
     match read_staged(path, InputKind::Tree, Some(&root))? {
+        Staged::Tree(tree) if tree.files.is_empty() => Ok(ContentSource::FilelessTree(
+            tree.directories.iter().cloned().collect(),
+        )),
         Staged::Tree(tree) => Ok(ContentSource::Tree(
             tree.files
                 .iter()
@@ -13378,12 +13394,12 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
                 ]
             );
         }
-        let ContentSource::Tree(files) =
+        let ContentSource::FilelessTree(directories) =
             read_content_source(&fixture.cache(), &produced.outputs[1]).unwrap()
         else {
             panic!("an empty tree");
         };
-        assert!(files.is_empty());
+        assert!(directories.is_empty());
         let ContentSource::File(file) =
             read_content_source(&fixture.cache(), &produced.outputs[2]).unwrap()
         else {

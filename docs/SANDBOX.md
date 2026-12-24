@@ -68,9 +68,13 @@ fails here and in Docker with the reasons recorded there).
   `Spawns.java:63-67`; before B104 an explicit `processwrapper-sandbox`
   ran them). The `local` tag arrives from a genrule's `local = 1` and from
   rule tags through `TargetUtils.getExecutionInfo`, which keeps only legal
-  execution-info keys: a genrule's `nosandbox` *tag* is dropped there and
-  does not keep it out of a sandbox (an `execution_requirements` key
-  `nosandbox` does). The tag set is merged with the spawn's
+  execution-info keys: a genrule's or a test's `nosandbox` *tag* is dropped
+  there and does not keep it out of a sandbox (an `execution_requirements`
+  key `nosandbox` does). A test spawn resolves on its action's execution
+  info only (TestTargetProperties.getExecutionInfo, crate::test_runner),
+  never the raw tags — before the B104 review a `nosandbox` test ran
+  standalone by default and was refused under an explicit
+  `processwrapper-sandbox`. The tag set is merged with the spawn's
   `execution_requirements` map exactly like `remote_policy`
   (crate::action::remote_policy). A host with neither usable namespaces nor
   Landlock skips `sandboxed` the same way.
@@ -88,8 +92,20 @@ fails here and in Docker with the reasons recorded there).
   without namespaces, `linux-sandbox` with them, `darwin-sandbox` on macOS).
   A test action that cannot run is a failed action, not a test failure: the
   test is `FAILED TO BUILD` (`Executed 1 out of 1 test: 1 fails to build.`),
-  exit 1. Genuine capture: tests/fixtures/strategy_refusal
-  (tests/strategy_refusal.rs).
+  exit 1. The build event protocol gives the failure (ActionExecuted,
+  TargetComplete, BuildFinished) the Spawn code `NO_USABLE_STRATEGY_FOUND`
+  and genuine's message, newline included. Genuine capture:
+  tests/fixtures/strategy_refusal (tests/strategy_refusal.rs).
+- Declared difference: a Java compilation (crate::action::java) resolves its
+  strategy *before* the cache lookup, so that an explicitly requested
+  backend it does not support is never masked by an entry a previous
+  invocation stored. A cached JavaBuilder/Turbine action that no requested
+  strategy can execute — `no-sandbox`/`local` under an explicit
+  `processwrapper-sandbox` or `sandboxed`, or a spawn without worker
+  support under `worker` alone — therefore fails where genuine, which
+  resolves strategies only when an action executes, hits its action cache
+  and succeeds. Every other action resolves after the cache lookup, like
+  genuine.
 - The platform default list is Bazel's own — [worker,] sandboxed, local
   (`BazelStrategyModule.java:67-80`): `worker` executes the spawns whose
   execution requirements carry `supports-workers=1` or

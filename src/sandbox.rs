@@ -570,6 +570,12 @@ fn strategies(mnemonic: &str) -> Result<Vec<Strategy>, String> {
         .collect()
 }
 
+/// The text of SpawnStrategyResolver's NO_USABLE_STRATEGY_FOUND failure
+/// between the spawn's description and the strategy list ([`resolve`]): the
+/// build event protocol gives such a failure its Spawn code
+/// (crate::bep `failure_detail`).
+pub const NO_USABLE_STRATEGY: &str = " cannot be executed with any of the available strategies: ";
+
 /// Resolves the strategy for one action: the highest-priority strategy that
 /// can execute it (SpawnStrategyResolver.resolveOne plus
 /// AbstractSpawnStrategy.canExec / Spawns.mayBeSandboxed, Spawns.java:63-67:
@@ -630,7 +636,7 @@ pub fn resolve_mapped(
         }
     }
     Err(format!(
-        "{mnemonic} spawn{} cannot be executed with any of the available strategies: [{}]. Your \
+        "{mnemonic} spawn{}{NO_USABLE_STRATEGY}[{}]. Your \
          --spawn_strategy, --genrule_strategy, --strategy and/or \
          --allowed_strategies_by_exec_platform flags are probably too strict. Visit \
          https://github.com/bazelbuild/bazel/issues/7480 for advice.",

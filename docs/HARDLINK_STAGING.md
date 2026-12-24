@@ -39,7 +39,10 @@ The copy, not a link: a spawn running as root ignores the modes, and a link
 would let it write into the cache's published tree, which other actions and
 workspaces reuse and nothing checks after the spawn (`stage_sandboxed_tree`;
 docs/TREE_SYMLINKS.md; genuine capture tests/fixtures/sandboxed_tree_inputs).
-Unsandboxed spawns see the published tree (docs/LOCAL_EXECROOT.md). This is
+A test's tree runfile without files is the same read-only copy at the tree's
+execution-root path, under every strategy (`stage_fileless_tree`). Unsandboxed
+spawns see the published tree (docs/LOCAL_EXECROOT.md); sandboxed persistent
+workers and Java compilations keep the unsandboxed staging. This is
 Bazel's hermetic linux-sandbox
 (`--experimental_use_hermetic_linux_sandbox`,
 `sandbox/LinuxSandboxedSpawnRunner.java:351-366` selects

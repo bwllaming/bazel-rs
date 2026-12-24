@@ -13,11 +13,13 @@ strategies" error; a later strategy of the list (`,local`) runs it.
 
 The workspace (workspace/) has genrules with each requirement, a plain one,
 a Starlark action (mnemonic `Custom`) with and without
-`execution_requirements = {"no-sandbox": "1"}`, and tests with and without
-the `local` tag. Every case runs on a fresh output base (genuine) or cache
+`execution_requirements = {"no-sandbox": "1"}`, and tests with the `local`,
+`no-sandbox` and `nosandbox` tags and without (a test's `nosandbox` tag is no
+legal execution-info key: genuine runs it sandboxed). Every case runs on a fresh output base (genuine) or cache
 (native); the row records the exit code and the console lines that do not
 depend on timing or package loading (ERROR/FAILED lines, the build result,
-the process summary, the test summary), from stdout and stderr apart.
+the process summary, the test summary), from stdout and stderr apart; for
+the rows of BEP, the failure-bearing build events too.
 
   capture.py --bazel <genuine bazel 9.3.1> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -53,10 +55,20 @@ CASES = [
      ["--spawn_strategy=sandboxed,processwrapper-sandbox"], ["//:nosb"]),
     ("pws_local_test", "test", [PWS], ["//:local_test"]),
     ("pws_plain_test", "test", [PWS], ["//:plain_test"]),
+    ("default_nosb_test", "test", [], ["//:nosb_test"]),
+    ("pws_nosb_test", "test", [PWS], ["//:nosb_test"]),
+    ("default_nosandbox_test", "test", [], ["//:nosandbox_test"]),
+    ("pws_nosandbox_test", "test", [PWS], ["//:nosandbox_test"]),
 ]
 
+# Rows whose build event protocol is recorded too (`bep`: the
+# ActionExecuted, TargetComplete and BuildFinished events' exit codes and
+# failure details).
+BEP = {"pws_nosb"}
+
 KEEP = re.compile(r"^(ERROR: |FAILED: |INFO: Build |INFO: \d+ process|INFO: Found |Target //|"
-                  r"  bazel-bin/|//:|Executed |There were tests|Couldn't start)")
+                  r"  bazel-bin/|//:|Executed |There were tests|Couldn't start|"
+                  r"Use --verbose_failures)")
 
 
 def console(text, ws):
@@ -68,6 +80,29 @@ def console(text, ws):
         line = re.sub(r" in \d+\.\d+s$", " in <T>s", line)
         lines.append(line)
     return lines
+
+
+def bep_events(path):
+    """The failure-bearing events of a build event JSON file."""
+    events = []
+    with open(path) as f:
+        for line in f:
+            event = json.loads(line)
+            if "action" in event:
+                action = event["action"]
+                events.append({"event": "action", "label": action.get("label"),
+                               "type": action.get("type"), "exitCode": action.get("exitCode"),
+                               "failureDetail": action.get("failureDetail")})
+            elif "completed" in event:
+                events.append({"event": "completed",
+                               "label": event["id"]["targetCompleted"]["label"],
+                               "success": event["completed"].get("success", False),
+                               "failureDetail": event["completed"].get("failureDetail")})
+            elif "finished" in event:
+                events.append({"event": "finished",
+                               "exitCode": event["finished"].get("exitCode"),
+                               "failureDetail": event["finished"].get("failureDetail")})
+    return events
 
 
 def main():
@@ -100,6 +135,10 @@ def main():
         else:
             argv = [args.native, "--ignore_all_rc_files", f"--cache-dir={case}", command]
             argv += os.environ.get("NATIVE_FLAGS", "").split()
+        bep = os.path.join(scratch, "bep", name + ".json")
+        if name in BEP:
+            os.makedirs(os.path.dirname(bep), exist_ok=True)
+            argv.append(f"--build_event_json_file={bep}")
         argv += flags + targets
         run = subprocess.run(argv, cwd=ws, env=env, capture_output=True, text=True)
         rows[name] = {
@@ -108,6 +147,8 @@ def main():
             "stdout": console(run.stdout, ws),
             "stderr": console(run.stderr, ws),
         }
+        if name in BEP:
+            rows[name]["bep"] = bep_events(bep)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,
                              text=True).stdout.strip() if args.bazel else "native"
     subprocess.run(["chmod", "-R", "u+w", scratch])

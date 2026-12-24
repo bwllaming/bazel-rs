@@ -160,7 +160,10 @@ checksums renamed by first appearance (`none`/`system` kept), named sets by
 their file names, children sorted, progress links as one set, payloads reduced
 to their structural fields (kinds, tags, sizes; file names, prefixes, digests,
 lengths; statuses, exit codes, aborted reasons; ActionExecuted type, label,
-argv, stderr presence, spawn failure code), the progress count, `last_message`
+argv, stderr presence, spawn failure code: `NON_ZERO_EXIT` with the exit
+code, `NO_USABLE_STRATEGY_FOUND` with SpawnStrategyResolver's message and its
+trailing newline for a spawn no requested strategy can execute, B104,
+tests/fixtures/strategy_refusal), the progress count, `last_message`
 and the announcement invariant. Scenarios: build with all three transports,
 test with a failing test, an action failure, `-k` with
 `--build_event_publish_all_actions`, `--nobuild`, `run` of a test target, the
@@ -190,6 +193,9 @@ Declared differences (normalized away, by design or not modelled):
   posted with `--noexperimental_convenience_symlinks_bep_event`;
   docs/COMMANDS.md "Convenience symlinks"). It is posted after the targets'
   completion (genuine: when the links are updated).
+* Console: the bare `FAILED: ` line genuine prints after `ERROR: Build did
+  NOT complete successfully` when a failed build writes a build event file
+  is not printed (tests/strategy_refusal.rs normalizes it).
 * Not posted: Fetch, TestProgress, TargetSummary, aspect TargetComplete
   events, analysis-failure TargetComplete events under `--keep_going` (their
   TargetConfigured ids are announced and aborted).

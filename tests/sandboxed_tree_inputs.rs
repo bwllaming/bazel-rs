@@ -13,12 +13,22 @@
 //! included). Native stages a sandboxed spawn's tree the same way, a tree
 //! without files as a private read-only copy of its directories.
 //!
+//! A test's runfiles link each tree's execution-root path (its files there
+//! for a tree with files; for a tree without files the published read-only
+//! tree, in genuine's sandbox and runfiles tree alike): native stages a
+//! tree without files there as a read-only copy of its directories, under
+//! every strategy.
+//!
 //! Compared line by line with the genuine rows: every mode, entry, write,
 //! copy and removal. Declared differences (normalized, and asserted as
 //! declared): a sandboxed spawn's tree files are hardlinked store files
 //! (genuine: absolute symlinks to the execution root), and a tree without
 //! files is a directory (genuine: an absolute symlink to the published
-//! tree) — `lstat` and `readlink` differ, `stat -L` agrees.
+//! tree) — `lstat` and `readlink` differ, `stat -L` agrees. A test under
+//! `--spawn_strategy=local` sees a tree with files as its files in a
+//! private execution root (genuine: a runfiles link to the published tree,
+//! empty directories included; tests keep per-action roots,
+//! docs/LOCAL_EXECROOT.md); its trees without files are compared.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -43,6 +53,12 @@ const CASES: [(&str, &[&str], &[&str]); 3] = [
         &["--spawn_strategy=local"],
         &["probe_sb", "probe_nosb"],
     ),
+];
+
+/// capture.py's `test` cases: (case, flags).
+const TEST_CASES: [(&str, &[&str]); 2] = [
+    ("test_default", &[]),
+    ("test_local", &["--spawn_strategy=local"]),
 ];
 
 /// A scratch directory holding the fixture workspace (`ws`) and the caches.
@@ -80,12 +96,16 @@ impl Scratch {
     }
 
     fn build(&self, cache: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.command(cache, "build", args, env)
+    }
+
+    fn command(&self, cache: &str, command: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let output = Command::new(TIMEOUT)
             .args(["--kill-after=5s", "300s", env!("CARGO_BIN_EXE_bazel-rs")])
             .args([
                 "--ignore_all_rc_files",
                 &format!("--cache-dir={}", self.0.path().join(cache).display()),
-                "build",
+                command,
                 EXPLICIT_MODULES,
                 "--jobs=1",
             ])
@@ -225,6 +245,46 @@ fn spawns_see_tree_inputs_like_genuine() {
             }
             keys.push(key);
         }
+    }
+    for (case, flags) in TEST_CASES {
+        let mut args: Vec<&str> = vec!["--test_output=all"];
+        args.extend_from_slice(flags);
+        args.push("//:probe_test");
+        let output = scratch.command(&format!("cases/{case}"), "test", &args, &[]);
+        assert!(output.status.success(), "{case}: {}", stderr(&output));
+        let key = format!("{case}/probe_test");
+        let native: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| {
+                ["umask: ", "full ", "empty_tree ", "dirs_only "]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+            })
+            .map(str::to_owned)
+            .collect();
+        let genuine = genuine_row(&receipt, &key);
+        if case == "test_local" {
+            // A tree with files: declared (see the module).
+            let without_full = |lines: &[String]| -> Vec<String> {
+                lines
+                    .iter()
+                    .filter(|line| !line.starts_with("full "))
+                    .cloned()
+                    .collect()
+            };
+            compare(&key, &without_full(&genuine), &without_full(&native), false);
+        } else {
+            compare(&key, &genuine, &native, false);
+        }
+        for line in [
+            "empty_tree root: lstat=l statL=d mode=555 link=abs",
+            "empty_tree touch_root: denied",
+            "dirs_only entry a/b: lstat=d statL=d mode=555 link=-",
+            "dirs_only cp_rL_rm: denied",
+        ] {
+            assert!(native.iter().any(|found| found == line), "{key}: {line}");
+        }
+        keys.push(key);
     }
     let mut expected: Vec<&String> = receipt["rows"]
         .as_object()

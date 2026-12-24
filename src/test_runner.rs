@@ -1094,11 +1094,11 @@ impl Runner<'_> {
         ];
         let mut empty_files = Vec::new();
         // A tree artifact's files are staged at their paths below the
-        // tree's runfile; an empty tree is its directory
+        // tree's runfile; a tree without files is its directory
         // (SpawnInputExpander.addSingleRunfilesTreeToInputs).
         // (Destination, the exec path its runfile links to for a published
-        // empty tree.)
-        let mut empty_trees: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        // tree without files, the tree's empty directories.)
+        let mut empty_trees: Vec<(PathBuf, Option<PathBuf>, Vec<PathBuf>)> = Vec::new();
         // How each input (`inputs[i]`) is laid out ([`RunfileLayout`]):
         // Bazel's runfiles are symlinks to the artifact's path in the
         // execution root (SymlinkTreeHelper; SymlinkedSandboxedSpawn links
@@ -1148,8 +1148,8 @@ impl Runner<'_> {
                             inputs.push((input, destination));
                             layouts.push(layout);
                         }
-                        ContentSource::Tree(files) if files.is_empty() => {
-                            empty_trees.push((destination, exec))
+                        ContentSource::FilelessTree(directories) => {
+                            empty_trees.push((destination, exec, directories))
                         }
                         ContentSource::Tree(files) => {
                             for (name, input) in files {
@@ -1179,6 +1179,7 @@ impl Runner<'_> {
                             .into_iter()
                             .map(|(name, input)| (input, destination.join(name))),
                     ),
+                    ContentSource::FilelessTree(_) => {}
                 }
             }
             let mut manifest = String::new();
@@ -1262,11 +1263,19 @@ impl Runner<'_> {
             frame(&mut hash, destination.as_os_str().as_encoded_bytes());
             frame(&mut hash, b"empty");
         }
-        for (destination, exec) in &empty_trees {
+        for (destination, exec, directories) in &empty_trees {
             frame(&mut hash, destination.as_os_str().as_encoded_bytes());
             frame(&mut hash, b"empty-tree");
             if let Some(exec) = exec {
                 frame(&mut hash, exec.as_os_str().as_encoded_bytes());
+            }
+            // Its directories (B105; none for an empty tree, whose key is
+            // unchanged).
+            if !directories.is_empty() {
+                frame(&mut hash, b"empty-tree-directories");
+                for directory in directories {
+                    frame(&mut hash, directory.as_os_str().as_encoded_bytes());
+                }
             }
         }
         frame(&mut hash, b"coverage");
@@ -1440,13 +1449,19 @@ impl Runner<'_> {
                 RunfileLayout::Destination => staging.push((input, destination)),
             }
         }
-        // A published empty tree: its directory at its exec path, the
-        // runfile a link to it (genuine: `extra_test_empty_tree`).
-        for (destination, exec) in &empty_trees {
+        // A published tree without files: its directory at its exec path,
+        // the runfile a link to it (genuine: `extra_test_empty_tree`). The
+        // directory is the published tree's, read-only (0555) with its empty
+        // directories, as genuine's runfile links the published tree in the
+        // sandbox and in the runfiles tree alike (B105; genuine capture
+        // tests/fixtures/sandboxed_tree_inputs).
+        let mut sealed = std::collections::BTreeSet::new();
+        for (destination, exec, directories) in &empty_trees {
             match exec {
                 Some(exec) => {
-                    let path = execroot.join(exec);
-                    fs::create_dir_all(&path).map_err(|e| io("cannot create", &path, e))?;
+                    if sealed.insert(exec.clone()) {
+                        crate::action::stage_fileless_tree(&execroot.join(exec), directories)?;
+                    }
                     links.push((destination.clone(), exec.clone()));
                 }
                 None => {
@@ -1521,7 +1536,7 @@ impl Runner<'_> {
                     crate::reapi::Digest::of(b""),
                 );
             }
-            for (destination, _) in &empty_trees {
+            for (destination, _, _) in &empty_trees {
                 remote
                     .spec
                     .directories
@@ -1727,18 +1742,20 @@ impl Runner<'_> {
     /// The spawn strategy and network policy for one test spawn (N59):
     /// TestRunner actions resolve like any other spawn
     /// (crate::sandbox::resolve with the TestRunner mnemonic,
-    /// TestRunnerAction.java:112), the test rule's tags and the test
-    /// action's execution info (TargetUtils.getExecutionInfo with the
-    /// rule's testing.ExecutionInfo requirements, TestSpec::execution_info).
-    /// Returns the merged execution info too (the sandbox reads its network
+    /// TestRunnerAction.java:112) on the test action's execution info
+    /// (TestTargetProperties.getExecutionInfo, TestSpec::execution_info:
+    /// the rule's tags that are legal execution-info keys,
+    /// TargetUtils.legalExecInfoKeys, with the testing.ExecutionInfo
+    /// requirements). Not the raw tags: a test tagged `nosandbox` runs
+    /// sandboxed, like genuine's, which drops that tag (B104 review).
+    /// Returns the execution info too (the sandbox reads its network
     /// policy and `requires-fakeroot` from it).
     fn strategy(
         &self,
         unit: &Unit<'_>,
     ) -> Result<(crate::sandbox::Strategy, std::collections::BTreeSet<String>), String> {
-        let mut info: std::collections::BTreeSet<String> =
-            unit.spec.info.tags.iter().cloned().collect();
-        info.extend(unit.spec.execution_info().into_keys());
+        let info: std::collections::BTreeSet<String> =
+            unit.spec.execution_info().into_keys().collect();
         Ok((crate::sandbox::resolve("TestRunner", &info, false)?, info))
     }
 
