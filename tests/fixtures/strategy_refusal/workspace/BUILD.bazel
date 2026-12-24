@@ -1,0 +1,56 @@
+load(":defs.bzl", "custom", "local_test")
+
+# B104: spawns that may not be sandboxed (Spawns.mayBeSandboxed: the
+# `no-sandbox`, `nosandbox` and `local` execution requirements, `local = True`)
+# and one that may.
+genrule(
+    name = "plain",
+    outs = ["plain.txt"],
+    cmd = "echo plain > $@",
+)
+
+genrule(
+    name = "nosb",
+    outs = ["nosb.txt"],
+    cmd = "echo nosb > $@",
+    tags = ["no-sandbox"],
+)
+
+genrule(
+    name = "nosandbox",
+    outs = ["nosandbox.txt"],
+    cmd = "echo nosandbox > $@",
+    tags = ["nosandbox"],
+)
+
+genrule(
+    name = "local_attr",
+    outs = ["local_attr.txt"],
+    cmd = "echo local_attr > $@",
+    local = True,
+)
+
+genrule(
+    name = "local_tag",
+    outs = ["local_tag.txt"],
+    cmd = "echo local_tag > $@",
+    tags = ["local"],
+)
+
+custom(
+    name = "custom_nosb",
+    requirements = {"no-sandbox": "1"},
+)
+
+custom(
+    name = "custom_plain",
+)
+
+local_test(
+    name = "local_test",
+    tags = ["local"],
+)
+
+local_test(
+    name = "plain_test",
+)

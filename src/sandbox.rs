@@ -137,17 +137,6 @@ pub enum Strategy {
 }
 
 impl Strategy {
-    /// The registered command-line identifier (SpawnStrategy.getName).
-    pub fn identifier(self) -> &'static str {
-        match self {
-            Strategy::Standalone => IDENTIFIER_STANDALONE,
-            Strategy::Sandboxed => IDENTIFIER_SANDBOXED,
-            Strategy::ProcessWrapper => "processwrapper-sandbox",
-            Strategy::Worker => "worker",
-            Strategy::Remote => "remote",
-        }
-    }
-
     /// The runner name of a spawn under this strategy
     /// (SpawnRunner.getName, SpawnStats): `sandboxed` is `linux-sandbox`
     /// with the namespace backend and `processwrapper-sandbox` with the
@@ -156,6 +145,23 @@ impl Strategy {
     pub fn runner_name(self) -> &'static str {
         match self {
             Strategy::Standalone => "local",
+            Strategy::Sandboxed => sandboxed_runner_name(),
+            Strategy::ProcessWrapper => "processwrapper-sandbox",
+            Strategy::Worker => "worker",
+            Strategy::Remote => "remote",
+        }
+    }
+
+    /// The strategy's name as genuine's SpawnStrategy.toString prints it
+    /// (the strategy list of SpawnStrategyResolver's "cannot be executed"
+    /// error, B104): StandaloneSpawnStrategy `standalone` (also for
+    /// `local`), the strategy `sandboxed` resolves to on the host
+    /// (LinuxSandboxedStrategy `linux-sandbox`, ProcessWrapperSandboxedStrategy
+    /// `processwrapper-sandbox`, DarwinSandboxedStrategy `darwin-sandbox`),
+    /// `worker`, `remote`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Strategy::Standalone => IDENTIFIER_STANDALONE,
             Strategy::Sandboxed => sandboxed_runner_name(),
             Strategy::ProcessWrapper => "processwrapper-sandbox",
             Strategy::Worker => "worker",
@@ -606,11 +612,21 @@ pub fn resolve_mapped(
     for strategy in &list {
         match strategy {
             Strategy::Standalone if path_mapped => continue,
-            Strategy::Standalone | Strategy::ProcessWrapper => return Ok(*strategy),
+            Strategy::Standalone => return Ok(*strategy),
+            // Both sandbox strategies are AbstractSandboxSpawnRunners, whose
+            // canExec is Spawns.mayBeSandboxed (AbstractSandboxSpawnRunner
+            // .java:126-128): an explicitly requested processwrapper-sandbox
+            // refuses a `no-sandbox`/`local` spawn like `sandboxed` (B104).
+            Strategy::ProcessWrapper if sandboxable => return Ok(*strategy),
             Strategy::Sandboxed if sandboxable && supported() => return Ok(*strategy),
             Strategy::Worker if worker => return Ok(*strategy),
             Strategy::Remote if remotable => return Ok(*strategy),
-            Strategy::Sandboxed | Strategy::Worker | Strategy::Remote => continue,
+            Strategy::ProcessWrapper
+            | Strategy::Sandboxed
+            | Strategy::Worker
+            | Strategy::Remote => {
+                continue;
+            }
         }
     }
     Err(format!(
@@ -624,7 +640,7 @@ pub fn resolve_mapped(
             ""
         },
         list.iter()
-            .map(|strategy| strategy.identifier())
+            .map(|strategy| strategy.name())
             .collect::<Vec<_>>()
             .join(", ")
     ))

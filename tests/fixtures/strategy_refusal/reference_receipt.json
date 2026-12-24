@@ -1,0 +1,263 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "pws_nosb": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_nosandbox": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:nosandbox"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: Found 1 target...",
+    "Target //:nosandbox up-to-date:",
+    "  bazel-bin/nosandbox.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions"
+   ]
+  },
+  "pws_local_attr": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:local_attr"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:26:8: Executing genrule //:local_attr failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:local_attr failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_local_tag": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:local_tag"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:33:8: Executing genrule //:local_tag failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:local_tag failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_plain": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:plain"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: Found 1 target...",
+    "Target //:plain up-to-date:",
+    "  bazel-bin/plain.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions"
+   ]
+  },
+  "pws_custom_nosb": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:custom_nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:40:7: Custom custom_nosb.txt failed: Custom spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:custom_nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_custom_plain": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:custom_plain"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: Found 1 target...",
+    "Target //:custom_plain up-to-date:",
+    "  bazel-bin/custom_plain.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions"
+   ]
+  },
+  "pws_keep_going": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox",
+    "--keep_going",
+    "//:plain",
+    "//:nosb",
+    "//:local_attr"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "ERROR: <WS>/BUILD.bazel:26:8: Executing genrule //:local_attr failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "INFO: Build succeeded for only 1 of 3 top-level targets",
+    "INFO: Found 3 targets...",
+    "INFO: 4 processes: 3 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_then_local_nosb": {
+   "argv": [
+    "build",
+    "--spawn_strategy=processwrapper-sandbox,local",
+    "//:nosb"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: Found 1 target...",
+    "Target //:nosb up-to-date:",
+    "  bazel-bin/nosb.txt",
+    "INFO: 2 processes: 1 internal, 1 local.",
+    "INFO: Build completed successfully, 2 total actions"
+   ]
+  },
+  "strategy_genrule_nosb": {
+   "argv": [
+    "build",
+    "--strategy=Genrule=processwrapper-sandbox",
+    "//:nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "genrule_strategy_nosb": {
+   "argv": [
+    "build",
+    "--genrule_strategy=processwrapper-sandbox",
+    "//:nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "strategy_custom_nosb": {
+   "argv": [
+    "build",
+    "--strategy=Custom=processwrapper-sandbox",
+    "//:custom_nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:40:7: Custom custom_nosb.txt failed: Custom spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:custom_nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "sandboxed_nosb": {
+   "argv": [
+    "build",
+    "--spawn_strategy=sandboxed",
+    "//:nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "sandboxed_then_pws_nosb": {
+   "argv": [
+    "build",
+    "--spawn_strategy=sandboxed,processwrapper-sandbox",
+    "//:nosb"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:nosb failed: Genrule spawn cannot be executed with any of the available strategies: [processwrapper-sandbox, processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:nosb failed to build",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_local_test": {
+   "argv": [
+    "test",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:local_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:local_test                                                   FAILED TO BUILD",
+    "Executed 1 out of 1 test: 1 fails to build."
+   ],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:49:11: Testing //:local_test failed: TestRunner spawn cannot be executed with any of the available strategies: [processwrapper-sandbox]. Your --spawn_strategy, --genrule_strategy, --strategy and/or --allowed_strategies_by_exec_platform flags are probably too strict. Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.",
+    "Target //:local_test up-to-date:",
+    "  bazel-bin/local_test.sh",
+    "INFO: 7 processes: 7 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "pws_plain_test": {
+   "argv": [
+    "test",
+    "--spawn_strategy=processwrapper-sandbox",
+    "//:plain_test"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:plain_test                                                            PASSED in <T>s",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
+   ],
+   "stderr": [
+    "INFO: Found 1 test target...",
+    "Target //:plain_test up-to-date:",
+    "  bazel-bin/plain_test.sh",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 7 total actions"
+   ]
+  }
+ }
+}

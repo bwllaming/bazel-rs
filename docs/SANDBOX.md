@@ -61,14 +61,35 @@ fails here and in Docker with the reasons recorded there).
   (`StarlarkActionFactory.java:811`).
 - For each action the engine picks the highest-priority strategy that can
   execute it (`SpawnStrategyResolver.resolveOne`). Spawns tagged `no-sandbox`,
-  `nosandbox` or `local` skip the sandboxed strategies
-  (`Spawns.mayBeSandboxed`, `Spawns.java:63-67` — the `local` tag arrives
-  from a genrule's `local = 1` and from rule tags through
-  `TargetUtils.getExecutionInfo`); the tag set is merged with the spawn's
+  `nosandbox` or `local` skip the sandbox strategies — `sandboxed`
+  (`linux-sandbox`) and an explicitly requested `processwrapper-sandbox`
+  alike, both being AbstractSandboxSpawnRunners whose `canExec` is
+  `Spawns.mayBeSandboxed` (`AbstractSandboxSpawnRunner.java:126-128`,
+  `Spawns.java:63-67`; before B104 an explicit `processwrapper-sandbox`
+  ran them). The `local` tag arrives from a genrule's `local = 1` and from
+  rule tags through `TargetUtils.getExecutionInfo`, which keeps only legal
+  execution-info keys: a genrule's `nosandbox` *tag* is dropped there and
+  does not keep it out of a sandbox (an `execution_requirements` key
+  `nosandbox` does). The tag set is merged with the spawn's
   `execution_requirements` map exactly like `remote_policy`
   (crate::action::remote_policy). A host with neither usable namespaces nor
-  Landlock skips `sandboxed` the same way. When no requested strategy can execute the spawn
-  the build fails with Bazel's message (`SpawnStrategyResolver.java:77-96`).
+  Landlock skips `sandboxed` the same way.
+- When no requested strategy can execute the spawn, the action fails before
+  anything runs, reported like any action failure
+  (`SpawnStrategyResolver.java:77-96`, NO_USABLE_STRATEGY_FOUND): `ERROR:
+  LOCATION: Executing genrule //x failed: Genrule spawn cannot be executed
+  with any of the available strategies: [processwrapper-sandbox]. Your
+  --spawn_strategy, …`, `Target //x failed to build`, the action counted as
+  `internal` in `INFO: N processes: …`, `ERROR: Build did NOT complete
+  successfully`, exit 1 (`--keep_going`: `Build succeeded for only N of M
+  top-level targets`). The list names the strategies as they print
+  themselves (SpawnStrategy.toString): `standalone` for `local` too, and
+  `sandboxed` as the strategy it is on the host (`processwrapper-sandbox`
+  without namespaces, `linux-sandbox` with them, `darwin-sandbox` on macOS).
+  A test action that cannot run is a failed action, not a test failure: the
+  test is `FAILED TO BUILD` (`Executed 1 out of 1 test: 1 fails to build.`),
+  exit 1. Genuine capture: tests/fixtures/strategy_refusal
+  (tests/strategy_refusal.rs).
 - The platform default list is Bazel's own — [worker,] sandboxed, local
   (`BazelStrategyModule.java:67-80`): `worker` executes the spawns whose
   execution requirements carry `supports-workers=1` or
@@ -203,7 +224,9 @@ linux-sandbox, ported (`src/sandbox/namespaces.rs`; `linux-sandbox.cc`,
   and domain name `localdomain`. **`--sandbox_fake_username`**: the user is
   `nobody`.
 - Not modelled: `--experimental_use_hermetic_linux_sandbox` (pivot_root into
-  a hardlinked tree; an unknown option here), cgroups
+  a hardlinked tree; rejected as an unsupported option here, also where
+  genuine accepts it without effect — on hosts without namespaces; parity
+  backlog, docs/RC_OPTIONS.md "Remaining rejected options"), cgroups
   (`--experimental_sandbox_memory_limit_mb` and friends),
   `--sandbox_explicit_pseudoterminal`. Persistent workers with
   `--worker_sandboxing` keep the Landlock wrapper (genuine's sandboxed

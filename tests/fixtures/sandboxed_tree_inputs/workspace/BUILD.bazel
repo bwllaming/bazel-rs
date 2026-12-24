@@ -1,0 +1,48 @@
+load(":defs.bzl", "make_tree")
+
+# A tree with files and empty directories (top-level, beside files, and a
+# directory holding only empty directories).
+make_tree(
+    name = "full",
+    entries = [
+        "top.txt",
+        "package.json",
+        "sub/b.txt",
+        "sub/deep/c.txt",
+        "empty/",
+        "sub/empty2/",
+        "only_dirs/x/y/",
+    ],
+)
+
+# A tree with no entries at all.
+make_tree(name = "empty_tree")
+
+# A tree holding only empty directories.
+make_tree(
+    name = "dirs_only",
+    entries = [
+        "a/b/",
+        "c/",
+    ],
+)
+
+TREES = [
+    ":full",
+    ":empty_tree",
+    ":dirs_only",
+]
+
+# Consumers: two sandboxed ones (the second may reuse the first's execution
+# root) and an unsandboxed one.
+[genrule(
+    name = name,
+    srcs = TREES + ["probe.sh"],
+    outs = [name + ".txt"],
+    cmd = "bash $(location probe.sh) $@ " + name + " " + " ".join(["$(location %s)" % tree for tree in TREES]),
+    tags = tags,
+) for name, tags in [
+    ("probe_sb", []),
+    ("probe_sb2", []),
+    ("probe_nosb", ["no-sandbox"]),
+]]

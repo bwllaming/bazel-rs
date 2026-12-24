@@ -266,7 +266,12 @@ Done since the last increment recorded under "History", one line each:
       "Remaining rejected options"): non-default values of unmodelled options,
       `--override_module`/`--override_repository`,
       `--strategy_regexp`, `--explain`, Android/Apple/FDO/LTO options, query-only
-      gaps (`--profile`, `--run_under`, `--bes_*` on `query`).
+      gaps (`--profile`, `--run_under`, `--bes_*` on `query`);
+      `--experimental_writable_outputs` (0755 outputs, genuine's workaround
+      for genrules that edit a copied tree under `local`) and
+      `--experimental_use_hermetic_linux_sandbox` (accepted without effect
+      by genuine where namespaces are unavailable), both from the B104/B105
+      investigation.
 - [x] `--bes_backend` (gRPC Build Event Service upload, docs/BEP.md).
 - [x] Remote: `--remote_download_outputs=toplevel|minimal` (HTTP and gRPC),
       `--remote_cache_compression` (gRPC zstd), retries, test results in the

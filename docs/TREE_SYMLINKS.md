@@ -50,8 +50,10 @@ Citations are to the pinned Bazel 9.3.0 sources
   159-190`) expands a tree input into its children at `<tree>/<path>`, an
   empty tree into its directory. The processwrapper-sandbox stages each child
   as a symlink to its execution-root path (so a consumer reads through two
-  links), an unsandboxed consumer sees the producer's own links, and
-  `bazel-bin` shows them as the action made them.
+  links) in directories it creates for them (no empty subdirectory), a tree
+  without files as a symlink to the published read-only tree; an unsandboxed
+  consumer sees the producer's own links, and `bazel-bin` shows them as the
+  action made them.
 * **Runfiles.** A runfiles tree links the tree directory itself
   (SymlinkTreeHelper); a spawn's runfiles (a test's) expand the tree into its
   children like any input.
@@ -148,8 +150,16 @@ action and a test's runfile sources.
   resolves it in its execution root, which reaches every source and every
   output built so far. The native error adds the reason to Bazel's text.
 * Directory cycles fail earlier, naming a shorter path (above).
-* Native trees keep their empty directories (staged and published), as before;
-  genuine's consumers see only the children.
+* Published trees keep their empty directories, like genuine's output tree,
+  and so do the trees an unsandboxed spawn sees. A sandboxed spawn sees only
+  a tree's files and the directories above them, like genuine's sandboxes
+  (B105, docs/HARDLINK_STAGING.md; before, native staged the empty
+  directories too). A tree without files (empty, or only empty directories)
+  is a read-only copy of its directories (0555, writes fail) where genuine's
+  sandbox links the published tree: `stat -L`, the modes and the denied
+  writes agree, `lstat`/`readlink`/`realpath` show a directory instead of an
+  absolute link (genuine capture tests/fixtures/sandboxed_tree_inputs,
+  tests/sandboxed_tree_inputs.rs).
 * Link targets keep their executable bits but are read-only (0444/0555
   blobs), like every native input; genuine shows the target's own mode (a
   0644 source stays 0644).

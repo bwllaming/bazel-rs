@@ -26,7 +26,21 @@ blob is removed and recreated.
 
 **Input staging = hardlinks.** A process action's input files are hardlinked
 from their blobs into the execution root; tree inputs become real (writable)
-directories of hardlinked files. This is Bazel's hermetic linux-sandbox
+directories of hardlinked files. A sandboxed spawn's tree input (the
+`sandboxed` and `processwrapper-sandbox` strategies; B105) is presented as
+genuine's sandboxes present it: only the tree's files and the directories
+above them (0755 under the umask, as SandboxHelpers.createDirectories makes
+them; no empty subdirectory, since SpawnInputExpander expands a tree into
+its files and TreeArtifactValue holds no directories), and a tree without
+files — empty, or holding only empty directories — as a private copy of its
+directories with the published tree's mode 0555 (genuine: a symlink to the
+published tree, read-only), so that writes into it fail like genuine's.
+The copy, not a link: a spawn running as root ignores the modes, and a link
+would let it write into the cache's published tree, which other actions and
+workspaces reuse and nothing checks after the spawn (`stage_sandboxed_tree`;
+docs/TREE_SYMLINKS.md; genuine capture tests/fixtures/sandboxed_tree_inputs).
+Unsandboxed spawns see the published tree (docs/LOCAL_EXECROOT.md). This is
+Bazel's hermetic linux-sandbox
 (`--experimental_use_hermetic_linux_sandbox`,
 `sandbox/LinuxSandboxedSpawnRunner.java:351-366` selects
 `HardlinkedSandboxedSpawn`), which hardlinks inputs and falls back to a copy
@@ -597,8 +611,10 @@ file (staging then also checks that store file is valid and still that
 inode), a directory an input lies below with the mode this process creates
 directories with (the umask from `/proc/self/status`). Everything else —
 outputs, parameter files, logs, what the process created, an input it
-replaced, directories no input needs — goes; any error drops the stash and
-stages into a fresh root. Kept inputs are checked exactly like new ones
+replaced, directories no input needs (an unsandboxed spawn's empty tree
+directories, a sandboxed spawn's read-only tree without files: removed with
+their write bits restored, staged again if the next spawn needs them) —
+goes; any error drops the stash and stages into a fresh root. Kept inputs are checked exactly like new ones
 (tree files by size, mode and digest; after the process every staged inode).
 The process sees the same paths, link texts, inodes and modes as in a fresh
 root; only the change times of kept links and directories differ, as in

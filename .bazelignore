@@ -195,6 +195,7 @@ tests/fixtures/runfiles_repo_links/workspace
 tests/fixtures/runfiles_symlinks/workspace
 tests/fixtures/runfiles_transitions/workspace
 tests/fixtures/runfiles_tree_tally/workspace
+tests/fixtures/sandboxed_tree_inputs/workspace
 tests/fixtures/sealed_copies/workspace
 tests/fixtures/sh_binary/rules_shell
 tests/fixtures/sh_binary/workspace
@@ -206,6 +207,7 @@ tests/fixtures/source_directories/workspace
 tests/fixtures/split_transitions/workspace
 tests/fixtures/starlark_doc_extract/ws
 tests/fixtures/starlark_transitions/go_shaped
+tests/fixtures/strategy_refusal/workspace
 tests/fixtures/symbolic_macro_attrs/workspace
 tests/fixtures/target_compatible_with/workspace
 tests/fixtures/td_support

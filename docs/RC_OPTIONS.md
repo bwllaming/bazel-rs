@@ -214,6 +214,19 @@ Every other row is an unmodelled option at a non-default value. Probe values
 are placeholders (`x`, `//:x`, `1`), so a converter error may stand for a
 rejection of any value.
 
+Parity backlog from the sandboxed tree-input investigation (B104/B105,
+docs/SANDBOX.md): genuine accepts both of these; native rejects them, rc 1.
+- `--experimental_writable_outputs`: outputs, tree directories included, are
+  0755 instead of 0555 (`OutputPermissions.WRITABLE`,
+  SkyframeActionExecutor.getOutputPermissions). This is genuine's workaround
+  for genrules that copy a tree input and then remove or edit the copy
+  (`cp -rL tree/. tmp; rm -rf tmp`, `cd tree; sed -i`) under the `local`
+  strategy or with `no-sandbox`. Native's sealed 0555 outputs and store blobs
+  would need a writable variant.
+- `--experimental_use_hermetic_linux_sandbox`: genuine's hardlinked
+  linux-sandbox (HardlinkedSandboxedSpawn). On hosts without user namespaces
+  genuine accepts it and it has no effect (processwrapper-sandbox runs).
+
 | probe | value | commands |
 | --- | --- | --- |
 | `--add_go_exec_groups_to_binary_rules` | other | build,test,run,query,cquery |

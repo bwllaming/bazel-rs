@@ -6836,8 +6836,9 @@ fn stage_input_file<'a>(
 /// sandboxes present `external/<repo>` files; every other file as a store
 /// hardlink, one inode per distinct artifact ([`DistinctInodes`]); tree
 /// directories as real (writable) directories holding their
-/// files staged so. A source directory is staged like a tree, its dangling
-/// symlinks as symlinks with their link text (docs/SOURCE_DIRECTORIES.md).
+/// files staged so (a sandboxed spawn's: see [`stage_inputs_kept`]). A
+/// source directory is staged like a tree, its dangling symlinks as
+/// symlinks with their link text (docs/SOURCE_DIRECTORIES.md).
 fn stage_inputs(
     cas: &Path,
     root: &Path,
@@ -6845,7 +6846,16 @@ fn stage_inputs(
     execroot: &Path,
     live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
-    stage_inputs_kept(cas, root, inputs, execroot, None, false, live_sources)
+    stage_inputs_kept(
+        cas,
+        root,
+        inputs,
+        execroot,
+        None,
+        false,
+        false,
+        live_sources,
+    )
 }
 
 /// [`stage_inputs`] into a reused execution root holding `kept`
@@ -6856,6 +6866,9 @@ fn stage_inputs(
 /// spawn sees its links as they are (B40: bazel_lib's copy_to_directory
 /// does not descend a directory symlink); the directory is read again
 /// after the spawn ([`check_linked_source_directories`]).
+/// `sandboxed_trees`: a sandboxed spawn's tree inputs as genuine's
+/// sandboxes present them (B105, [`stage_sandboxed_tree`]).
+#[allow(clippy::too_many_arguments)]
 fn stage_inputs_kept(
     cas: &Path,
     root: &Path,
@@ -6863,6 +6876,7 @@ fn stage_inputs_kept(
     execroot: &Path,
     kept: Option<&reuse::Kept>,
     link_source_directories: bool,
+    sandboxed_trees: bool,
     live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
     let clock = std::time::Instant::now();
@@ -6872,7 +6886,7 @@ fn stage_inputs_kept(
         inputs,
         execroot,
         kept,
-        link_source_directories,
+        (link_source_directories, sandboxed_trees),
         live_sources,
     );
     STAGING[0].fetch_add(1, Ordering::Relaxed);
@@ -6950,7 +6964,7 @@ fn stage_inputs_untimed(
     inputs: &BTreeMap<PathBuf, Staged>,
     execroot: &Path,
     kept: Option<&reuse::Kept>,
-    link_source_directories: bool,
+    (link_source_directories, sandboxed_trees): (bool, bool),
     live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
     let _ensured = EnsuredDirectories::enter();
@@ -6972,10 +6986,17 @@ fn stage_inputs_untimed(
                     live_sources,
                 )?
             }
+            Staged::Tree(tree) if sandboxed_trees && tree.files.is_empty() => {
+                stage_sandboxed_tree(&execroot.join(name), tree)?;
+            }
             Staged::Tree(tree) => {
-                ensure_directory(&execroot.join(name))?;
-                for directory in &tree.directories {
-                    ensure_directory(&execroot.join(name).join(directory))?;
+                // A sandboxed spawn's tree: only the files and the
+                // directories above them (B105, [`stage_sandboxed_tree`]).
+                if !sandboxed_trees {
+                    ensure_directory(&execroot.join(name))?;
+                    for directory in &tree.directories {
+                        ensure_directory(&execroot.join(name).join(directory))?;
+                    }
                 }
                 for (file, input) in &tree.files {
                     let destination = name.join(file);
@@ -7053,6 +7074,45 @@ fn stage_inputs_untimed(
         names,
         ..Staging::default()
     })
+}
+
+/// A sandboxed spawn's tree input without files (B105; with files, the
+/// tree is staged as its files, whose parents are created as for any input
+/// file). Genuine's SpawnInputExpander (exec/SpawnInputExpander.java:
+/// 159-190) expands a tree input into its files: TreeArtifactValue holds
+/// no directories (ActionOutputMetadataStore.java:273-274), and the
+/// sandboxes create only the files' parent directories (SandboxHelpers
+/// .populateInputsAndDirsToCreate, :484-506, with mkdir 0777 under the
+/// umask), so the sandbox holds no empty directory of a tree. A tree
+/// without files is kept as the tree artifact itself
+/// (`keepEmptyTreeArtifacts`), and its sandbox entry is a symlink to the
+/// published tree (SymlinkedSandboxedSpawn.copyFile), whose directories are
+/// read-only (0555, OutputPermissions.READONLY): writes into it fail.
+///
+/// Native stages a private copy of that tree here: its directories, with
+/// the published tree's mode 0555. The spawn sees the same modes and
+/// entries and is denied the same writes; `lstat`, `readlink` and
+/// `realpath` show a directory where genuine shows a link
+/// (docs/TREE_SYMLINKS.md). A link to the published tree would let a spawn
+/// running as root (which ignores the modes) write into the cache's
+/// published tree, which other actions and workspaces reuse and nothing
+/// checks after the spawn; a root spawn writes only this copy. Reuse
+/// (reuse::reconcile) removes it like any directory no input file needs.
+fn stage_sandboxed_tree(path: &Path, tree: &Tree) -> Result<(), String> {
+    ensure_directory(path)?;
+    for directory in &tree.directories {
+        ensure_directory(&path.join(directory))?;
+    }
+    for directory in tree
+        .directories
+        .iter()
+        .map(|directory| path.join(directory))
+        .chain(std::iter::once(path.to_path_buf()))
+    {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(TREE_ROOT_MODE))
+            .map_err(|e| io_error("cannot seal tree directory", &directory, e))?;
+    }
+    Ok(())
 }
 
 /// After a sandboxed spawn that saw its source directory inputs through
@@ -9716,6 +9776,14 @@ fn run_remotely(
     }
 }
 
+/// An action no requested strategy can execute (crate::sandbox::resolve):
+/// SpawnStrategyResolver.resolve's NO_USABLE_STRATEGY_FOUND fails the
+/// action before anything runs, reported like any action failure
+/// (`ERROR: LOCATION: DESCRIPTION failed: MESSAGE`, B104).
+fn refused(action: &Action, error: &str) -> String {
+    crate::action_console::report_failure(action, error, crate::action_console::Logs::none())
+}
+
 /// Build without the Bytes (crate::remote_outputs): whether output `index`
 /// (`name`) of `action` may stay remote-only. Never the `.jdeps` a native
 /// Java action unmaps after a mapped spawn (crate::path_mapping): a cache
@@ -9763,7 +9831,8 @@ fn execute_with_remote_inner(
         // files (the compiler and its runtime).
         let can_worker =
             crate::worker::can_exec(&action.extra.mnemonic, &action.extra.execution_info, true);
-        let strategy = crate::sandbox::resolve(&action.extra.mnemonic, &info, can_worker)?;
+        let strategy = crate::sandbox::resolve(&action.extra.mnemonic, &info, can_worker)
+            .map_err(|error| refused(action, &error))?;
         if strategy == crate::sandbox::Strategy::Remote {
             return Err("JavaBuilder reduced/fallback remote execution is not implemented in the native profile".into());
         }
@@ -9815,7 +9884,7 @@ fn execute_with_remote_inner(
                 crate::worker::can_exec(&action.extra.mnemonic, &action.extra.execution_info, true);
             let strategy =
                 crate::sandbox::resolve_mapped(&action.extra.mnemonic, &info, can_worker, true)
-                    .map_err(|error| format!("action '{}': {error}", action.id))?;
+                    .map_err(|error| refused(action, &error))?;
             if strategy == crate::sandbox::Strategy::Remote {
                 return Err("JavaBuilder reduced/fallback remote execution is not implemented in the native profile".into());
             }
@@ -10029,7 +10098,7 @@ fn execute_with_remote_inner(
                 can_worker,
                 prepared.mapped,
             )
-            .map_err(|error| format!("action '{}': {error}", action.id))?,
+            .map_err(|error| refused(action, &error))?,
         ),
         _ => None,
     };
@@ -10191,7 +10260,7 @@ fn execute_with_remote_inner(
                 can_worker,
                 prepared.mapped,
             )
-            .map_err(|error| format!("action '{}': {error}", action.id))?,
+            .map_err(|error| refused(action, &error))?,
         };
         if strategy == crate::sandbox::Strategy::Worker && java_strategy.is_none() {
             // WorkerParser.compute: the worker key's environment is the
@@ -10234,12 +10303,11 @@ fn execute_with_remote_inner(
     // A local process action's execution root is reused (reuse): a
     // stashed one of its mnemonic, reconciled with its inputs, replaces the
     // fresh one; it is stashed again when the action succeeds.
-    // Genuine's sandboxes link a source directory input (B40); its local
-    // execution shows the execution root's real directory, which the
-    // native staged directory stands for.
-    let link_source_directories = remote_hit.is_none()
+    // A spawn running in a sandbox (not a worker's: genuine's sandboxed
+    // workers stage like its sandboxes, WorkerExecRoot, which is not
+    // modelled).
+    let sandboxed_spawn = remote_hit.is_none()
         && worker.is_none()
-        && !action.extra.source_directories.is_empty()
         && matches!(
             spawn_strategy,
             Some((
@@ -10247,6 +10315,14 @@ fn execute_with_remote_inner(
                 _
             ))
         );
+    // Genuine's sandboxes link a source directory input (B40); its local
+    // execution shows the execution root's real directory, which the
+    // native staged directory stands for.
+    let link_source_directories = sandboxed_spawn && !action.extra.source_directories.is_empty();
+    // Genuine's sandboxes present a tree input as its files, and a tree
+    // without files as the published read-only tree (B105,
+    // stage_sandboxed_tree); its local execution shows the published tree.
+    let sandboxed_trees = sandboxed_spawn;
     // The roots a sandboxed spawn may write besides its execution root: no
     // source below one is linked live (live_link_allowed).
     let live_excluded = match (&spawn_strategy, &worker) {
@@ -10349,6 +10425,7 @@ fn execute_with_remote_inner(
             &execroot,
             kept.as_ref(),
             link_source_directories,
+            sandboxed_trees,
             Some(&live_excluded),
         )?
     } else {
@@ -10360,7 +10437,13 @@ fn execute_with_remote_inner(
     // entries of those that did not change.
     let recorded = if reusable {
         let mut clock = std::time::Instant::now();
-        let recorded = reuse::record(&execroot, &staged, inputs, link_source_directories);
+        let recorded = reuse::record(
+            &execroot,
+            &staged,
+            inputs,
+            link_source_directories,
+            sandboxed_trees,
+        );
         staging_part(PART_RECORD, &mut clock);
         recorded
     } else {

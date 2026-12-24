@@ -4688,6 +4688,11 @@ fn test_tail(
                     bazel_rs::progress::failed_build_summary();
                     eprintln!("ERROR: Build did NOT complete successfully");
                 }
+            } else if outcome.action_failed {
+                // A test action failed like a build action (no strategy
+                // could execute it, B104): the build failed.
+                bazel_rs::progress::failed_build_summary();
+                eprintln!("ERROR: Build did NOT complete successfully");
             }
         }
     }

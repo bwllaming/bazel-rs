@@ -352,6 +352,9 @@ pub struct Outcome {
     pub executed: usize,
     /// Action errors (`Testing X failed: ...`), reported again at the end.
     pub errors: Vec<String>,
+    /// A test action failed without being a test failure (no strategy
+    /// could execute it, [`UnitOutcome::Refused`]): the build failed.
+    pub action_failed: bool,
     /// The first infrastructure failure of a test action (the command fails).
     pub failure: Option<String>,
     /// `--notest_keep_going`: a test that did not pass aborted its action
@@ -411,6 +414,14 @@ struct Unit<'a> {
 enum UnitOutcome {
     Result(RunResult),
     Error(String),
+    /// The action failed before its spawn ran, no strategy being able to
+    /// execute it (B104): genuine's SpawnStrategyResolver throws a
+    /// UserExecException, which the TestRunnerAction reports as an action
+    /// failure, not a TestExecException. The test fails to build (FAILED TO
+    /// BUILD, its action counted as run), the build fails (exit 1, `Build
+    /// did NOT complete successfully`) and the message is not repeated at
+    /// the end; the action completes without a spawn (internal).
+    Refused,
 }
 
 /// One test action of a session (TestActionBuilder: one per shard and run).
@@ -735,7 +746,7 @@ impl<'a> Session<'a> {
             .iter()
             .filter_map(|outcome| match outcome {
                 UnitOutcome::Result(result) => Some(result.clone()),
-                UnitOutcome::Error(_) => None,
+                UnitOutcome::Error(_) | UnitOutcome::Refused => None,
             })
             .collect();
         let incomplete = collected.len() != self.expected[test];
@@ -769,6 +780,16 @@ impl<'a> Session<'a> {
             summary.status = TestStatus::FailedToBuild;
             summary.action_ran = true;
         }
+        // An action no strategy could execute fails its target to build
+        // with or without --keep_going (B104; genuine capture
+        // tests/fixtures/strategy_refusal).
+        if outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, UnitOutcome::Refused))
+        {
+            summary.status = TestStatus::FailedToBuild;
+            summary.action_ran = true;
+        }
         summary
     }
 
@@ -780,7 +801,9 @@ impl<'a> Session<'a> {
         // --nokeep_going (default): a failing test action (TestExecException)
         // stops the build's tests; test actions not started yet get no
         // result (NO STATUS, "skipped").
-        if matches!(outcome, UnitOutcome::Error(_)) && !self.runner.options.keep_going {
+        if matches!(outcome, UnitOutcome::Error(_) | UnitOutcome::Refused)
+            && !self.runner.options.keep_going
+        {
             self.abort.store(true, Ordering::SeqCst);
         }
         let mut results = self.results.lock().unwrap_or_else(|e| e.into_inner());
@@ -846,12 +869,16 @@ impl<'a> Session<'a> {
             };
             coverage.push(format!("{}/coverage.dat", self.runner.paths(&unit).base));
         }
+        let action_failed = results
+            .iter()
+            .flatten()
+            .any(|outcome| matches!(outcome, UnitOutcome::Refused));
         let errors = results
             .into_iter()
             .flatten()
             .filter_map(|outcome| match outcome {
                 UnitOutcome::Error(error) => Some(error),
-                UnitOutcome::Result(_) => None,
+                UnitOutcome::Result(_) | UnitOutcome::Refused => None,
             })
             .collect();
         let executed = summaries
@@ -865,6 +892,7 @@ impl<'a> Session<'a> {
             completed,
             executed,
             errors,
+            action_failed,
             failure: self.failure.into_inner().unwrap_or_else(|e| e.into_inner()),
             aborted: self.aborted.into_inner(),
         }
@@ -1522,15 +1550,13 @@ impl Runner<'_> {
                 Attempted::Finished(attempt) => attempt,
                 Attempted::Failed(error) => {
                     remove_tree(&work)?;
-                    let location = spec
-                        .location
-                        .as_deref()
-                        .map(|location| format!("{location}: "))
-                        .unwrap_or_default();
-                    let message = format!("Testing {test_name} failed: {error}");
-                    let _guard = printer.lock().unwrap_or_else(|e| e.into_inner());
-                    eprintln!("ERROR: {location}{message}");
+                    report_action_failure(printer, spec, &test_name, &error);
                     break Some(UnitOutcome::Error(error));
+                }
+                Attempted::Refused(error) => {
+                    remove_tree(&work)?;
+                    report_action_failure(printer, spec, &test_name, &error);
+                    break Some(UnitOutcome::Refused);
                 }
                 // The build failed while the test ran: the action is
                 // interrupted, its outputs are neither published nor cached.
@@ -1626,8 +1652,11 @@ impl Runner<'_> {
             });
         };
         drop(lock);
-        if outcome.is_some() {
-            crate::spawn_stats::test_completed();
+        match &outcome {
+            // No spawn ran: the action completed as an internal one.
+            Some(UnitOutcome::Refused) => crate::spawn_stats::action_completed(&[]),
+            Some(_) => crate::spawn_stats::test_completed(),
+            None => {}
         }
         // `INFO: From Testing`, the test log bound to the event: both are
         // dropped under --quiet (crate::ui).
@@ -1806,7 +1835,13 @@ impl Runner<'_> {
         // test exit under the sandbox is an ordinary test failure, without
         // the action suggestion text (StandaloneTestStrategy reports the
         // spawn's own status).
-        let (strategy, execution_info) = self.strategy(unit)?;
+        // No requested strategy can execute the test spawn (B104,
+        // SpawnStrategyResolver.resolve's NO_USABLE_STRATEGY_FOUND): the
+        // action fails before anything runs ([`Attempted::Refused`]).
+        let (strategy, execution_info) = match self.strategy(unit) {
+            Ok(resolved) => resolved,
+            Err(error) => return Ok(Attempted::Refused(error)),
+        };
         // The `remote` strategy (StandaloneTestStrategy's spawn through
         // RemoteSpawnRunner, docs/REMOTE_EXECUTION.md); a failure with
         // `--remote_local_fallback` runs the attempt standalone.
@@ -2199,11 +2234,26 @@ impl Runner<'_> {
     }
 }
 
+/// A failed test action's `ERROR: LOCATION: Testing NAME failed: MESSAGE`.
+fn report_action_failure(printer: &Mutex<()>, spec: &TestSpec, test_name: &str, error: &str) {
+    let location = spec
+        .location
+        .as_deref()
+        .map(|location| format!("{location}: "))
+        .unwrap_or_default();
+    let _guard = printer.lock().unwrap_or_else(|e| e.into_inner());
+    eprintln!("ERROR: {location}Testing {test_name} failed: {error}");
+}
+
 /// How an attempt ended ([`Runner::attempt`]).
 enum Attempted {
     Finished(AttemptResult),
     /// A TestExecException: the action fails without a result.
     Failed(String),
+    /// No requested strategy can execute the test spawn (B104): an
+    /// ActionExecutionException that is no TestExecException, so the test
+    /// fails to build ([`UnitOutcome::Refused`]).
+    Refused(String),
     /// The build failed while the test ran.
     Interrupted,
 }

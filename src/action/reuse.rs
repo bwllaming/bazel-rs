@@ -94,6 +94,7 @@ pub(super) fn record(
     staged: &[StagedFile],
     inputs: &BTreeMap<PathBuf, Staged>,
     link_source_directories: bool,
+    sandboxed_trees: bool,
 ) -> Recorded {
     use rustix::fs::{AtFlags, FileType, statat};
     let Ok(root) = open_directory_at(None, execroot) else {
@@ -103,10 +104,11 @@ pub(super) fn record(
         return Recorded::default();
     }
     // Every directory staging made or kept: those above a placed file, the
-    // ones it creates for trees and source directories (empty ones too),
-    // and those above a link it makes; and the directories holding an
-    // entry it makes besides files and directories (those links), which
-    // are listed again.
+    // ones it creates for trees and source directories (empty ones too;
+    // a sandboxed spawn's tree with files gets only those above its files,
+    // crate::action `stage_sandboxed_tree`), and those above a link it
+    // makes; and the directories holding an entry it makes besides files
+    // and directories (those links), which are listed again.
     let mut directories: FxHashSet<&Path> = FxHashSet::default();
     directories.insert(Path::new(""));
     fn add<'a>(directories: &mut FxHashSet<&'a Path>, directory: &'a Path) {
@@ -130,11 +132,13 @@ pub(super) fn record(
             Staged::File(_) => {}
             Staged::Tree(tree) => {
                 owned.push(name.clone());
-                owned.extend(
-                    tree.directories
-                        .iter()
-                        .map(|directory| name.join(directory)),
-                );
+                if !sandboxed_trees || tree.files.is_empty() {
+                    owned.extend(
+                        tree.directories
+                            .iter()
+                            .map(|directory| name.join(directory)),
+                    );
+                }
             }
             Staged::Symlink(_) => {
                 if let Some(parent) = name.parent() {
