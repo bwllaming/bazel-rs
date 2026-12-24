@@ -849,16 +849,23 @@ fn a_failure_in_the_middle_of_the_plan_drops_the_later_buffered_results() {
 }
 
 /// BAZEL_RS_ANALYSIS_ORDER=genuine fails fast on the first confirmed error
-/// to finish: a failing target late in plan order ends the build while a
-/// heavy one first in plan order still computes (never printing), with the
-/// walk's exit code and the error's text; with two failures the error is
-/// one of the walk's keep-going errors (`compare`'s genuine runs).
+/// to finish: a failing target late in plan order ends the build while one
+/// first in plan order still computes (never printing), with the walk's
+/// exit code and the error's text; with two failures the error is one of
+/// the walk's keep-going errors (`compare`'s genuine runs). The first
+/// target's job is held until the walk stops (`BAZEL_RS_TEST_HOLD_JOB`),
+/// not timed: it still computes when the error comes however the host
+/// schedules the threads. The cursor waits for it on a worker, never
+/// computing it at its turn (`at_turn=0`: a ready job the cursor found
+/// idle between its classification and its dispatch was taken to its
+/// turn, blind to the error, and printed first under load), also when it
+/// meets the entry still being classified (the classification jitter).
 #[test]
 fn the_genuine_order_fails_fast_on_the_first_confirmed_error() {
     let build = |failing: &[usize]| {
         let mut build = String::from("load(\"//rules:defs.bzl\", \"w\")\n");
         for index in 0..24 {
-            let work = if index == 0 { 2000000 } else { 10 };
+            let work = if index == 0 { 20000 } else { 10 };
             let fail = if failing.contains(&index) {
                 "True"
             } else {
@@ -887,13 +894,23 @@ fn the_genuine_order_fails_fast_on_the_first_confirmed_error() {
     );
     // (The frozen walk: this small workspace's default walk is the P3
     // pipeline's, exact either way.)
+    const HOLD: (&str, &str) = ("BAZEL_RS_TEST_HOLD_JOB", "t00");
+    const TIMED: (&str, &str) = ("BAZEL_RS_TIMING", "1");
     for env in [
-        &[FROZEN, GENUINE, ("BAZEL_RS_TIMING", "1")][..],
+        &[FROZEN, GENUINE, TIMED, HOLD][..],
         &[
             FROZEN,
             GENUINE,
-            ("BAZEL_RS_TIMING", "1"),
+            TIMED,
+            HOLD,
             ("BAZEL_RS_EVAL_JITTER", "300"),
+        ][..],
+        &[
+            FROZEN,
+            GENUINE,
+            TIMED,
+            HOLD,
+            ("BAZEL_RS_T3_CLASSIFY_JITTER", "20000"),
         ][..],
     ] {
         let started = std::time::Instant::now();
@@ -912,6 +929,7 @@ fn the_genuine_order_fails_fast_on_the_first_confirmed_error() {
             .find(|line| line.starts_with("PERF-PARALLEL buffer starlark="))
             .unwrap_or_else(|| panic!("the merge buffer walked: {stderr}"));
         assert!(line.contains(" failed_fast=1"), "{env:?}: {line}");
+        assert!(line.contains(" at_turn=0 "), "{env:?}: {line}");
         eprintln!("genuine fail fast {env:?}: {elapsed:?}");
     }
     let ws = Workspace::new(&[("f/BUILD.bazel", build(&[2, 20]))]);

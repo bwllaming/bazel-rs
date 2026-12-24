@@ -107,6 +107,22 @@ fn test_recompute_at_merge(key: &ConfiguredTargetKey) -> bool {
     NAME.as_deref().is_some_and(|name| key.label.name == name)
 }
 
+/// `BAZEL_RS_TEST_HOLD_JOB=<target name>` (hidden test hook): under the
+/// genuine order's fail fast, the job of a target of that name finishes
+/// only once the walk stopped (a later job's confirmed error), at most
+/// [`HOLD_LIMIT`] — a job still computing when the error comes, without
+/// timing it.
+fn test_hold_job(key: &ConfiguredTargetKey) -> bool {
+    static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        // snapshot-unrecorded: a hidden test hook; never set outside the tests.
+        std::env::var("BAZEL_RS_TEST_HOLD_JOB").ok()
+    });
+    NAME.as_deref().is_some_and(|name| key.label.name == name)
+}
+
+/// How long [`test_hold_job`]'s job waits at most for the walk to stop.
+const HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// `BAZEL_RS_T3_CLASSIFIERS=<n>`: the threads that classify a walk's
 /// entries beside its workers (`0`: the classification chunks are the
 /// workers' jobs, queued in plan order among the others).
@@ -867,6 +883,10 @@ struct Board {
     /// cursor returns as the walk's error instead of merging on.
     fail_fast: bool,
     failed: std::sync::atomic::AtomicUsize,
+    /// BAZEL_RS_ANALYSIS_ORDER=genuine: held while a confirmed error stops
+    /// the walk and while a finished job checks it has not and streams its
+    /// console ([`stream`]): nothing streams after the walk failed fast.
+    stream_gate: std::sync::Mutex<()>,
     /// Task B: the aspect-applied dependencies walked ahead
     /// ([`spread_aspect_walk`]).
     #[allow(clippy::type_complexity)]
@@ -970,8 +990,25 @@ impl Board {
     /// and wakes the cursor, which fails with it.
     fn note_failure(&self, index: usize, finished: &Finished) {
         if self.fail_fast && finished.confirmed_error().is_some() {
+            let _gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
             self.failed.fetch_min(index, Ordering::AcqRel);
             self.stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// `BAZEL_RS_TEST_HOLD_JOB` ([`test_hold_job`]): the job's end waits
+    /// until the walk stops (a confirmed error's fail fast sets `stop`
+    /// under the `finished` lock, [`Board::note_failure`], and wakes the
+    /// condvar), at most [`HOLD_LIMIT`].
+    fn hold_until_stopped(&self) {
+        let started = std::time::Instant::now();
+        let mut done = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.stopped() && started.elapsed() < HOLD_LIMIT {
+            done = self
+                .finished_cv
+                .wait_timeout(done, std::time::Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -1164,13 +1201,18 @@ impl Board {
                 }
                 if missing > 0 {
                     sched.missing.insert(index, missing);
+                    self.stage[slot].store(IDLE, Ordering::Release);
                 }
-                self.stage[slot].store(IDLE, Ordering::Release);
                 missing == 0
             };
             if ready {
                 self.note_ready(index, None);
-                self.dispatch(index);
+                // Queued straight from its classification: the cursor never
+                // finds a ready job idle between the two and takes it to
+                // its turn — under the genuine order computing it blind to
+                // a later job's confirmed error (fail fast then waited for
+                // the whole implementation, whose prints came first).
+                self.dispatch_from(index, CLASSIFYING);
             }
         }
     }
@@ -1179,10 +1221,20 @@ impl Board {
     /// it until the cursor's window reaches it (the results waiting for
     /// their merge are bounded).
     fn dispatch(self: &Arc<Self>, index: usize) {
+        self.dispatch_from(index, IDLE);
+    }
+
+    /// [`Board::dispatch`] of an entry in stage `from`: idle (readied by a
+    /// publication, released from the parked ones), or still being
+    /// classified (only its classification moves it on from there).
+    fn dispatch_from(self: &Arc<Self>, index: usize, from: u8) {
         let Some(slot) = self.slot(index) else {
             return;
         };
         if index >= self.cursor.load(Ordering::Acquire) + self.window {
+            if from == CLASSIFYING {
+                self.stage[slot].store(IDLE, Ordering::Release);
+            }
             self.parked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1192,7 +1244,7 @@ impl Board {
             return;
         }
         if self.stage[slot]
-            .compare_exchange(IDLE, QUEUED, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(from, QUEUED, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return;
@@ -1380,13 +1432,20 @@ impl Board {
                     worker.outcome.runfiles = runfiles;
                     worker.outcome.outputs_checked = outputs_checked;
                 }
+                if self.fail_fast && test_hold_job(key) {
+                    self.hold_until_stopped();
+                }
                 // (Not once the walk ended: its error is the build's last
-                // analysis output.)
+                // analysis output.) Checked and written under the gate a
+                // confirmed error stops the walk under: a job finishing
+                // after that streams nothing.
                 if self.streams
-                    && !self.stopped()
                     && let Ok(outcome) = &mut result
                 {
-                    stream(key, outcome);
+                    let _gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+                    if !self.stopped() {
+                        stream(key, outcome);
+                    }
                 }
                 Finished::Starlark {
                     outcome: Box::new(result),
@@ -1567,6 +1626,11 @@ impl Board {
             }
         };
         loop {
+            // BAZEL_RS_ANALYSIS_ORDER=genuine: a confirmed error noted
+            // ends the walk before anything more is merged or computed here.
+            if self.failed().is_some() {
+                return Claimed::Failed;
+            }
             match self.stage[slot].load(Ordering::Acquire) {
                 IDLE => {
                     if self.stage[slot]
@@ -1612,12 +1676,15 @@ impl Board {
                     let mut waited = false;
                     let mut done = self.finished.lock().unwrap_or_else(|e| e.into_inner());
                     let finished = loop {
-                        if let Some(finished) = done.remove(&index) {
-                            break Some(finished);
-                        }
+                        // Checked first: a job finishing after the error
+                        // (its console not streamed: Board::stream_gate) is
+                        // never merged, which would write it.
                         if self.failed().is_some() {
                             // (Its job, running on, is dropped with the walk.)
                             return Claimed::Failed;
+                        }
+                        if let Some(finished) = done.remove(&index) {
+                            break Some(finished);
                         }
                         // An aspect job queued again (Board::wait_for).
                         if self.stage[slot].load(Ordering::Acquire) == IDLE {
@@ -1890,6 +1957,7 @@ impl Board {
             requires: None,
             withdrawn: Default::default(),
             failed: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            stream_gate: std::sync::Mutex::new(()),
             spread: Default::default(),
         })
     }

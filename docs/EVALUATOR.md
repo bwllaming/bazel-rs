@@ -3395,15 +3395,24 @@ anything else of the commit, and a streamed outcome has no redo that could
 change it) sets `Board::failed` (the lowest such plan index) and `stop`
 (queued jobs skip) and wakes the cursor (`Board::note_failure`, also for
 the jobs an early board hands over). The cursor checks it at the top of
-each turn and while it waits for its entry's job (`Claimed::Failed`); in
+each turn and of each round of its claim, and while it waits for its
+entry's job — before it takes that job's finished result, so a job
+finishing after the error is never merged (`Claimed::Failed`); in
 the genuine order it never steals its entry's queued job (it would
-compute it unwoken: it waits on the condvar for a worker to run it). It
+compute it unwoken: it waits on the condvar for a worker to run it), and a
+ready job is queued straight from its classification (`CLASSIFYING` to
+`QUEUED`, `Board::dispatch_from`: idle in between, the cursor took it to
+its turn, computing it blind to a later job's confirmed error — the
+`eval_buffer` flake of 0.5.28, where the heavy first target printed before
+the error under host load). It
 then returns that entry's error (`Engine::fail_fast`) — the text its merge
 would return, so the exit code and the error are the walk's or one of its
 keep-going errors — and the analysis pool stops without joining the jobs
 still computing (`AnalysisPool::abandon`, `Engine::abandon_analysis_workers`:
 their threads are detached; nothing they finish is written — a job that
-finishes after the walk stopped streams nothing). Not confirmed, merged at
+finishes after the walk stopped streams nothing: `Board::stream_gate` is
+held while `note_failure` stops the walk and while a finished job checks
+`stopped` and writes its block). Not confirmed, merged at
 their turn as before: errors at the merge (output conflicts, the
 restricted-to and transition-allowlist checks, delta errors), errors of
 outcomes that are not final, entries at their turn, native rules, panics.
@@ -3465,9 +3474,14 @@ the same, its stderr the same once canonicalized (`canonical`: the
 multiset; every other line in order); a failure's error the walk's or one
 of the walk's `--keep_going` errors (`bazel-rs: <error>` is
 `ERROR: <error>` there). `the_genuine_order_fails_fast_on_the_first_confirmed_error`:
-a heavy first entry, a failing 21st: the error is the walk's, the heavy
-target never prints, `failed_fast=1`; with a second failure the error is
-in the keep-going set. `the_genuine_order_writes_each_targets_lines_as_one_block`:
+a first entry still computing, a failing 21st: the error is the walk's,
+the first target never prints, `failed_fast=1`, `at_turn=0` (also with
+the classification jitter); with a second failure the error is in the
+keep-going set. The first entry's job is held until the walk stops
+(`BAZEL_RS_TEST_HOLD_JOB=<target name>`, a hidden test hook: the job of
+that name, on a fail-fast board, finishes only once `stop` is set, at
+most 120 s), not made heavy: its compute time against the failing job's
+was a timing assumption the host's load broke. `the_genuine_order_writes_each_targets_lines_as_one_block`:
 three prints per target, heavy targets first in plan order printing last,
 each target's lines adjacent, a redo at the merge printing once, an
 invalid value's error.
