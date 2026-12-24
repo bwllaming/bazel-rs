@@ -164,7 +164,10 @@ impl CommandState {
 fn placing(path: &Path) -> std::sync::MutexGuard<'static, ()> {
     static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
     let stripe = usize::try_from(crate::digest_memo::path_hash(path)).unwrap_or(0) % 64;
-    STRIPES[stripe].lock().unwrap_or_else(|e| e.into_inner())
+    let since = std::time::Instant::now();
+    let guard = STRIPES[stripe].lock().unwrap_or_else(|e| e.into_inner());
+    prof::add(prof::LOCK_WAIT, since);
+    guard
 }
 
 /// What the output tree (crate::output_tree) may keep at `exec` for the
@@ -225,6 +228,131 @@ fn count(slot: usize) {
     COUNTS[slot].fetch_add(1, Ordering::Relaxed);
 }
 
+/// P11 profile (`PERF-STAGE local-execroot-parts`, BAZEL_RS_TIMING): where
+/// the placement time goes (microseconds) and how often.
+pub(super) mod prof {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub(in crate::action) const NAMES: [&str; 23] = [
+        "resolve",
+        "file_hit",
+        "file_slow",
+        "link",
+        "tree_hit",
+        "tree_miss_check",
+        "tree_ensure",
+        "tree_holds",
+        "tree_build",
+        "tree_record",
+        "runfile_outside",
+        "runfiles_dir_hit",
+        "runfiles_dir_slow",
+        "repository",
+        "source",
+        "link_check",
+        "siblings",
+        "lock_wait",
+        "materialize",
+        "names",
+        "prepare_outputs",
+        "relink",
+        "after_concurrent",
+    ];
+    pub(in crate::action) static MICROS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+    pub(in crate::action) static CALLS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+    /// Extra counts: tree files checked by the shortcut, tree files placed
+    /// or kept on the slow path, runfiles entries handled, siblings placed.
+    pub(in crate::action) static EXTRA: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    /// Trees whose files resolve to another published tree than their
+    /// origin (an alias, `actions.symlink` to a tree) and their files.
+    pub(in crate::action) const X_ALIAS_TREES: usize = 4;
+    pub(in crate::action) const X_ALIAS_TREE_FILES: usize = 5;
+    pub(in crate::action) const X_TREE_HIT_FILES: usize = 0;
+    pub(in crate::action) const X_TREE_SLOW_FILES: usize = 1;
+    pub(in crate::action) const X_RUNFILE_ENTRIES: usize = 2;
+    pub(in crate::action) const X_SIBLINGS: usize = 3;
+    pub(in crate::action) fn add(slot: usize, since: std::time::Instant) {
+        MICROS[slot].fetch_add(
+            u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        CALLS[slot].fetch_add(1, Ordering::Relaxed);
+    }
+    pub(in crate::action) fn extra(slot: usize, n: u64) {
+        EXTRA[slot].fetch_add(n, Ordering::Relaxed);
+    }
+    pub(in crate::action) const RESOLVE: usize = 0;
+    pub(in crate::action) const FILE_HIT: usize = 1;
+    pub(in crate::action) const FILE_SLOW: usize = 2;
+    pub(in crate::action) const LINK: usize = 3;
+    pub(in crate::action) const TREE_HIT: usize = 4;
+    pub(in crate::action) const TREE_MISS_CHECK: usize = 5;
+    pub(in crate::action) const TREE_ENSURE: usize = 6;
+    pub(in crate::action) const TREE_HOLDS: usize = 7;
+    pub(in crate::action) const TREE_BUILD: usize = 8;
+    pub(in crate::action) const TREE_RECORD: usize = 9;
+    pub(in crate::action) const RUNFILE_OUTSIDE: usize = 10;
+    pub(in crate::action) const RUNFILES_DIR_HIT: usize = 11;
+    pub(in crate::action) const RUNFILES_DIR_SLOW: usize = 12;
+    pub(in crate::action) const REPOSITORY: usize = 13;
+    pub(in crate::action) const SOURCE: usize = 14;
+    pub(in crate::action) const LINK_CHECK: usize = 15;
+    pub(in crate::action) const SIBLINGS: usize = 16;
+    pub(in crate::action) const LOCK_WAIT: usize = 17;
+    pub(in crate::action) const MATERIALIZE: usize = 18;
+    pub(in crate::action) const NAMES_BIND: usize = 19;
+    pub(in crate::action) const PREPARE_OUTPUTS: usize = 20;
+    pub(in crate::action) const RELINK: usize = 21;
+    pub(in crate::action) const AFTER_CONCURRENT: usize = 22;
+}
+
+/// P11 profile: the per-command records' footprint (entries, estimated
+/// heap bytes, tree files recorded).
+pub(super) fn state_footprint() -> (usize, usize, usize) {
+    let Some(state) = STATE.read().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return (0, 0, 0);
+    };
+    let (mut entries, mut bytes, mut tree_files) = (0usize, 0usize, 0usize);
+    let path = |p: &PathBuf| p.capacity();
+    for shard in state.done.all() {
+        let map = shard.read().unwrap_or_else(|e| e.into_inner());
+        bytes +=
+            map.capacity() * (std::mem::size_of::<PathBuf>() + std::mem::size_of::<Placed>() + 8);
+        for (key, placed) in map.iter() {
+            entries += 1;
+            bytes += path(key);
+            bytes += match placed {
+                Placed::File {
+                    artifact, store, ..
+                } => path(artifact) + path(store),
+                Placed::Tree {
+                    source,
+                    directories,
+                    files,
+                    ..
+                } => {
+                    tree_files += files.len();
+                    path(source)
+                        + directories
+                            .iter()
+                            .map(|(p, _, _)| path(p) + 40)
+                            .sum::<usize>()
+                        + files
+                            .iter()
+                            .map(|(a, b, _)| path(a) + path(b) + 80)
+                            .sum::<usize>()
+                }
+                Placed::Link(text) => path(text),
+                Placed::Runfiles { directories, .. } => directories
+                    .iter()
+                    .map(|(p, _, _)| path(p) + 40)
+                    .sum::<usize>(),
+                Placed::Relinked { source, .. } => path(source),
+            };
+        }
+    }
+    (entries, bytes, tree_files)
+}
+
 /// A failure to place an input that X cannot present (the caller falls
 /// back to a per-action work directory) or a hard error.
 enum Failure {
@@ -279,7 +407,9 @@ pub(super) fn materialize_inputs(
         Ok(()) => {
             count(SPAWNS);
             let mut clock = std::time::Instant::now();
+            let since = std::time::Instant::now();
             let names = sibling_names::bind_staged(root, &placer.staged);
+            prof::add(prof::NAMES_BIND, since);
             staging_part(PART_NAMES, &mut clock);
             Ok(Some(Staging {
                 files: placer.staged,
@@ -323,6 +453,7 @@ struct Placer<'a> {
 
 impl Placer<'_> {
     fn run(&mut self, spawn: &Action, inputs: &BTreeMap<PathBuf, Staged>) -> Result<(), Failure> {
+        let resolve_since = std::time::Instant::now();
         // The unresolved source of each destination (its first mapping, as
         // prepare keeps it).
         let mut origins: FxHashMap<&Path, &Path> = FxHashMap::default();
@@ -394,6 +525,7 @@ impl Placer<'_> {
                     .insert(repository.to_os_string(), directory.to_path_buf());
             }
         }
+        prof::add(prof::RESOLVE, resolve_since);
         for (name, input, origin) in resolved {
             let origin = origin.as_path();
             if let Some(runfiles_root) = roots
@@ -421,7 +553,9 @@ impl Placer<'_> {
                     if relative.as_os_str().is_empty() {
                         return Err(unsupported(4));
                     }
+                    let since = std::time::Instant::now();
                     self.repository_input(name, repository, relative, input)?;
+                    prof::add(prof::REPOSITORY, since);
                 }
                 Some(Component::Normal(first)) if first == "bazel-out" => {
                     self.generated(name, input, origin)?;
@@ -441,7 +575,9 @@ impl Placer<'_> {
                             let direct = self.local.workspace.join(name) == file.path;
                             if direct || self.link_check(name, &file.path, &self.local.x.join(name))
                             {
+                                let since = std::time::Instant::now();
                                 self.verify_source(name, file)?;
+                                prof::add(prof::SOURCE, since);
                             }
                         }
                         Staged::SourceDirectory(_) => {}
@@ -469,9 +605,12 @@ impl Placer<'_> {
             }
         }
         for (runfiles_root, entries) in runfiles {
+            prof::extra(prof::X_RUNFILE_ENTRIES, entries.len() as u64);
             self.runfiles_directory(runfiles_root, entries)?;
         }
+        let since = std::time::Instant::now();
         self.producer_siblings(inputs);
+        prof::add(prof::SIBLINGS, since);
         Ok(())
     }
 
@@ -531,6 +670,7 @@ impl Placer<'_> {
                     continue;
                 }
                 let published = entry.join("outputs").join(&name);
+                prof::extra(prof::X_SIBLINGS, 1);
                 let _ = self.sibling(&name, &published);
             }
         }
@@ -641,7 +781,9 @@ impl Placer<'_> {
     /// link to what it names (its X path when that is generated, as
     /// genuine's SymlinkAction links the target's execution root path).
     fn artifact(&mut self, name: &Path, file: &Input, origin: &Path) -> Result<(), Failure> {
+        let since = std::time::Instant::now();
         materialize(self.cas, self.root, &file.path)?;
+        prof::add(prof::MATERIALIZE, since);
         if file.path == origin {
             if repository_tree_file(self.root, &file.path) || live_source(self.root, file) {
                 // Not a published output (never expected below bazel-out).
@@ -676,6 +818,7 @@ impl Placer<'_> {
     /// first artifact of its content this command placed, the `n`th
     /// distinct copy for the `n`th further one.
     fn file(&mut self, name: &Path, file: &Input) -> Result<(), Failure> {
+        let since = std::time::Instant::now();
         let _placing = placing(name);
         if let Some(Placed::File {
             artifact,
@@ -687,8 +830,15 @@ impl Placer<'_> {
             && still_file(&self.local.x.join(name), device, state)
         {
             self.staged.push(blob_staged(name, store, state));
+            prof::add(prof::FILE_HIT, since);
             return Ok(());
         }
+        let result = self.file_slow(name, file);
+        prof::add(prof::FILE_SLOW, since);
+        result
+    }
+
+    fn file_slow(&mut self, name: &Path, file: &Input) -> Result<(), Failure> {
         let ordinal = self.state.ordinal(file);
         let (cas, root) = (self.cas, self.root);
         let ensure = || match ordinal {
@@ -735,6 +885,13 @@ impl Placer<'_> {
 
     /// A symlink with `text` at X path `name`.
     fn link(&mut self, name: &Path, text: &Path) -> Result<(), Failure> {
+        let since = std::time::Instant::now();
+        let result = self.link_untimed(name, text);
+        prof::add(prof::LINK, since);
+        result
+    }
+
+    fn link_untimed(&mut self, name: &Path, text: &Path) -> Result<(), Failure> {
         let _placing = placing(name);
         let target = self.local.x.join(name);
         if matches!(self.state.get(name), Some(Placed::Link(placed)) if placed == text)
@@ -762,6 +919,7 @@ impl Placer<'_> {
     /// directory (its directories read-only, like the published tree) of
     /// its files' store inodes.
     fn tree(&mut self, name: &Path, tree: &Tree, origin: &Path) -> Result<(), Failure> {
+        let since = std::time::Instant::now();
         let _placing = placing(name);
         if let Some(Placed::Tree {
             source,
@@ -780,8 +938,19 @@ impl Placer<'_> {
                 self.staged
                     .push(blob_staged(&name.join(file), store.clone(), *state));
             }
+            prof::extra(prof::X_TREE_HIT_FILES, files.len() as u64);
+            prof::add(prof::TREE_HIT, since);
             return Ok(());
         }
+        prof::add(prof::TREE_MISS_CHECK, since);
+        prof::extra(prof::X_TREE_SLOW_FILES, tree.files.len() as u64);
+        if let Some((relative, input)) = tree.files.iter().next()
+            && strip_suffix(&input.path, relative) != Some(origin)
+        {
+            prof::extra(prof::X_ALIAS_TREES, 1);
+            prof::extra(prof::X_ALIAS_TREE_FILES, tree.files.len() as u64);
+        }
+        let since = std::time::Instant::now();
         // The store file of every tree file.
         let mut wanted: Vec<(PathBuf, &Input, PathBuf, fs::Metadata)> = Vec::new();
         for (file, input) in &tree.files {
@@ -794,11 +963,15 @@ impl Placer<'_> {
                 store_metadata(&store).map_err(|e| io_error("cannot inspect", &store, e))?;
             wanted.push((file.clone(), input, store, metadata));
         }
+        prof::add(prof::TREE_ENSURE, since);
+        let since = std::time::Instant::now();
         let target = self.local.x.join(name);
         let kept = fs::symlink_metadata(&target)
             .ok()
             .filter(|metadata| metadata.file_type().is_dir())
             .is_some_and(|_| tree_holds(&target, tree, &wanted));
+        prof::add(prof::TREE_HOLDS, since);
+        let since = std::time::Instant::now();
         if kept {
             count(KEPT);
         } else {
@@ -822,6 +995,8 @@ impl Placer<'_> {
             seal_directories(&target, &tree.directories)?;
             count(TREES);
         }
+        prof::add(prof::TREE_BUILD, since);
+        let since = std::time::Instant::now();
         let root_metadata =
             fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
         let directories = directory_identities(
@@ -848,6 +1023,7 @@ impl Placer<'_> {
                 files: Arc::new(files),
             },
         );
+        prof::add(prof::TREE_RECORD, since);
         Ok(())
     }
 
@@ -871,38 +1047,10 @@ impl Placer<'_> {
                 if !repository_tree_file(self.root, origin) && origin.starts_with(self.root) {
                     return Err(unsupported(9));
                 }
-                self.verify_outside(name, file)?;
-                // The file at its runfiles path in its repository (the
-                // workspace for `_main`), as genuine's runfiles tree names
-                // it — a link of the repository stays a link — when that
-                // is the file the key read.
-                let below = name.strip_prefix(runfiles_root).unwrap_or(name);
-                let mut components = below.components();
-                if let (Some(Component::Normal(repository)), relative) =
-                    (components.next(), components.as_path())
-                    && !relative.as_os_str().is_empty()
-                {
-                    let directory = if repository == "_main" {
-                        Some(self.local.workspace.clone())
-                    } else {
-                        self.repositories.get(repository).cloned()
-                    };
-                    if let Some(directory) = directory {
-                        let named = directory.join(relative);
-                        if fs::canonicalize(&named).is_ok_and(|resolved| {
-                            Some(resolved) == fs::canonicalize(&file.path).ok()
-                        }) {
-                            if named != file.path {
-                                self.link_check(name, &file.path, &named);
-                            }
-                            return Ok(RunfileEntry::Link(named));
-                        }
-                    }
-                }
-                if origin != file.path {
-                    self.link_check(name, &file.path, origin);
-                }
-                Ok(RunfileEntry::Link(origin.to_path_buf()))
+                let since = std::time::Instant::now();
+                let result = self.runfile_outside(name, runfiles_root, file, origin);
+                prof::add(prof::RUNFILE_OUTSIDE, since);
+                result
             }
             Staged::Tree(tree) => {
                 let exec = self.exec_path(origin).ok_or_else(|| unsupported(10))?;
@@ -914,6 +1062,48 @@ impl Placer<'_> {
         }
     }
 
+    /// [`Placer::runfile`] of a file outside the action cache.
+    fn runfile_outside(
+        &mut self,
+        name: &Path,
+        runfiles_root: &Path,
+        file: &Input,
+        origin: &Path,
+    ) -> Result<RunfileEntry, Failure> {
+        self.verify_outside(name, file)?;
+        // The file at its runfiles path in its repository (the
+        // workspace for `_main`), as genuine's runfiles tree names
+        // it — a link of the repository stays a link — when that
+        // is the file the key read.
+        let below = name.strip_prefix(runfiles_root).unwrap_or(name);
+        let mut components = below.components();
+        if let (Some(Component::Normal(repository)), relative) =
+            (components.next(), components.as_path())
+            && !relative.as_os_str().is_empty()
+        {
+            let directory = if repository == "_main" {
+                Some(self.local.workspace.clone())
+            } else {
+                self.repositories.get(repository).cloned()
+            };
+            if let Some(directory) = directory {
+                let named = directory.join(relative);
+                if fs::canonicalize(&named)
+                    .is_ok_and(|resolved| Some(resolved) == fs::canonicalize(&file.path).ok())
+                {
+                    if named != file.path {
+                        self.link_check(name, &file.path, &named);
+                    }
+                    return Ok(RunfileEntry::Link(named));
+                }
+            }
+        }
+        if origin != file.path {
+            self.link_check(name, &file.path, origin);
+        }
+        Ok(RunfileEntry::Link(origin.to_path_buf()))
+    }
+
     /// The runfiles directory `runfiles_root` (a real directory of
     /// symlinks and empty files, its own directories real), placed by
     /// difference: kept when it holds exactly these entries.
@@ -922,6 +1112,7 @@ impl Placer<'_> {
         runfiles_root: &Path,
         entries: Vec<(PathBuf, RunfileEntry)>,
     ) -> Result<(), Failure> {
+        let since = std::time::Instant::now();
         let _placing = placing(runfiles_root);
         let target = self.local.x.join(runfiles_root);
         if let Some(Placed::Runfiles {
@@ -931,8 +1122,21 @@ impl Placer<'_> {
         }) = self.state.get(runfiles_root)
             && still_directories(&target, device, &directories)
         {
+            prof::add(prof::RUNFILES_DIR_HIT, since);
             return Ok(());
         }
+        let result = self.runfiles_directory_slow(runfiles_root, &target, entries);
+        prof::add(prof::RUNFILES_DIR_SLOW, since);
+        result
+    }
+
+    fn runfiles_directory_slow(
+        &mut self,
+        runfiles_root: &Path,
+        target: &Path,
+        entries: Vec<(PathBuf, RunfileEntry)>,
+    ) -> Result<(), Failure> {
+        let target = target.to_path_buf();
         let kept = fs::symlink_metadata(&target)
             .ok()
             .filter(|metadata| metadata.file_type().is_dir())
@@ -1195,14 +1399,17 @@ impl Placer<'_> {
     /// process; a link pointed elsewhere since the key is a concurrent
     /// change ([`Placer::note_concurrent`]). Whether it still did.
     fn link_check(&mut self, name: &Path, file: &Path, at: &Path) -> bool {
+        let since = std::time::Instant::now();
         let expected = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-        if fs::canonicalize(at).is_ok_and(|found| found == expected) {
+        let result = if fs::canonicalize(at).is_ok_and(|found| found == expected) {
             self.links.push((name.to_path_buf(), expected));
             true
         } else {
             self.note_concurrent(name);
             false
-        }
+        };
+        prof::add(prof::LINK_CHECK, since);
+        result
     }
 }
 
@@ -1468,6 +1675,13 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
 /// through its links, or changed while the spawn ran; `None` when every
 /// one is unchanged. Such a result is used but never persisted.
 pub(super) fn concurrent_change(x: &Path, staging: &Staging) -> Option<PathBuf> {
+    let since = std::time::Instant::now();
+    let result = concurrent_change_untimed(x, staging);
+    prof::add(prof::AFTER_CONCURRENT, since);
+    result
+}
+
+fn concurrent_change_untimed(x: &Path, staging: &Staging) -> Option<PathBuf> {
     if let Some(name) = &staging.concurrent {
         return Some(name.clone());
     }
@@ -1495,6 +1709,17 @@ pub(super) fn concurrent_change(x: &Path, staging: &Staging) -> Option<PathBuf> 
 /// (VirtualActionInput.atomicallyWriteRelativeTo), except a runfiles
 /// tree's empty files, which [`materialize_inputs`] placed.
 pub(super) fn prepare_outputs(
+    local: &crate::execroot::LocalRoot,
+    spawn: &Action,
+    outputs: &[PathBuf],
+) -> Result<(), String> {
+    let since = std::time::Instant::now();
+    let result = prepare_outputs_untimed(local, spawn, outputs);
+    prof::add(prof::PREPARE_OUTPUTS, since);
+    result
+}
+
+fn prepare_outputs_untimed(
     local: &crate::execroot::LocalRoot,
     spawn: &Action,
     outputs: &[PathBuf],
@@ -1568,6 +1793,12 @@ fn delete_output(local: &crate::execroot::LocalRoot, target: &Path) -> Result<()
 /// a symlink with its text — so the rest of the command finds it in X
 /// like genuine's one output tree. Failures only cost a later placement.
 pub(super) fn relink_published(local: &crate::execroot::LocalRoot, cached: &Path, action: &Action) {
+    let since = std::time::Instant::now();
+    relink_published_untimed(local, cached, action);
+    prof::add(prof::RELINK, since);
+}
+
+fn relink_published_untimed(local: &crate::execroot::LocalRoot, cached: &Path, action: &Action) {
     let state = state();
     for name in &action.outputs {
         let _placing = placing(name);

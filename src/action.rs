@@ -6754,6 +6754,26 @@ pub fn report_staging() {
         "PERF-STAGE local-execroot {:.3}s spawns={spawns} files={files} kept={kept} links={links} trees={trees} runfiles={runfiles} fallbacks={fallbacks}",
         micros as f64 / 1e6,
     ));
+    {
+        use local_execroot::prof;
+        let mut line = String::from("PERF-STAGE local-execroot-parts");
+        for (index, name) in prof::NAMES.iter().enumerate() {
+            let calls = prof::CALLS[index].load(Ordering::Relaxed);
+            if calls > 0 {
+                line.push_str(&format!(
+                    " {name}={:.3}s/{calls}",
+                    prof::MICROS[index].load(Ordering::Relaxed) as f64 / 1e6
+                ));
+            }
+        }
+        let extra = prof::EXTRA.each_ref().map(|n| n.load(Ordering::Relaxed));
+        let (entries, bytes, tree_files) = local_execroot::state_footprint();
+        line.push_str(&format!(
+            " | tree_hit_files={} tree_slow_files={} runfile_entries={} siblings={} alias_trees={} alias_tree_files={} | state entries={entries} bytes={bytes} tree_files={tree_files}",
+            extra[0], extra[1], extra[2], extra[3], extra[4], extra[5]
+        ));
+        crate::snapshot::diag::line_fmt(format_args!("{line}"));
+    }
     let [setup, prepare, lock, check, hits, misses] =
         CHECKS.each_ref().map(|n| n.load(Ordering::Relaxed));
     let [stamped, walked, written] = tree_stamps::COUNTS
