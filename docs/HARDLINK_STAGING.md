@@ -777,12 +777,21 @@ least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
    are used, as before (`tests/resource_limits.rs`: 160 actions under a
    hard limit of 256). `remove_directory` removes each entry relative to
    its open directory, iteratively: below the directory it starts from
-   (opened briefly, without a permit) it keeps at most two descriptors
-   (one permit), enters each subdirectory in turn and leaves an emptied one
-   through `..`, removing it there only while the entry is still that
-   directory (device and inode); depth costs memory for the names still to
-   visit, not stack (a chain 5,000 directories deep is removed on a
-   256 KiB stack: `a_chain_thousands_of_directories_deep_is_removed`).
+   (opened briefly, without a permit) it keeps at most three descriptors
+   (one permit: the directory being emptied, the one entered or left, and
+   the listing's own), enters each subdirectory in turn and leaves an
+   emptied one through `..`. Each directory's device and inode are
+   recorded when it is opened and the walk works only in those: `..` must
+   be the directory it came down from, the entry removed there the
+   directory just emptied, and the start still the start when it goes
+   last; anything else — a directory moved out of the tree mid-walk, whose
+   `..` is then another directory — ends the walk with an error, nothing
+   outside the tree removed (`a_directory_moved_out_mid_removal_stops_the_removal_outside_it`;
+   the leftovers go to the work directories' sweep or the collection, not
+   to a removal by paths, which only descriptor exhaustion falls back to).
+   Depth costs memory for the names still to visit, not stack (a chain
+   5,000 directories deep is removed on a 256 KiB stack:
+   `a_chain_thousands_of_directories_deep_is_removed`).
 2. *Store candidates outside `cas/`*. A new blob's or distinct copy's bytes
    are written in the executing action's work directory (a helper thread:
    its own subdirectory there), verified, linked into `cas/` and unlinked:
@@ -851,6 +860,7 @@ reuse needs the umask from /proc), the trash case of
 `work_directories_of_gone_owners_are_swept`,
 `a_staging_on_helpers_reports_the_first_failing_input`,
 `a_chain_thousands_of_directories_deep_is_removed`,
+`a_directory_moved_out_mid_removal_stops_the_removal_outside_it`,
 `a_candidate_that_cannot_be_linked_into_the_store_is_made_there`,
 `a_stale_store_directory_links_candidates_by_path`.
 

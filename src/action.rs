@@ -5786,51 +5786,80 @@ fn remove_directory(path: &Path) -> io::Result<()> {
 }
 
 /// [`remove_directory`] of the directory `name` in the open directory
-/// `parent`, iteratively with at most two descriptors open (one permit of
-/// the open-file budget; none left counts as an exhausted table, and the
-/// caller removes by path): each directory is made readable and writable
-/// for its owner when it is not (a sealed tree), listed completely, its
-/// other entries unlinked, then entered for each of its subdirectories in
-/// turn; once emptied it is left through `..` and removed from there,
-/// after checking that the entry is still the directory just emptied
-/// (device and inode: a directory moved meanwhile is never taken for it).
-/// Depth costs memory for the names still to visit, never stack or
-/// descriptors: a spawn can leave a chain of thousands of directories.
-/// Symlinks are never followed.
+/// `parent`, iteratively with at most three descriptors open below
+/// `parent` (the directory being emptied, the one entered or left, and
+/// the listing's own; one permit of the open-file budget: none left counts
+/// as an exhausted table, and the caller removes by path): each directory
+/// is made readable and writable for its owner when it is not (a sealed
+/// tree), listed completely, its other entries unlinked, then entered for
+/// each of its subdirectories in turn; once emptied it is left through
+/// `..` and removed from there.
+///
+/// Every directory's identity (device, inode) is recorded when it is
+/// opened, and the walk only ever works in those directories: going up,
+/// `..` must be the directory the walk came down from (review of P12: a
+/// directory moved out of the tree mid-walk made `..` another directory,
+/// and the walk went on removing the moved directory's new siblings
+/// there), and the entry it removes there must still be the directory
+/// just emptied; the start must still be `name` in `parent` when it is
+/// removed last. Any other state ends the walk with an error, nothing
+/// outside the tree it started in removed (the caller leaves the rest to
+/// the work directories' sweep or the cache's collection, never to paths
+/// that something else now names). Depth costs memory for the names still
+/// to visit, never stack or descriptors: a spawn can leave a chain of
+/// thousands of directories. Symlinks are never followed.
 fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<()> {
     use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat, unlinkat};
     let _permit = crate::fd_budget::try_directory()
         .ok_or_else(|| io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error()))?;
-    /// A directory being emptied: its name in its parent, the
-    /// subdirectories still to remove.
+    /// A directory being emptied: its name in its parent, its identity
+    /// when it was opened, the subdirectories still to remove.
     struct Level {
         name: OsString,
+        identity: (u64, u64),
         subdirectories: Vec<OsString>,
     }
-    let (mut current, subdirectories) = empty_files_at(parent, name)?;
+    let moved = |name: &OsStr| {
+        io::Error::other(format!(
+            "directory '{}' was moved while it was being removed",
+            Path::new(name).display()
+        ))
+    };
+    let identity_of = |stat: &rustix::fs::Stat| (crate::platform::stat_dev(stat), stat.st_ino);
+    let (mut current, subdirectories, identity) = empty_files_at(parent, name)?;
     let mut levels = vec![Level {
         name: name.to_os_string(),
+        identity,
         subdirectories,
     }];
     loop {
         let level = levels.last_mut().expect("a level being emptied");
         if let Some(subdirectory) = level.subdirectories.pop() {
-            let (child, subdirectories) = empty_files_at(&current, &subdirectory)?;
+            let (child, subdirectories, identity) = empty_files_at(&current, &subdirectory)?;
             current = child;
             levels.push(Level {
                 name: subdirectory,
+                identity,
                 subdirectories,
             });
             continue;
         }
         let emptied = levels.pop().expect("a level being emptied");
+        #[cfg(test)]
+        REMOVAL_EMPTIED_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(levels.len(), &emptied.name);
+            }
+        });
         if levels.is_empty() {
             drop(current);
+            let entry = statat(parent, &emptied.name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if identity_of(&entry) != emptied.identity {
+                return Err(moved(&emptied.name));
+            }
             unlinkat(parent, &emptied.name, AtFlags::REMOVEDIR)?;
             return Ok(());
         }
-        let stat = fstat(&current)?;
-        let identity = (crate::platform::stat_dev(&stat), stat.st_ino);
         let up = openat(
             &current,
             "..",
@@ -5838,12 +5867,15 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
             Mode::empty(),
         )?;
         drop(current);
+        // `..` is the directory the walk came down from, and the entry
+        // there still the directory just emptied.
+        let back = levels.last().expect("the level above").identity;
+        if identity_of(&fstat(&up)?) != back {
+            return Err(moved(&emptied.name));
+        }
         let entry = statat(&up, &emptied.name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if (crate::platform::stat_dev(&entry), entry.st_ino) != identity {
-            return Err(io::Error::other(format!(
-                "directory '{}' was moved while it was being removed",
-                Path::new(&emptied.name).display()
-            )));
+        if identity_of(&entry) != emptied.identity {
+            return Err(moved(&emptied.name));
         }
         unlinkat(&up, &emptied.name, AtFlags::REMOVEDIR)?;
         current = up;
@@ -5852,12 +5884,13 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
 
 /// The directory `name` in the open directory `parent` opened (made
 /// readable and writable for its owner when it is not), listed completely,
-/// every entry but its subdirectories unlinked: its descriptor and its
-/// subdirectories' names ([`remove_directory_at`]).
+/// every entry but its subdirectories unlinked: its descriptor, its
+/// subdirectories' names and its identity (device, inode;
+/// [`remove_directory_at`]).
 fn empty_files_at(
     parent: &std::os::fd::OwnedFd,
     name: &OsStr,
-) -> io::Result<(std::os::fd::OwnedFd, Vec<OsString>)> {
+) -> io::Result<(std::os::fd::OwnedFd, Vec<OsString>, (u64, u64))> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let directory = match openat(parent, name, flags, Mode::empty()) {
@@ -5872,7 +5905,9 @@ fn empty_files_at(
         }
         result => result?,
     };
-    let mode = crate::platform::stat_mode(&rustix::fs::fstat(&directory)?);
+    let stat = rustix::fs::fstat(&directory)?;
+    let identity = (crate::platform::stat_dev(&stat), stat.st_ino);
+    let mode = crate::platform::stat_mode(&stat);
     if mode & 0o700 != 0o700 {
         rustix::fs::fchmod(&directory, mode_of(mode | 0o700))?;
     }
@@ -5900,7 +5935,7 @@ fn empty_files_at(
             unlinkat(&directory, &entry, AtFlags::empty())?;
         }
     }
-    Ok((directory, subdirectories))
+    Ok((directory, subdirectories, identity))
 }
 
 /// The permission bits `bits` as rustix's mode (its raw mode is `u16` on
@@ -5967,6 +6002,11 @@ thread_local! {
     static TREE_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Test observation: read_input reads (not served by the file memo).
     static FILE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test hook: called by remove_directory_at when a directory has been
+    /// emptied, before it is left: the depth above it and its name.
+    #[allow(clippy::type_complexity)]
+    static REMOVAL_EMPTIED_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize, &OsStr)>>> =
+        const { std::cell::RefCell::new(None) };
     /// Test hook: links and renames of a candidate outside `cas/` into it
     /// fail with EXDEV (two mounts of one filesystem).
     static FORCE_CANDIDATE_EXDEV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -6238,6 +6278,7 @@ fn ensure_blob_hashed(
     let since = std::time::Instant::now();
     // (Twice at most: a candidate that cannot be linked into `cas/` is made
     // again there, [`store_candidate`].)
+    let mut placed = false;
     for _ in 0..2 {
         let candidate = candidate_path(cas, &input.digest.hex());
         let linked = input.path.starts_with(root)
@@ -6270,12 +6311,17 @@ fn ensure_blob_hashed(
                 if stored {
                     remember_created(&blob, &state, input.digest);
                 }
+                placed = true;
                 break;
             }
             None => continue,
         }
     }
     sandbox_prof::add(sandbox_prof::BLOB_CREATE, since);
+    // (The second candidate is in `cas/` itself, which always stores.)
+    if !placed {
+        return Err(format!("cannot store '{}'", blob.display()));
+    }
     Ok(blob)
 }
 
@@ -6481,6 +6527,7 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
     let since = std::time::Instant::now();
     // (Twice at most: a candidate that cannot be linked into `cas/` is made
     // again there, [`store_candidate`].)
+    let mut placed = false;
     for _ in 0..2 {
         let candidate = candidate_path(cas, &input.digest.hex());
         let state = match copy_candidate(&blob, &candidate, input) {
@@ -6504,12 +6551,17 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
                     COPIES_CREATED.fetch_add(1, Ordering::Relaxed);
                     remember_created(&copy, &state, input.digest);
                 }
+                placed = true;
                 break;
             }
             None => continue,
         }
     }
     sandbox_prof::add(sandbox_prof::COPY_CREATE, since);
+    // (The second candidate is in `cas/` itself, which always stores.)
+    if !placed {
+        return Err(format!("cannot store '{}'", copy.display()));
+    }
     Ok(copy)
 }
 
@@ -12856,6 +12908,61 @@ mod tests {
             .join()
             .unwrap();
         assert!(!fixture.0.join("deep").exists());
+    }
+
+    /// A directory moved out of the tree being removed, mid-walk, under the
+    /// same name (review of P12): the walk notices that `..` is no longer
+    /// the directory it came down from and stops with an error, removing
+    /// nothing outside the tree — not the moved directory, not the
+    /// directories beside it that share names with what was still to
+    /// remove.
+    #[test]
+    fn a_directory_moved_out_mid_removal_stops_the_removal_outside_it() {
+        let fixture = Fixture::new();
+        let start = fixture.0.join("start");
+        let outside = fixture.0.join("outside");
+        let names: Vec<String> = (0..8).map(|i| format!("sub{i}")).collect();
+        for name in &names {
+            fs::create_dir_all(start.join("a").join(name)).unwrap();
+            fs::write(start.join("a").join(name).join("file"), b"inside").unwrap();
+            // A decoy outside with the same name, and something in it.
+            fs::create_dir_all(outside.join(name)).unwrap();
+            fs::write(outside.join(name).join("decoy"), b"outside").unwrap();
+        }
+        // When the first of `a`'s subdirectories has been emptied, it is
+        // moved beside the decoys (its own decoy making way).
+        let moved: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+        let seen = std::rc::Rc::clone(&moved);
+        let (from, to) = (start.join("a"), outside.clone());
+        REMOVAL_EMPTIED_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |depth, name| {
+                let mut seen = seen.borrow_mut();
+                if depth == 2 && seen.is_none() {
+                    let name = name.to_string_lossy().into_owned();
+                    fs::remove_dir_all(to.join(&name)).unwrap();
+                    fs::rename(from.join(&name), to.join(&name)).unwrap();
+                    *seen = Some(name);
+                }
+            }))
+        });
+        let removed = remove_directory(&start);
+        REMOVAL_EMPTIED_HOOK.with(|hook| *hook.borrow_mut() = None);
+        let moved = moved.borrow().clone().expect("the hook moved a directory");
+        // The moved directory (emptied before the move) is left alone, and
+        // every decoy keeps its file.
+        assert!(outside.join(&moved).is_dir());
+        for name in names.iter().filter(|name| **name != moved) {
+            assert_eq!(
+                fs::read(outside.join(name).join("decoy")).unwrap(),
+                b"outside",
+                "{name}"
+            );
+        }
+        let error = removed.unwrap_err().to_string();
+        assert!(
+            error.contains("was moved while it was being removed"),
+            "{error}"
+        );
     }
 
     /// A candidate in the work directory that cannot be linked into `cas/`
