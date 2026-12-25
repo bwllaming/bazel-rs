@@ -6221,6 +6221,10 @@ struct Staging {
     /// (local_execroot), each checked file by file after the process like
     /// `files`, at its place among them ([`check_staging`]).
     trees: Vec<local_execroot::StagedTree>,
+    /// A standalone spawn in the persistent execution root, registered
+    /// while its staging lives (local_execroot: the placements it may use
+    /// are kept until then).
+    _running: Option<local_execroot::RunningSpawn>,
     names: sibling_names::Bindings,
     /// The persistent execution root's (local_execroot): the live sources
     /// a spawn reads there, checked after the process like `files` but a

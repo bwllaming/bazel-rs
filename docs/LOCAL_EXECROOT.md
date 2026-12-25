@@ -212,12 +212,21 @@ check 2 s after; one kept from an earlier command can be settled at once.
 A re-placed directory is swapped in in one step (`renameat2`
 RENAME_EXCHANGE, macOS RENAME_SWAP; moved aside where the filesystem cannot
 swap): a spawn reading it meanwhile finds the old placement or the new one.
-The old one stays in this process's temporaries (`<state>/execroot/.tmp-<pid>`)
-until the end of the execution phase (`execroot::finish`; swept by the
-next command after a kill), so a spawn whose working directory or open
-directory is in it keeps its entries (review SHOULD-FIX 2); its files are
-links of store files, which the collection keeps while they have other
-links.
+The old one stays in this process's temporaries (`<state>/execroot/.tmp-<pid>`),
+so a spawn whose working directory or open directory is in it keeps its
+entries (review SHOULD-FIX 2): only a spawn that started before the swap
+can be in it (any later lookup finds the new one), and only while it runs.
+Spawns in X and swaps share one generation counter
+(`local_execroot::Generations`): when a path is placed again, its earlier
+leftovers retired before every running spawn started are removed — the
+newest is always kept — so a tool that dirties its own runfiles directory
+on every run (Python's `__pycache__`) leaves only what running spawns may
+use (P11 NIT). The rest goes with the temporaries at the end of the
+execution phase (`execroot::finish`; swept by the next command after a
+kill). A leftover's files are links of store files, which the collection
+keeps while they have other links. A process a spawn leaves running after
+its action ended is not counted: a later placement of the path may remove
+its working directory.
 
 An input X cannot present (none known) falls back to a per-action work
 directory for that spawn (`PERF-STAGE local-execroot ... fallbacks=<n>`;

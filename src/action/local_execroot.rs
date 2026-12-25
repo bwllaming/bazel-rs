@@ -519,6 +519,10 @@ impl PlacedTree {
                     .filter(|state| state.inode == file.state.inode)
                     .or_else(stored);
                 if current.is_some_and(|current| current != file.state) {
+                    // Marked damaged before its store file goes: a holder
+                    // checking meanwhile, which may no longer find the
+                    // change once the store file is gone, reports it.
+                    self.mark_damaged(file.order);
                     if stored().is_some() {
                         let store = self.store(file);
                         forget_produced(&store);
@@ -531,17 +535,17 @@ impl PlacedTree {
             }
             true
         });
-        if !modified.is_empty() {
-            let mut damaged = self.damaged.lock().unwrap_or_else(|e| e.into_inner());
-            for (order, _) in &modified {
-                if !damaged.contains(order) {
-                    damaged.push(*order);
-                }
-            }
-            self.damaged_any.store(true, Ordering::Release);
-        }
         modified.sort_by_key(|(order, _)| *order);
         modified.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// File `order` of the placement found changed ([`PlacedTree::damaged`]).
+    fn mark_damaged(&self, order: u32) {
+        let mut damaged = self.damaged.lock().unwrap_or_else(|e| e.into_inner());
+        if !damaged.contains(&order) {
+            damaged.push(order);
+        }
+        self.damaged_any.store(true, Ordering::Release);
     }
 
     /// The heap bytes it holds (P11 profile).
@@ -587,6 +591,7 @@ fn state() -> Arc<CommandState> {
 /// known of X.
 pub fn reset() {
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = None;
+    forget_leftovers();
 }
 
 impl CommandState {
@@ -871,6 +876,9 @@ pub(super) fn materialize_inputs(
     inputs: &BTreeMap<PathBuf, Staged>,
 ) -> Result<Option<Staging>, String> {
     let clock = std::time::Instant::now();
+    // Before anything is placed: what this spawn may use from now on is kept
+    // while it runs ([`retire`]).
+    let running = RunningSpawn::enter();
     let _ensured = EnsuredDirectories::enter();
     let _real = RealDirectories::enter();
     let mut placer = Placer {
@@ -903,6 +911,7 @@ pub(super) fn materialize_inputs(
             Ok(Some(Staging {
                 files: placer.staged,
                 trees: placer.trees,
+                _running: Some(running),
                 names,
                 live: placer.live,
                 links: placer.links,
@@ -2240,8 +2249,96 @@ fn owner_writable(path: &Path, metadata: &fs::Metadata) {
     }
 }
 
-/// Rename `temporary` over `target`; a directory at `target` is moved
-/// aside and removed first (never followed).
+/// The standalone spawns in X running now and the placements retired by a
+/// re-placement, on one clock: a generation counter (P11 NIT). A retired
+/// placement can only be in use — as a working directory, an open
+/// directory, a walk in progress — by a spawn that started before it was
+/// retired (any lookup after the swap finds the new one), and only while
+/// that spawn runs ([`RunningSpawn`]).
+struct Generations {
+    next: u64,
+    /// The start generations of the spawns running now.
+    running: BTreeSet<u64>,
+    /// Per X path: its retired placements still kept (retired generation,
+    /// where it is now).
+    leftovers: BTreeMap<PathBuf, Vec<(u64, PathBuf)>>,
+}
+
+static GENERATIONS: Mutex<Generations> = Mutex::new(Generations {
+    next: 0,
+    running: BTreeSet::new(),
+    leftovers: BTreeMap::new(),
+});
+
+fn generations() -> std::sync::MutexGuard<'static, Generations> {
+    GENERATIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Generations {
+    /// A spawn starts: its generation.
+    fn start(&mut self) -> u64 {
+        let start = self.next;
+        self.next += 1;
+        self.running.insert(start);
+        start
+    }
+
+    /// The placement at `target` was swapped out to `leftover`: kept; the
+    /// earlier leftovers of `target` no running spawn can be in — every
+    /// spawn running now started after they were retired — returned to be
+    /// removed.
+    fn retire(&mut self, target: &Path, leftover: PathBuf) -> Vec<PathBuf> {
+        let retired = self.next;
+        self.next += 1;
+        let oldest = self.running.first().copied();
+        let kept = self.leftovers.entry(target.to_path_buf()).or_default();
+        let (gone, still): (Vec<_>, Vec<_>) = kept
+            .drain(..)
+            .partition(|(at, _)| oldest.is_none_or(|oldest| oldest > *at));
+        *kept = still;
+        kept.push((retired, leftover));
+        gone.into_iter().map(|(_, path)| path).collect()
+    }
+}
+
+/// A standalone spawn in X, from before its inputs are placed until its
+/// staging is dropped (after its process, the check after it and the
+/// relinking of its outputs).
+pub(super) struct RunningSpawn(u64);
+
+impl RunningSpawn {
+    pub(super) fn enter() -> Self {
+        RunningSpawn(generations().start())
+    }
+}
+
+impl Drop for RunningSpawn {
+    fn drop(&mut self) {
+        generations().running.remove(&self.0);
+    }
+}
+
+/// The placement at `target` was just swapped out to `leftover`: kept, and
+/// the earlier leftovers of `target` that no running spawn can still be in
+/// — every spawn running now started after they were retired — removed.
+/// So a tool that dirties its own runfiles directory on every run (Python's
+/// `__pycache__`) leaves at most the placements that spawns still running
+/// may use, plus the newest, instead of one per run until the end of the
+/// command.
+fn retire(target: &Path, leftover: PathBuf) {
+    let gone = generations().retire(target, leftover);
+    for path in gone {
+        let _ = crate::output_base::remove_tree(&path);
+    }
+}
+
+/// Forget the leftovers of the last command (its temporaries are gone).
+fn forget_leftovers() {
+    generations().leftovers.clear();
+}
+
+/// Rename `temporary` over `target`; a directory at `target` is swapped
+/// out (never followed) and kept while a spawn may use it ([`retire`]).
 fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
     let renamed = match fs::rename(temporary, target) {
         Ok(()) => Ok(()),
@@ -2259,10 +2356,11 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
                 // the end of the execution phase, crate::execroot::finish,
                 // or swept by the next command): a spawn whose working
                 // directory or open directory is in it (`cd "$RUNFILES"`, a
-                // walk) keeps its entries to the end (review SHOULD-FIX 2).
-                // Its files are links of store files, which the collection
-                // keeps while they have other links (it removes a blob of
-                // one link only).
+                // walk) keeps its entries to the end (review SHOULD-FIX 2)
+                // — until no spawn that started before it was retired runs
+                // any more ([`retire`]). Its files are links of store files,
+                // which the collection keeps while they have other links (it
+                // removes a blob of one link only).
                 match rustix::fs::renameat_with(
                     rustix::fs::CWD,
                     temporary,
@@ -2270,10 +2368,15 @@ fn replace(temporary: &Path, target: &Path) -> Result<(), String> {
                     target,
                     rustix::fs::RenameFlags::EXCHANGE,
                 ) {
-                    Ok(()) => Ok(()),
+                    Ok(()) => {
+                        retire(target, temporary.to_path_buf());
+                        Ok(())
+                    }
                     Err(_) => {
                         let aside = temporary.with_extension("old");
-                        fs::rename(target, &aside).and_then(|()| fs::rename(temporary, target))
+                        fs::rename(target, &aside)
+                            .and_then(|()| fs::rename(temporary, target))
+                            .inspect(|()| retire(target, aside))
                     }
                 }
             }
@@ -2600,6 +2703,74 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
     }
 
+    /// P11 NIT: a placement swapped out stays while a spawn that started
+    /// before it was retired runs (its working directory may be there);
+    /// re-placing the path again removes the leftovers no running spawn can
+    /// be in, never the newest one.
+    #[test]
+    fn leftover_placements_are_kept_while_a_spawn_may_use_them() {
+        let mut generations = Generations {
+            next: 0,
+            running: BTreeSet::new(),
+            leftovers: BTreeMap::new(),
+        };
+        let target = Path::new("/x/bazel-out/k8/bin/tool.runfiles");
+        let leftover = |n: u32| PathBuf::from(format!("/x/.tmp/runfiles-{n}"));
+        // A spawn started before two re-placements: both kept.
+        let early = generations.start();
+        assert!(generations.retire(target, leftover(1)).is_empty());
+        assert!(generations.retire(target, leftover(2)).is_empty());
+        generations.running.remove(&early);
+        // A spawn started after them: the next re-placement removes both;
+        // the one retired while it runs is kept.
+        let late = generations.start();
+        assert_eq!(
+            generations.retire(target, leftover(3)),
+            vec![leftover(1), leftover(2)]
+        );
+        assert!(generations.retire(target, leftover(4)).is_empty());
+        // Another path's leftovers are its own.
+        let other = Path::new("/x/bazel-out/k8/bin/other.runfiles");
+        assert!(generations.retire(other, leftover(9)).is_empty());
+        generations.running.remove(&late);
+        // None runs: every earlier leftover goes, the newest stays.
+        assert_eq!(
+            generations.retire(target, leftover(5)),
+            vec![leftover(3), leftover(4)]
+        );
+        assert_eq!(generations.leftovers[target], vec![(7, leftover(5))]);
+        assert_eq!(generations.leftovers[other], vec![(6, leftover(9))]);
+    }
+
+    /// Through [`replace`]: leftovers kept while this test's spawn, started
+    /// before them, runs; removed at the next re-placement of the path
+    /// after it ended.
+    #[test]
+    fn a_path_placed_again_drops_its_unused_leftovers() {
+        let temp = temp();
+        let target = temp.path().join("x/tool.runfiles");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("v0"), "").unwrap();
+        let place = |n: usize| -> PathBuf {
+            let new = temp.path().join(format!("tmp/runfiles-{n}"));
+            fs::create_dir_all(&new).unwrap();
+            fs::write(new.join(format!("v{n}")), "").unwrap();
+            replace(&new, &target).unwrap();
+            new
+        };
+        let spawn = RunningSpawn::enter();
+        let first = place(1);
+        let second = place(2);
+        assert!(first.join("v0").exists() && second.join("v1").exists());
+        drop(spawn);
+        let third = place(3);
+        // (Kept instead if another test's spawn started before still runs.)
+        if generations().running.is_empty() {
+            assert!(!first.exists() && !second.exists());
+        }
+        assert!(third.join("v2").exists() && target.join("v3").exists());
+    }
+
     /// A runfiles directory is kept only when it holds exactly the wanted
     /// links (with their texts), empty files and the directories above.
     #[test]
@@ -2688,7 +2859,7 @@ mod tests {
             assert!(placed.still_in_place_at(&target, later));
             assert_eq!(
                 placed.settled.load(Ordering::Acquire),
-                cfg!(target_os = "linux")
+                local_clock_device(placed.device, &target)
             );
         }
         (target, cas, placed)
@@ -2742,15 +2913,17 @@ mod tests {
     /// after the process, which removes its damaged store file.
     #[test]
     fn placed_trees_are_checked_by_their_directories_and_after_by_their_files() {
-        // Linux: a placement whose directories are settled is checked by
-        // its directories alone; macOS stamps no local clock
-        // (reuse::local_clock_path), so its placements never settle and
-        // every check reads the files too.
-        let settles = cfg!(target_os = "linux");
-        // Unchanged: taken again (settled on Linux by the check the racy
-        // margin after its record, placed_tree), nothing modified.
+        // A placement whose directories are settled is checked by its
+        // directories alone where the filesystem is stamped by this host's
+        // clock (local_clock_device: Linux, not on a network or FUSE
+        // filesystem); elsewhere (macOS: reuse::local_clock_path) its
+        // placements never settle and every check reads the files too.
+        // Unchanged: taken again (settled where the clock is local, by the
+        // check the racy margin after its record, placed_tree), nothing
+        // modified.
         let mut temps = vec![temp()];
         let (target, _, placed) = placed_tree(temps[0].path(), true);
+        let settles = local_clock_device(placed.device, &target);
         assert_eq!(placed.settled.load(Ordering::Acquire), settles);
         assert!(placed.still_in_place(&target));
         assert!(placed.modifications(&target).is_empty());
