@@ -18,7 +18,7 @@
 //! input, a symlink whose text is not the tree file's path, a hardlink
 //! whose state changed — and keeps the rest; staging then creates what is
 //! missing and re-checks every kept input exactly as it checks a new one
-//! (crate::action `stage_tree_link`, `stage_file`). The process sees the
+//! (crate::action `stage_tree_link`, `stage_blob`). The process sees the
 //! same files at the same paths (the same inodes, link texts, modes and
 //! directory modes) as in a fresh root; what differs is only the change
 //! times of the kept links and directories, as in genuine's reused
@@ -365,7 +365,7 @@ pub(super) fn enabled(cache_root: &Path) -> bool {
 }
 
 /// Whether a scheduler is executing a graph on `cache_root`.
-fn in_scope(cache_root: &Path) -> bool {
+pub(super) fn in_scope(cache_root: &Path) -> bool {
     scopes()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -431,27 +431,12 @@ impl Drop for StashScope {
                 .collect()
         };
         let mut clock = std::time::Instant::now();
-        let threads = removed.len().min(
-            std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(8),
+        // The stashes and what the trash still holds of this cache, on up
+        // to eight threads (crate::action::trash).
+        super::trash::drain(
+            &self.0,
+            removed.into_iter().map(|stash| stash.work).collect(),
         );
-        if threads <= 1 {
-            for stash in removed {
-                let _ = remove_directory(&stash.work);
-            }
-        } else {
-            let chunk = removed.len().div_ceil(threads);
-            std::thread::scope(|scope| {
-                for group in removed.chunks(chunk) {
-                    scope.spawn(move || {
-                        for stash in group {
-                            let _ = remove_directory(&stash.work);
-                        }
-                    });
-                }
-            });
-        }
         staging_part(PART_REMOVE, &mut clock);
         release_cache_work(&self.0);
     }
@@ -676,11 +661,16 @@ pub(super) fn reconcile(
     let mut placed = stash.placed;
     let mut kept = Kept::default();
     let directory = open_directory_at(None, execroot)?;
+    let work = stash
+        .work
+        .parent()
+        .ok_or_else(|| io::Error::other("a work directory without a parent"))?;
     let context = Context {
         wanted: &wanted,
         needed: &needed,
         mode,
         recorded: &stash.recorded,
+        work,
     };
     let trusted = context.unchanged(Path::new(""), &rustix::fs::fstat(&directory)?);
     let since = std::time::Instant::now();
@@ -704,6 +694,9 @@ struct Context<'a> {
     needed: &'a FxHashSet<PathBuf>,
     mode: u32,
     recorded: &'a Recorded,
+    /// The cache's work directory (`<cache>/work`): subtrees no input
+    /// needs go to its trash (crate::action::trash).
+    work: &'a Path,
 }
 
 impl Context<'_> {
@@ -802,7 +795,7 @@ impl At<'_> {
 /// very link or inode — its recorded listing stands for reading it, a kept
 /// link's text is not read again and a kept file is not inspected here
 /// (staging inspects its store file, the same inode, crate::action
-/// `stage_file`); subdirectories are inspected by path.
+/// `stage_blob`); subdirectories are inspected by path.
 fn reconcile_directory(
     root: &std::os::fd::OwnedFd,
     absolute: &Path,
@@ -822,6 +815,7 @@ fn reconcile_directory(
         relative,
         opened: None,
     };
+    let since = std::time::Instant::now();
     let entries = match trusted
         .then(|| context.recorded.listings.get(relative))
         .flatten()
@@ -830,8 +824,13 @@ fn reconcile_directory(
             LISTED.fetch_add(1, Ordering::Relaxed);
             listing.clone()
         }
-        None => context.read(at.fd()?)?,
+        None => {
+            let read = context.read(at.fd()?)?;
+            super::sandbox_prof::add(super::sandbox_prof::REC_LIST, since);
+            read
+        }
     };
+    super::sandbox_prof::count(super::sandbox_prof::REC_ENTRIES, entries.len() as u64);
     for (name, kind) in entries {
         let path = relative.join(&name);
         // The listing's type, else a stat's.
@@ -846,7 +845,9 @@ fn reconcile_directory(
                 if target == *wanted =>
             {
                 let same = trusted || {
+                    let since = std::time::Instant::now();
                     let text = readlinkat(at.fd()?, &name, Vec::new())?;
+                    super::sandbox_prof::add(super::sandbox_prof::REC_VERIFY, since);
                     text.as_bytes() == wanted.as_os_str().as_bytes()
                 };
                 same.then_some(Placed::TreeLink(target))
@@ -856,18 +857,24 @@ fn reconcile_directory(
                 Some(Placed::Blob { blob, state }),
                 Some(Wanted::Blob(wanted)),
             ) if blob == *wanted
-                && (trusted
-                    || stat_matches(
+                && (trusted || {
+                    let since = std::time::Instant::now();
+                    let matches = stat_matches(
                         Some(&statat(at.fd()?, &name, AtFlags::SYMLINK_NOFOLLOW)?),
                         &state,
-                    )) =>
+                    );
+                    super::sandbox_prof::add(super::sandbox_prof::REC_VERIFY, since);
+                    matches
+                }) =>
             {
                 Some(Placed::Blob { blob, state })
             }
             (FileType::Directory, _, _) if context.needed.contains(&path) => {
                 // Inspected without following a link: its type, mode and
                 // change time.
+                let since = std::time::Instant::now();
                 let stat = statat(at.base(), at.name(&name), AtFlags::SYMLINK_NOFOLLOW)?;
+                super::sandbox_prof::add(super::sandbox_prof::REC_SUBSTAT, since);
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory
                     && crate::platform::stat_mode(&stat) & 0o7777 == context.mode
                 {
@@ -882,12 +889,16 @@ fn reconcile_directory(
                         kept,
                     )?;
                 } else {
-                    remove_directory(&absolute.join(&name))?;
+                    let since = std::time::Instant::now();
+                    super::trash::delete_tree(&absolute.join(&name), context.work)?;
+                    super::sandbox_prof::add(super::sandbox_prof::REC_RMDIR, since);
                 }
                 continue;
             }
             (FileType::Directory, _, _) => {
-                remove_directory(&absolute.join(&name))?;
+                let since = std::time::Instant::now();
+                super::trash::delete_tree(&absolute.join(&name), context.work)?;
+                super::sandbox_prof::add(super::sandbox_prof::REC_RMDIR, since);
                 continue;
             }
             _ => None,
@@ -898,7 +909,9 @@ fn reconcile_directory(
             }
             None => {
                 COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                let since = std::time::Instant::now();
                 unlinkat(at.base(), at.name(&name), AtFlags::empty())?;
+                super::sandbox_prof::add(super::sandbox_prof::REC_UNLINK, since);
             }
         }
     }

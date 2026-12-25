@@ -215,6 +215,18 @@ pub fn seal_if_spawned(path: &Path, before: Option<u64>) -> io::Result<()> {
     seal(path)
 }
 
+/// Whether [`seal_if_spawned`] after `before` seals (a process start may
+/// have overlapped the write since).
+pub fn spawned_since(before: Option<u64>) -> bool {
+    match before {
+        None => true,
+        Some(before) => {
+            SPAWNS_IN_FLIGHT.load(Ordering::SeqCst) != 0
+                || SPAWN_EPOCH.load(Ordering::SeqCst) != before
+        }
+    }
+}
+
 /// Replace the regular file at `path` (written without the lock, e.g. by a
 /// network download) by a fresh inode with the same bytes and mode, written
 /// under the exclusive lock. Descriptors of the old inode that children may

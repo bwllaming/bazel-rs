@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(in crate::action) const NAMES: [&str; 21] = [
+pub(in crate::action) const NAMES: [&str; 29] = [
     "ensure_kept",
     "ensure_new",
     "blob_hash",
@@ -31,6 +31,14 @@ pub(in crate::action) const NAMES: [&str; 21] = [
     "remove_fresh",
     "reconcile_walk",
     "outputs_prepare",
+    "rec_list",
+    "rec_substat",
+    "rec_verify",
+    "rec_unlink",
+    "rec_rmdir",
+    "rec_entries",
+    "take",
+    "seal",
 ];
 pub(in crate::action) const ENSURE_KEPT: usize = 0;
 pub(in crate::action) const ENSURE_NEW: usize = 1;
@@ -53,6 +61,14 @@ pub(in crate::action) const CHECK_BLOBS_REMOVED: usize = 17;
 pub(in crate::action) const REMOVE_FRESH: usize = 18;
 pub(in crate::action) const RECONCILE_WALK: usize = 19;
 pub(in crate::action) const OUTPUTS_PREPARE: usize = 20;
+pub(in crate::action) const REC_LIST: usize = 21;
+pub(in crate::action) const REC_SUBSTAT: usize = 22;
+pub(in crate::action) const REC_VERIFY: usize = 23;
+pub(in crate::action) const REC_UNLINK: usize = 24;
+pub(in crate::action) const REC_RMDIR: usize = 25;
+pub(in crate::action) const REC_ENTRIES: usize = 26;
+pub(in crate::action) const TAKE: usize = 27;
+pub(in crate::action) const SEAL: usize = 28;
 
 pub(in crate::action) static MICROS: [AtomicU64; NAMES.len()] =
     [const { AtomicU64::new(0) }; NAMES.len()];
@@ -94,6 +110,23 @@ pub(in crate::action) fn count(slot: usize, calls: u64) {
     if enabled() {
         CALLS[slot].fetch_add(calls, Ordering::Relaxed);
     }
+}
+
+/// A thread's per-spawn parts ([`take_spawn`]).
+pub(in crate::action) type Parts = [u64; NAMES.len()];
+
+/// This thread's parts since [`spawn_reset`], taken.
+pub(in crate::action) fn take_spawn() -> Parts {
+    SPAWN.with(|spawn| std::mem::take(&mut *spawn.borrow_mut()))
+}
+
+/// Adds `parts` (another thread's, [`take_spawn`]) to this thread's.
+pub(in crate::action) fn merge_spawn(parts: Parts) {
+    SPAWN.with(|spawn| {
+        for (sum, part) in spawn.borrow_mut().iter_mut().zip(parts) {
+            *sum += part;
+        }
+    });
 }
 
 /// Starts this thread's per-spawn accounting.

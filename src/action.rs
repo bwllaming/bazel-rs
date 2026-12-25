@@ -1221,7 +1221,8 @@ impl Drop for WorkDir {
     fn drop(&mut self) {
         let mut clock = std::time::Instant::now();
         let since = clock;
-        let _ = remove_directory(&self.0);
+        // In the background while a scheduler runs (trash).
+        let _ = trash::delete_work(&self.0);
         sandbox_prof::add(sandbox_prof::REMOVE_FRESH, since);
         staging_part(PART_REMOVE, &mut clock);
     }
@@ -5379,6 +5380,10 @@ fn mapped_spawn(
 }
 
 fn ensure_directory(path: &Path) -> Result<(), String> {
+    // Below the execution root being staged: through open directories.
+    if let Some(ensured) = root_dirs::ensure(path) {
+        return ensured;
+    }
     if ENSURED_DIRECTORIES.with(|ensured| {
         ensured
             .borrow()
@@ -5559,20 +5564,52 @@ fn store_metadata(path: &Path) -> io::Result<fs::Metadata> {
 /// find again (a C++ compile staged thousands of headers into a few
 /// hundred directories: three syscalls each on an overlay filesystem whose
 /// path lookups serialize across threads).
-struct EnsuredDirectories;
+/// Entered again while active (a staging inside the spawn's preparation,
+/// which keeps the set until its outputs' directories are made: nothing
+/// else writes the execution root before the process starts), it changes
+/// nothing; the outermost one ends it.
+struct EnsuredDirectories {
+    outermost: bool,
+    /// The execution root staged through open directories meanwhile
+    /// (root_dirs), when one was given.
+    _root: Option<root_dirs::RootGuard>,
+}
 
 impl EnsuredDirectories {
+    /// [`EnsuredDirectories::enter`] for staging the execution root
+    /// `execroot` (an existing directory), whose entries are then made and
+    /// inspected through open directories (root_dirs).
+    fn enter_root(execroot: &Path) -> Self {
+        let mut ensured = Self::enter();
+        ensured._root = Some(root_dirs::enter(execroot));
+        ensured
+    }
+
     fn enter() -> Self {
-        ENSURED_DIRECTORIES.with(|ensured| *ensured.borrow_mut() = Some(FxHashSet::default()));
-        TREE_DIRECTORIES.with(|opened| *opened.borrow_mut() = Some(FxHashMap::default()));
-        EnsuredDirectories
+        let outermost = ENSURED_DIRECTORIES.with(|ensured| {
+            let mut ensured = ensured.borrow_mut();
+            let outermost = ensured.is_none();
+            if outermost {
+                *ensured = Some(FxHashSet::default());
+            }
+            outermost
+        });
+        if outermost {
+            TREE_DIRECTORIES.with(|opened| *opened.borrow_mut() = Some(FxHashMap::default()));
+        }
+        EnsuredDirectories {
+            outermost,
+            _root: None,
+        }
     }
 }
 
 impl Drop for EnsuredDirectories {
     fn drop(&mut self) {
-        ENSURED_DIRECTORIES.with(|ensured| *ensured.borrow_mut() = None);
-        TREE_DIRECTORIES.with(|opened| *opened.borrow_mut() = None);
+        if self.outermost {
+            ENSURED_DIRECTORIES.with(|ensured| *ensured.borrow_mut() = None);
+            TREE_DIRECTORIES.with(|opened| *opened.borrow_mut() = None);
+        }
     }
 }
 
@@ -5722,6 +5759,88 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.is_dir() {
         return fs::remove_dir_all(path);
     }
+    // Through open directories (P12): every entry removed relative to its
+    // directory, no path walked again for each (root_dirs: on an overlay
+    // filesystem the components of long paths contend across threads).
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = rustix::fs::openat(
+            rustix::fs::CWD,
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            },
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+    {
+        match remove_directory_at(&parent, name) {
+            // (Out of descriptors: by path below.)
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error()) => {
+            }
+            result => return result,
+        }
+    }
+    remove_directory_by_path(path)
+}
+
+/// [`remove_directory`] of the directory `name` in the open directory
+/// `parent`: made readable and writable for its owner when it is not (a
+/// sealed tree), listed completely, its files unlinked and its directories
+/// removed the same way, then removed. Symlinks are never followed.
+fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory = match openat(parent, name, flags, Mode::empty()) {
+        Err(rustix::io::Errno::ACCESS) => {
+            let mode =
+                crate::platform::stat_mode(&statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?);
+            rustix::fs::chmodat(
+                parent,
+                name,
+                Mode::from_raw_mode((mode | 0o700) & 0o7777),
+                AtFlags::empty(),
+            )?;
+            openat(parent, name, flags, Mode::empty())?
+        }
+        result => result?,
+    };
+    let mode = crate::platform::stat_mode(&rustix::fs::fstat(&directory)?);
+    if mode & 0o700 != 0o700 {
+        rustix::fs::fchmod(&directory, Mode::from_raw_mode((mode | 0o700) & 0o7777))?;
+    }
+    // Listed completely before anything in it is removed.
+    let mut entries = Vec::new();
+    for entry in rustix::fs::Dir::read_from(&directory)? {
+        let entry = entry?;
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => FileType::from_raw_mode(
+                statat(&directory, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?.st_mode,
+            ),
+            kind => kind,
+        };
+        entries.push((OsStr::from_bytes(bytes).to_os_string(), kind));
+    }
+    for (entry, kind) in entries {
+        if kind == FileType::Directory {
+            remove_directory_at(&directory, &entry)?;
+        } else {
+            unlinkat(&directory, &entry, AtFlags::empty())?;
+        }
+    }
+    drop(directory);
+    unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+/// [`remove_directory`] by paths.
+fn remove_directory_by_path(path: &Path) -> io::Result<()> {
     let mut pending = vec![path.to_path_buf()];
     // Every directory in visiting order: each after its parent.
     let mut directories = Vec::new();
@@ -5801,7 +5920,33 @@ fn hard_link(source: &Path, target: &Path) -> io::Result<()> {
             return Err(io::Error::from_raw_os_error(errno));
         }
     }
+    // A store file into the execution root being staged: through open
+    // directories (root_dirs).
+    if let Some(linked) = root_dirs::link(source, target) {
+        return linked;
+    }
     fs::hard_link(source, target)
+}
+
+/// `lstat` of `path`'s [`InodeState`], through open directories below the
+/// execution root being staged (root_dirs).
+fn staged_state(path: &Path) -> io::Result<InodeState> {
+    match root_dirs::lstat(path) {
+        Some(stat) => stat.map(|stat| stat_inode_state(&stat).0),
+        None => fs::symlink_metadata(path).map(|metadata| inode_state(&metadata)),
+    }
+}
+
+/// `symlink(text, path)`, through open directories below the execution
+/// root being staged (root_dirs).
+fn staged_symlink(text: &Path, path: &Path) -> io::Result<()> {
+    root_dirs::symlink(text, path).unwrap_or_else(|| std::os::unix::fs::symlink(text, path))
+}
+
+/// `unlink(path)`, through open directories below the execution root being
+/// staged (root_dirs).
+fn staged_unlink(path: &Path) -> io::Result<()> {
+    root_dirs::unlink(path).unwrap_or_else(|| fs::remove_file(path))
 }
 
 fn temporary(directory: &Path, stem: &str) -> PathBuf {
@@ -5810,6 +5955,81 @@ fn temporary(directory: &Path, stem: &str) -> PathBuf {
         std::process::id(),
         NEXT_WORK.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+thread_local! {
+    /// The work directory of the action this thread executes
+    /// ([`CandidateDirectory`]): new store files are written there and
+    /// linked into `cas/` once complete.
+    static CANDIDATE_DIRECTORY: std::cell::RefCell<Option<Candidates>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While alive, the store candidates this thread creates (a new blob's or
+/// distinct copy's verified bytes, before they are linked to their name in
+/// `cas/`, [`store_candidate`]) are written into the executing action's
+/// work directory instead of `cas/` itself (P12): every entry created,
+/// linked or removed in one directory takes that directory's lock, and
+/// with every job creating its candidates in the one `cas/` directory (a
+/// cold build's distinct copies, docs/HARDLINK_STAGING.md) those
+/// operations serialized (8 jobs: as slow as one). A candidate is created,
+/// verified, linked into `cas/` and unlinked again, so it changes `cas/`
+/// once instead of three times. The work directory is on the cache's
+/// filesystem (the completed entry is renamed from it into `actions/`); a
+/// candidate a killed process leaves there goes with the work directory
+/// (`sweep_work`). Only used when it is on `cas/`'s device.
+struct CandidateDirectory {
+    previous: Option<Candidates>,
+}
+
+/// This thread's candidate directory ([`CandidateDirectory`]), opened on
+/// first use.
+struct Candidates {
+    path: PathBuf,
+    fd: Option<Arc<std::os::fd::OwnedFd>>,
+}
+
+impl CandidateDirectory {
+    fn enter(work: &Path, cas: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let same_device = match (fs::symlink_metadata(work), fs::symlink_metadata(cas)) {
+            (Ok(work), Ok(cas)) => work.is_dir() && work.dev() == cas.dev(),
+            _ => false,
+        };
+        let previous = CANDIDATE_DIRECTORY.with(|directory| {
+            directory.replace(same_device.then(|| Candidates {
+                path: work.to_path_buf(),
+                fd: None,
+            }))
+        });
+        CandidateDirectory { previous }
+    }
+}
+
+impl CandidateDirectory {
+    /// This thread's candidate directory `directory` (a staging helper
+    /// takes its action thread's, [`run_file_jobs`]).
+    fn set(directory: Option<PathBuf>) -> Self {
+        let previous = CANDIDATE_DIRECTORY
+            .with(|current| current.replace(directory.map(|path| Candidates { path, fd: None })));
+        CandidateDirectory { previous }
+    }
+}
+
+impl Drop for CandidateDirectory {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CANDIDATE_DIRECTORY.with(|directory| *directory.borrow_mut() = previous);
+    }
+}
+
+/// A new temporary path for a store candidate of `cas` named after `stem`:
+/// in this thread's [`CandidateDirectory`] when one is set, else in `cas`.
+fn candidate_path(cas: &Path, stem: &str) -> PathBuf {
+    CANDIDATE_DIRECTORY.with(|directory| match directory.borrow().as_ref() {
+        Some(candidates) => temporary(&candidates.path, stem),
+        None => temporary(cas, stem),
+    })
 }
 
 /// Copy `source` to the new file `target` while hashing it; the copy must
@@ -5934,15 +6154,15 @@ fn ensure_blob_hashed(
     }
     // Workers of one process that need the same new blob create it once
     // (the others wait, then find it valid) instead of copying in parallel.
-    static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    static STRIPES: [Mutex<()>; CREATING_STRIPES] = [const { Mutex::new(()) }; CREATING_STRIPES];
     let since = std::time::Instant::now();
-    let _creating = creating(&STRIPES, input);
+    let _creating = creating(&STRIPES, input, 0);
     sandbox_prof::add(sandbox_prof::BLOB_STRIPE, since);
     if blob_valid(&blob, input)? {
         return Ok(blob);
     }
     let since = std::time::Instant::now();
-    let candidate = temporary(cas, &input.digest.hex());
+    let candidate = candidate_path(cas, &input.digest.hex());
     let linked = input.path.starts_with(root)
         && !in_repository_store(root, &input.path)
         && input.mode == blob_mode(input)
@@ -5975,10 +6195,20 @@ fn ensure_blob_hashed(
     Ok(blob)
 }
 
-/// The lock of `stripes` for `input`'s content, held while creating one of
-/// its store files.
-fn creating<'a>(stripes: &'a [Mutex<()>; 64], input: &Input) -> std::sync::MutexGuard<'a, ()> {
-    let stripe = usize::from(input.digest.0[0]) % stripes.len();
+/// The locks of the store files being created ([`creating`]): 1,024, so
+/// that creating one content's file rarely waits for another content's
+/// (64 before P12).
+const CREATING_STRIPES: usize = 1024;
+
+/// The lock of `stripes` for `input`'s content and distinct-copy
+/// `ordinal` (0: the blob), held while creating that store file.
+fn creating<'a>(
+    stripes: &'a [Mutex<()>; CREATING_STRIPES],
+    input: &Input,
+    ordinal: usize,
+) -> std::sync::MutexGuard<'a, ()> {
+    let prefix = usize::from(u16::from_le_bytes([input.digest.0[0], input.digest.0[1]]));
+    let stripe = prefix.wrapping_add(ordinal.wrapping_mul(0x9E37)) % stripes.len();
     stripes[stripe].lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -5986,6 +6216,9 @@ fn creating<'a>(stripes: &'a [Mutex<()>; 64], input: &Input) -> std::sync::Mutex
 /// (verified: the copy must hold the keyed digest), with the blob's mode.
 /// Returns the candidate's lstat.
 fn copy_candidate(source: &Path, candidate: &Path, input: &Input) -> Result<fs::Metadata, String> {
+    if input.size <= BUFFER_BYTES as u64 {
+        return copy_small_candidate(source, candidate, input);
+    }
     // An executable blob must be an inode no child can hold open for
     // writing: re-created under the exclusive spawn lock (a kernel copy,
     // `spawn_lock::seal`) only when a process start may have overlapped
@@ -5997,11 +6230,133 @@ fn copy_candidate(source: &Path, candidate: &Path, input: &Input) -> Result<fs::
         .flatten();
     copy_verified(source, candidate, input.digest)?;
     if input.executable != 0 {
+        let since = std::time::Instant::now();
+        let sealing = crate::spawn_lock::spawned_since(before);
         crate::spawn_lock::seal_if_spawned(candidate, before)
             .map_err(|e| io_error("cannot seal", candidate, e))?;
+        if sealing {
+            sandbox_prof::add(sandbox_prof::SEAL, since);
+        }
     }
     set_mode(candidate, blob_mode(input))?;
     fs::symlink_metadata(candidate).map_err(|e| io_error("cannot inspect", candidate, e))
+}
+
+/// [`copy_candidate`] of a file of at most [`BUFFER_BYTES`] (P12): read
+/// whole and verified first, then written in one go, so its write
+/// descriptor is open only for that write and a process start rarely
+/// overlaps it (`spawn_lock::seal_if_spawned`: a cold examples-frontend
+/// build sealed one in thirty copies, each waiting for the exclusive
+/// lock); a store file is read, and the candidate made, moved and
+/// inspected, through open directories (root_dirs, [`CandidateDirectory`]).
+fn copy_small_candidate(
+    source: &Path,
+    candidate: &Path,
+    input: &Input,
+) -> Result<fs::Metadata, String> {
+    let mut file = root_dirs::open_store_file(source)
+        .unwrap_or_else(|| File::open(source))
+        .map_err(|e| io_error("cannot read", source, e))?;
+    with_copy_buffer(|buffer| -> Result<fs::Metadata, String> {
+        let mut length = 0;
+        // Up to one byte past the keyed size: a longer file is a change.
+        let wanted = usize::try_from(input.size)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+            .min(buffer.len());
+        while length < wanted {
+            match file.read(&mut buffer[length..wanted]) {
+                Ok(0) => break,
+                Ok(count) => length += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(io_error("cannot read", source, error)),
+            }
+        }
+        drop(file);
+        let bytes = &buffer[..length];
+        if length as u64 != input.size || digest(bytes) != input.digest {
+            return Err(format!(
+                "input '{}' changed while it was being staged",
+                source.display()
+            ));
+        }
+        let before = (input.executable != 0)
+            .then(crate::spawn_lock::spawn_snapshot)
+            .flatten();
+        let mut output =
+            create_candidate(candidate).map_err(|e| io_error("cannot write", candidate, e))?;
+        let written = output
+            .write_all(bytes)
+            .and_then(|()| {
+                rustix::fs::fchmod(&output, rustix::fs::Mode::from_raw_mode(blob_mode(input)))
+                    .map_err(io::Error::from)
+            })
+            .and_then(|()| output.metadata());
+        drop(output);
+        let metadata = written.map_err(|e| io_error("cannot write", candidate, e))?;
+        if input.executable != 0 && crate::spawn_lock::spawned_since(before) {
+            let since = std::time::Instant::now();
+            crate::spawn_lock::seal(candidate)
+                .map_err(|e| io_error("cannot seal", candidate, e))?;
+            sandbox_prof::add(sandbox_prof::SEAL, since);
+            return fs::symlink_metadata(candidate)
+                .map_err(|e| io_error("cannot inspect", candidate, e));
+        }
+        Ok(metadata)
+    })
+}
+
+/// The new store candidate `candidate` ([`candidate_path`]) created for
+/// writing, through its open directory when it is this thread's
+/// [`CandidateDirectory`] or `cas/`.
+fn create_candidate(candidate: &Path) -> io::Result<File> {
+    match candidate_directory_of(candidate) {
+        Some((directory, name)) => rustix::fs::openat(
+            &*directory,
+            name,
+            rustix::fs::OFlags::WRONLY
+                | rustix::fs::OFlags::CREATE
+                | rustix::fs::OFlags::EXCL
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::from_raw_mode(0o644),
+        )
+        .map(File::from)
+        .map_err(io::Error::from),
+        None => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(candidate),
+    }
+}
+
+/// The open directory of the store candidate `candidate` (this thread's
+/// [`CandidateDirectory`], or `cas/`) and its name.
+fn candidate_directory_of(candidate: &Path) -> Option<(Arc<std::os::fd::OwnedFd>, &OsStr)> {
+    let (parent, name) = (candidate.parent()?, candidate.file_name()?);
+    let own = CANDIDATE_DIRECTORY.with(|directory| {
+        let mut directory = directory.borrow_mut();
+        let candidates = directory.as_mut()?;
+        if candidates.path != parent {
+            return None;
+        }
+        if candidates.fd.is_none() {
+            candidates.fd = rustix::fs::openat(
+                rustix::fs::CWD,
+                parent,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .ok()
+            .map(Arc::new);
+        }
+        candidates.fd.clone()
+    });
+    match own {
+        Some(fd) => Some((fd, name)),
+        None => root_dirs::store_of(candidate),
+    }
 }
 
 /// Run `body` with this thread's copy buffer ([`BUFFER_BYTES`], allocated
@@ -6045,15 +6400,15 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
     }
     let blob = ensure_blob(cas, input, root)?;
     // Not ensure_blob's stripes: it holds them while creating the blob.
-    static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    static STRIPES: [Mutex<()>; CREATING_STRIPES] = [const { Mutex::new(()) }; CREATING_STRIPES];
     let since = std::time::Instant::now();
-    let _creating = creating(&STRIPES, input);
+    let _creating = creating(&STRIPES, input, ordinal);
     sandbox_prof::add(sandbox_prof::COPY_STRIPE, since);
     if blob_valid(&copy, input)? {
         return Ok(copy);
     }
     let since = std::time::Instant::now();
-    let candidate = temporary(cas, &input.digest.hex());
+    let candidate = candidate_path(cas, &input.digest.hex());
     let state = match copy_candidate(&blob, &candidate, input) {
         Ok(state) => state,
         // The blob vanished since it was ensured (a concurrent collection
@@ -6092,7 +6447,7 @@ fn store_candidate(
             .map(|()| true)
             .map_err(|e| io_error("cannot store", blob, e))
     };
-    let stored = match fs::hard_link(candidate, blob) {
+    let stored = match link_candidate(candidate, blob) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match valid() {
             Ok(true) => Ok(false),
@@ -6102,15 +6457,39 @@ fn store_candidate(
         // A filesystem without hardlinks still allows a rename.
         Err(_) => rename(),
     };
-    let _ = fs::remove_file(candidate);
+    let _ = match candidate_directory_of(candidate) {
+        Some((directory, name)) => {
+            rustix::fs::unlinkat(&*directory, name, rustix::fs::AtFlags::empty())
+                .map_err(io::Error::from)
+        }
+        None => fs::remove_file(candidate),
+    };
     stored
+}
+
+/// `link(candidate, blob)` for [`store_candidate`], through the open
+/// directories of both when known (P12, root_dirs).
+fn link_candidate(candidate: &Path, blob: &Path) -> io::Result<()> {
+    if let (Some((from, from_name)), Some((to, to_name))) =
+        (candidate_directory_of(candidate), root_dirs::store_of(blob))
+    {
+        return rustix::fs::linkat(
+            &*from,
+            from_name,
+            &*to,
+            to_name,
+            rustix::fs::AtFlags::empty(),
+        )
+        .map_err(io::Error::from);
+    }
+    fs::hard_link(candidate, blob)
 }
 
 /// `blob`, which this process just created as the inode it established
 /// the content `digest` of in the state `state`, is known by its path from
 /// now on ([`remember_owned`]) when it still shows that state.
 fn remember_created(blob: &Path, state: &fs::Metadata, digest: Sha256Digest) {
-    if let Ok(metadata) = fs::symlink_metadata(blob)
+    if let Ok(metadata) = store_metadata(blob)
         && metadata.is_file()
         && file_key(&metadata, true) == file_key(state, true)
     {
@@ -6352,21 +6731,20 @@ impl<'a> DistinctInodes<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stage_file<'a>(
+/// Stage `input` as the hardlink of its store blob, or of the blob's
+/// distinct copy for the `ordinal`th distinct artifact of its content
+/// ([`DistinctInodes::ordinal`]) in this execution root.
+fn stage_blob(
     cas: &Path,
     root: &Path,
-    input: &'a Input,
+    input: &Input,
     execroot: &Path,
     destination: &Path,
-    staged: &mut Vec<StagedFile>,
-    distinct: &mut DistinctInodes<'a>,
+    ordinal: usize,
     kept: Option<&reuse::Placed>,
-) -> Result<(), String> {
+) -> Result<StagedFile, String> {
     let mut clock = std::time::Instant::now();
     let target = execroot.join(destination);
-    let ordinal = distinct.ordinal(input);
-    sandbox_prof::add(sandbox_prof::DISTINCT, clock);
     if ordinal > 0 {
         sandbox_prof::count(sandbox_prof::COPY_USED, 1);
     }
@@ -6396,7 +6774,7 @@ fn stage_file<'a>(
             && inode_state(&metadata) == *state
         {
             staging_part(PART_BLOB_ENSURE, &mut clock);
-            staged.push(StagedFile {
+            return Ok(StagedFile {
                 destination: destination.to_path_buf(),
                 blob: ensured,
                 state: *state,
@@ -6405,9 +6783,8 @@ fn stage_file<'a>(
                 tree_directory: None,
                 live: false,
             });
-            return Ok(());
         }
-        fs::remove_file(&target).map_err(|e| io_error("cannot remove", &target, e))?;
+        staged_unlink(&target).map_err(|e| io_error("cannot remove", &target, e))?;
     }
     if let Some(parent) = target.parent() {
         ensure_directory(parent)?;
@@ -6423,20 +6800,18 @@ fn stage_file<'a>(
     };
     staging_part(PART_BLOB_LINK, &mut clock);
     let since = clock;
-    let metadata =
-        fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
+    let state = staged_state(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
     sandbox_prof::add(sandbox_prof::INSPECT, since);
     staging_part(PART_BLOB_INSPECT, &mut clock);
-    staged.push(StagedFile {
+    Ok(StagedFile {
         destination: destination.to_path_buf(),
         blob,
-        state: inode_state(&metadata),
+        state,
         tree_link: None,
         ctime: (0, 0),
         tree_directory: None,
         live: false,
-    });
-    Ok(())
+    })
 }
 
 /// Stage `input`, a file of a published repository tree, as an absolute
@@ -6477,8 +6852,7 @@ fn stage_tree_link(
         }
         staging_part(PART_DIRECTORIES, &mut clock);
         let since = clock;
-        std::os::unix::fs::symlink(&input.path, &target)
-            .map_err(|e| io_error("cannot link", &target, e))?;
+        staged_symlink(&input.path, &target).map_err(|e| io_error("cannot link", &target, e))?;
         sandbox_prof::add(sandbox_prof::TREE_SYMLINK, since);
         staging_part(PART_TREE_LINK, &mut clock);
     }
@@ -6703,8 +7077,7 @@ fn stage_live_link(
         }
         staging_part(PART_DIRECTORIES, &mut clock);
         let since = clock;
-        std::os::unix::fs::symlink(&input.path, &target)
-            .map_err(|e| io_error("cannot link", &target, e))?;
+        staged_symlink(&input.path, &target).map_err(|e| io_error("cannot link", &target, e))?;
         sandbox_prof::add(sandbox_prof::LIVE, since);
         staging_part(PART_LIVE_LINK, &mut clock);
     }
@@ -6767,6 +7140,25 @@ thread_local! {
     static SPAWN_PARTS: std::cell::RefCell<[u64; 14]> = const { std::cell::RefCell::new([0; 14]) };
 }
 
+/// This thread's per-spawn profile ([`SPAWN_PARTS`], sandbox_prof's), taken
+/// (a staging helper's, [`run_file_jobs`]).
+fn take_spawn_parts() -> ([u64; 14], sandbox_prof::Parts) {
+    (
+        SPAWN_PARTS.with(|parts| std::mem::take(&mut *parts.borrow_mut())),
+        sandbox_prof::take_spawn(),
+    )
+}
+
+/// Adds a helper's [`take_spawn_parts`] to this thread's.
+fn merge_spawn_parts((staging, prof): ([u64; 14], sandbox_prof::Parts)) {
+    SPAWN_PARTS.with(|parts| {
+        for (sum, part) in parts.borrow_mut().iter_mut().zip(staging) {
+            *sum += part;
+        }
+    });
+    sandbox_prof::merge_spawn(prof);
+}
+
 /// The names of [`STAGING_PARTS`] (`PERF-STAGE spawn`).
 const STAGING_PART_NAMES: [&str; 14] = [
     "directories",
@@ -6793,9 +7185,10 @@ pub fn report_staging() {
     }
     let [calls, micros, links, blobs, live] = STAGING.each_ref().map(|n| n.load(Ordering::Relaxed));
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE staging {:.3}s calls={calls} tree_links={links} (verified before: {}) blobs={blobs} live_links={live}",
+        "PERF-STAGE staging {:.3}s calls={calls} tree_links={links} (verified before: {}) blobs={blobs} live_links={live} on_helpers={}",
         micros as f64 / 1e6,
-        TREE_VERIFIED_HITS.load(Ordering::Relaxed)
+        TREE_VERIFIED_HITS.load(Ordering::Relaxed),
+        PARALLEL_STAGINGS.load(Ordering::Relaxed)
     ));
     let [reused, kept, removed] = reuse::COUNTS.each_ref().map(|n| n.load(Ordering::Relaxed));
     let [empty, failed, refused, entries] =
@@ -6804,8 +7197,10 @@ pub fn report_staging() {
         .each_ref()
         .map(|n| n.load(Ordering::Relaxed));
     let listed = reuse::LISTED.load(Ordering::Relaxed);
+    let [subtrees, works, background, drained] =
+        trash::COUNTS.each_ref().map(|n| n.load(Ordering::Relaxed));
     crate::snapshot::diag::line_fmt(format_args!(
-        "PERF-STAGE reuse roots={reused} kept={kept} removed={removed} directories={directories} trusted={trusted} listed={listed} misses: empty={empty} reconcile={failed} put_refused={refused} put_entries={entries}"
+        "PERF-STAGE reuse roots={reused} kept={kept} removed={removed} directories={directories} trusted={trusted} listed={listed} misses: empty={empty} reconcile={failed} put_refused={refused} put_entries={entries} trash: subtrees={subtrees} work={works} background={background} drained={drained}"
     ));
     let parts = STAGING_PARTS
         .each_ref()
@@ -6911,7 +7306,7 @@ fn count_check(slot: usize, clock: &mut std::time::Instant) {
 
 /// Stage one input file at `destination`: a file of a published repository
 /// tree as a link to it ([`stage_tree_link`]), any other file as its store
-/// blob's hardlink ([`stage_file`]).
+/// blob's hardlink ([`stage_blob`]).
 #[allow(clippy::too_many_arguments)]
 fn stage_input_file<'a>(
     cas: &Path,
@@ -6924,37 +7319,312 @@ fn stage_input_file<'a>(
     kept: Option<&reuse::Kept>,
     live: Option<&[PathBuf]>,
 ) -> Result<(), String> {
+    let job = plan_input_file(
+        cas,
+        root,
+        input,
+        execroot,
+        destination,
+        distinct,
+        kept,
+        live,
+    )?;
+    staged.push(run_file_job(cas, root, input, execroot, destination, job)?);
+    Ok(())
+}
+
+/// How [`stage_input_file`] stages one file, decided in the inputs' order
+/// ([`plan_input_file`]): what depends on the order — the distinct-inode
+/// ordinal, whether a live source falls back to its blob — is settled
+/// then; the rest ([`run_file_job`]) depends on nothing but the file.
+enum FileJob<'k> {
+    /// Staged already (a live source link).
+    Staged(StagedFile),
+    /// To be staged ([`run_pending`]).
+    Pending(Pending<'k>),
+}
+
+/// The order-independent staging of one file ([`FileJob::Pending`]), with
+/// a reused root's entry at its destination.
+#[derive(Clone, Copy)]
+enum Pending<'k> {
+    /// A link to the repository tree file ([`stage_tree_link`]).
+    Tree(Option<&'k reuse::Placed>),
+    /// The store file of this distinct-inode ordinal ([`stage_blob`]).
+    Blob(usize, Option<&'k reuse::Placed>),
+}
+
+/// The order-dependent part of [`stage_input_file`]: the kept entry, the
+/// kind of staging, a live link (staged here: whether it falls back to the
+/// blob decides the ordinals after it), the ordinal.
+#[allow(clippy::too_many_arguments)]
+fn plan_input_file<'a, 'k>(
+    _cas: &Path,
+    root: &Path,
+    input: &'a Input,
+    execroot: &Path,
+    destination: &Path,
+    distinct: &mut DistinctInodes<'a>,
+    kept: Option<&'k reuse::Kept>,
+    live: Option<&[PathBuf]>,
+) -> Result<FileJob<'k>, String> {
     let since = std::time::Instant::now();
     let mut kept = kept.and_then(|kept| kept.get(destination));
     sandbox_prof::add(sandbox_prof::KEPT_LOOKUP, since);
     if repository_tree_file(root, &input.path) {
         STAGING[2].fetch_add(1, Ordering::Relaxed);
-        stage_tree_link(input, execroot, destination, staged, kept)
-    } else {
-        if live.is_some_and(|excluded| live_link_allowed(root, input, excluded)) {
-            if stage_live_link(input, execroot, destination, staged, kept)? {
-                STAGING[4].fetch_add(1, Ordering::Relaxed);
-                return Ok(());
+        return Ok(FileJob::Pending(Pending::Tree(kept)));
+    }
+    if live.is_some_and(|excluded| live_link_allowed(root, input, excluded)) {
+        let mut staged = Vec::with_capacity(1);
+        if stage_live_link(input, execroot, destination, &mut staged, kept)? {
+            STAGING[4].fetch_add(1, Ordering::Relaxed);
+            return Ok(FileJob::Staged(
+                staged.pop().expect("a live link was staged"),
+            ));
+        }
+        // The blob instead: a reused root's live link goes.
+        if let Some(reuse::Placed::TreeLink(_)) = kept {
+            let target = execroot.join(destination);
+            staged_unlink(&target).map_err(|e| io_error("cannot remove", &target, e))?;
+            kept = None;
+        }
+    }
+    STAGING[3].fetch_add(1, Ordering::Relaxed);
+    let clock = std::time::Instant::now();
+    let ordinal = distinct.ordinal(input);
+    sandbox_prof::add(sandbox_prof::DISTINCT, clock);
+    Ok(FileJob::Pending(Pending::Blob(ordinal, kept)))
+}
+
+/// The rest of [`stage_input_file`] after [`plan_input_file`].
+fn run_file_job(
+    cas: &Path,
+    root: &Path,
+    input: &Input,
+    execroot: &Path,
+    destination: &Path,
+    job: FileJob<'_>,
+) -> Result<StagedFile, String> {
+    match job {
+        FileJob::Staged(staged) => Ok(staged),
+        FileJob::Pending(pending) => run_pending(cas, root, input, execroot, destination, pending),
+    }
+}
+
+/// Stage one file as `pending` says.
+fn run_pending(
+    cas: &Path,
+    root: &Path,
+    input: &Input,
+    execroot: &Path,
+    destination: &Path,
+    pending: Pending<'_>,
+) -> Result<StagedFile, String> {
+    match pending {
+        Pending::Tree(kept) => {
+            let mut staged = Vec::with_capacity(1);
+            stage_tree_link(input, execroot, destination, &mut staged, kept)?;
+            Ok(staged.pop().expect("a tree link was staged"))
+        }
+        Pending::Blob(ordinal, kept) => {
+            stage_blob(cas, root, input, execroot, destination, ordinal, kept)
+        }
+    }
+}
+
+/// Stagings run on helpers too ([`run_file_jobs`]; `PERF-STAGE staging`).
+static PARALLEL_STAGINGS: AtomicU64 = AtomicU64::new(0);
+
+/// The files of an execution root from which its staging runs on more
+/// than one thread ([`run_file_jobs`]), per thread.
+const STAGING_FILES_PER_THREAD: usize = 1000;
+/// Threads at most for one staging, the calling thread included.
+const STAGING_THREADS: usize = 8;
+/// Files at least in one unit of a staging's work on helpers
+/// ([`run_file_jobs`]), whole directories.
+const STAGING_UNIT: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: [`STAGING_FILES_PER_THREAD`] for stagings on this thread.
+    static STAGING_FILES_PER_THREAD_TEST: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The helpers wanted for staging `files` files: one more thread per
+/// [`STAGING_FILES_PER_THREAD`], up to [`STAGING_THREADS`] in all;
+/// `BAZEL_RS_PARALLEL_STAGING=0` stages on the calling thread alone.
+fn staging_helpers(files: usize) -> usize {
+    static OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        // snapshot-unrecorded: an execution switch; what an action sees is the same either way.
+        std::env::var_os("BAZEL_RS_PARALLEL_STAGING").is_some_and(|value| value == "0")
+    });
+    if *OFF {
+        return 0;
+    }
+    #[cfg(test)]
+    let per_thread = STAGING_FILES_PER_THREAD_TEST
+        .with(std::cell::Cell::get)
+        .unwrap_or(STAGING_FILES_PER_THREAD);
+    #[cfg(not(test))]
+    let per_thread = STAGING_FILES_PER_THREAD;
+    (files / per_thread.max(1))
+        .min(STAGING_THREADS)
+        .min(available_cores())
+        .saturating_sub(1)
+}
+
+/// The files staging `inputs` places (tree and source directory files
+/// included).
+fn staged_file_count(inputs: &BTreeMap<PathBuf, Staged>) -> usize {
+    inputs
+        .values()
+        .map(|input| match input {
+            Staged::File(_) => 1,
+            Staged::Tree(tree) => tree.files.len(),
+            Staged::SourceDirectory(directory) => directory.files.len(),
+            Staged::Symlink(_) => 0,
+        })
+        .sum()
+}
+
+/// Stage the planned `jobs` (in the inputs' order) on the calling thread
+/// and the `taken` helpers (P12: a large spawn's thousands of links and
+/// distinct copies each wait on the filesystem; the next.js build of
+/// examples-frontend stages 18,000 files). Each thread takes the next
+/// contiguous run of jobs (mostly files of the same directories), sets up
+/// what a staging thread has (its directories' set, its tree directories,
+/// the action's candidate directory) and stages them exactly as a
+/// sequential staging would: the ordinals and fallbacks were decided in
+/// order ([`plan_input_file`]), what remains depends on each file alone.
+/// The staged files come back in the jobs' order; the first failing job's
+/// error is returned (after an error no further runs are started).
+fn run_file_jobs(
+    cas: &Path,
+    root: &Path,
+    execroot: &Path,
+    jobs: Vec<(&Input, PathBuf, FileJob<'_>)>,
+    taken: &TakenHelpers<'_>,
+) -> Result<Vec<StagedFile>, String> {
+    let mut results: Vec<Option<Result<StagedFile, String>>> = Vec::with_capacity(jobs.len());
+    let mut work: Vec<(&Input, PathBuf, Option<Pending<'_>>)> = Vec::with_capacity(jobs.len());
+    for (input, destination, job) in jobs {
+        match job {
+            FileJob::Staged(staged) => {
+                results.push(Some(Ok(staged)));
+                work.push((input, destination, None));
             }
-            // The blob instead: a reused root's live link goes.
-            if let Some(reuse::Placed::TreeLink(_)) = kept {
-                let target = execroot.join(destination);
-                fs::remove_file(&target).map_err(|e| io_error("cannot remove", &target, e))?;
-                kept = None;
+            FileJob::Pending(pending) => {
+                results.push(None);
+                work.push((input, destination, Some(pending)));
             }
         }
-        STAGING[3].fetch_add(1, Ordering::Relaxed);
-        stage_file(
-            cas,
-            root,
-            input,
-            execroot,
-            destination,
-            staged,
-            distinct,
-            kept,
-        )
     }
+    // Units of whole directories: the jobs of one parent directory (one
+    // run in the inputs' order) go to one thread, consecutive small ones
+    // together, so that two threads rarely make entries in one directory
+    // (each entry made takes its directory's lock: splitting a directory's
+    // thousands of files between threads made every link slower).
+    let mut units: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0;
+    for at in 1..=work.len() {
+        let boundary = at == work.len()
+            || (at - start >= STAGING_UNIT && work[at].1.parent() != work[at - 1].1.parent());
+        if boundary {
+            units.push(start..at);
+            start = at;
+        }
+    }
+    let runs = units.len();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let candidates = CANDIDATE_DIRECTORY.with(|directory| {
+        directory
+            .borrow()
+            .as_ref()
+            .map(|candidates| candidates.path.clone())
+    });
+    let helper_number = std::sync::atomic::AtomicUsize::new(0);
+    let stage = |helper: bool| {
+        let _ensured = helper.then(|| EnsuredDirectories::enter_root(execroot));
+        // Each helper writes its candidates into a directory of its own in
+        // the work directory: entries made and removed in one directory
+        // serialize (CandidateDirectory).
+        let _candidates = helper.then(|| {
+            let own = candidates.as_ref().and_then(|work| {
+                let own = work.join(format!(
+                    ".candidates-{}",
+                    helper_number.fetch_add(1, Ordering::Relaxed)
+                ));
+                (fs::create_dir(&own).is_ok() || own.is_dir()).then_some(own)
+            });
+            CandidateDirectory::set(own.or_else(|| candidates.clone()))
+        });
+        let mut done = Vec::new();
+        while !failed.load(Ordering::Relaxed) {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= runs {
+                break;
+            }
+            for at in units[index].clone() {
+                let (input, destination, Some(pending)) = &work[at] else {
+                    continue;
+                };
+                let result = run_pending(cas, root, input, execroot, destination, *pending);
+                let error = result.is_err();
+                done.push((at, result));
+                if error {
+                    failed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        (done, helper.then(take_spawn_parts))
+    };
+    std::thread::scope(|scope| {
+        // A helper that cannot be started leaves its share to the others.
+        let helpers: Vec<_> = (0..taken.count.get())
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || stage(true))
+                    .ok()
+            })
+            .collect();
+        taken.give_back(taken.count.get() - helpers.len());
+        let (mut done, _) = stage(false);
+        for helper in helpers {
+            let joined = helper.join();
+            taken.give_back(1);
+            match joined {
+                Ok((more, parts)) => {
+                    done.extend(more);
+                    if let Some(parts) = parts {
+                        merge_spawn_parts(parts);
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        for (at, result) in done {
+            results[at] = Some(result);
+        }
+    });
+    // The first error in the jobs' order, else every file.
+    if let Some(error) = results
+        .iter_mut()
+        .find_map(|result| result.take_if(|result| result.is_err()))
+    {
+        return Err(error.err().expect("an error"));
+    }
+    Ok(results
+        .into_iter()
+        .map(|result| {
+            result
+                .expect("every job ran")
+                .expect("errors were returned above")
+        })
+        .collect())
 }
 
 /// Stage every input: files of published repository trees as links to
@@ -7093,26 +7763,60 @@ fn stage_inputs_untimed(
     (link_source_directories, sandboxed_trees): (bool, bool),
     live_sources: Option<&[PathBuf]>,
 ) -> Result<Staging, String> {
-    let _ensured = EnsuredDirectories::enter();
+    let _ensured = EnsuredDirectories::enter_root(execroot);
+    // A large staging runs its files on helpers too (run_file_jobs): they
+    // are planned here, in order, and staged after the walk.
+    let wanted = staging_helpers(staged_file_count(inputs));
+    let taken = TakenHelpers {
+        budget: helper_budget(),
+        count: std::cell::Cell::new(if wanted == 0 {
+            0
+        } else {
+            helper_budget().take(wanted)
+        }),
+    };
+    let deferred = taken.count.get() > 0;
+    if deferred {
+        PARALLEL_STAGINGS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut staged = Vec::new();
+    let mut jobs = Vec::new();
     let mut distinct = DistinctInodes::default();
+    let mut stage_one = |input, destination: &Path, live| -> Result<(), String> {
+        if deferred {
+            let job = plan_input_file(
+                cas,
+                root,
+                input,
+                execroot,
+                destination,
+                &mut distinct,
+                kept,
+                live,
+            )?;
+            jobs.push((input, destination.to_path_buf(), job));
+            Ok(())
+        } else {
+            stage_input_file(
+                cas,
+                root,
+                input,
+                execroot,
+                destination,
+                &mut staged,
+                &mut distinct,
+                kept,
+                live,
+            )
+        }
+    };
     for (name, input) in inputs {
         match input {
             Staged::File(input) => {
                 let since = std::time::Instant::now();
                 materialize(cas, root, &input.path)?;
                 sandbox_prof::add(sandbox_prof::MATERIALIZE, since);
-                stage_input_file(
-                    cas,
-                    root,
-                    input,
-                    execroot,
-                    name,
-                    &mut staged,
-                    &mut distinct,
-                    kept,
-                    live_sources,
-                )?
+                stage_one(input, name, live_sources)?;
             }
             Staged::Tree(tree) if sandboxed_trees && tree.files.is_empty() => {
                 stage_sandboxed_tree(&execroot.join(name), tree)?;
@@ -7127,18 +7831,7 @@ fn stage_inputs_untimed(
                     }
                 }
                 for (file, input) in &tree.files {
-                    let destination = name.join(file);
-                    stage_input_file(
-                        cas,
-                        root,
-                        input,
-                        execroot,
-                        &destination,
-                        &mut staged,
-                        &mut distinct,
-                        kept,
-                        live_sources,
-                    )?;
+                    stage_one(input, &name.join(file), live_sources)?;
                 }
             }
             Staged::SourceDirectory(directory) if link_source_directories => {
@@ -7146,7 +7839,7 @@ fn stage_inputs_untimed(
                 if let Some(parent) = path.parent() {
                     ensure_directory(parent)?;
                 }
-                std::os::unix::fs::symlink(&directory.root, &path)
+                staged_symlink(&directory.root, &path)
                     .map_err(|e| io_error("cannot create symbolic link", &path, e))?;
             }
             Staged::SourceDirectory(directory) => {
@@ -7160,21 +7853,11 @@ fn stage_inputs_untimed(
                     // execroot shows the source directory (regular files
                     // and its links; tests/source_directories.rs
                     // `view_local`), not links to each file.
-                    stage_input_file(
-                        cas,
-                        root,
-                        input,
-                        execroot,
-                        &destination,
-                        &mut staged,
-                        &mut distinct,
-                        kept,
-                        None,
-                    )?;
+                    stage_one(input, &destination, None)?;
                 }
                 for (link, target) in &directory.dangling {
                     let path = execroot.join(name).join(link);
-                    std::os::unix::fs::symlink(target, &path)
+                    staged_symlink(target, &path)
                         .map_err(|e| io_error("cannot create symbolic link", &path, e))?;
                 }
             }
@@ -7186,11 +7869,15 @@ fn stage_inputs_untimed(
                 if let Some(parent) = path.parent() {
                     ensure_directory(parent)?;
                 }
-                std::os::unix::fs::symlink(text, &path)
+                staged_symlink(text, &path)
                     .map_err(|e| io_error("cannot create symbolic link", &path, e))?;
             }
         }
     }
+    if deferred {
+        staged = run_file_jobs(cas, root, execroot, jobs, &taken)?;
+    }
+    drop(taken);
     // Every repository staged as tree links by its canonical name beside
     // the trees, as genuine's `<output_base>/external/<name>` is beside a
     // repository file's resolved path (docs/REPOSITORY_SIBLING_NAMES.md).
@@ -8610,14 +9297,15 @@ fn work_owner_file(work: &Path, pid: u32) -> PathBuf {
 }
 
 /// The process whose work directory `name` is (`{key}-{pid}-{n}`,
-/// [`fresh_work`], the key a SHA-256 in hex), or `None` for any other name.
+/// [`fresh_work`], the key a SHA-256 in hex; or a tree it moved to the
+/// trash, `trash-{pid}-{n}`, crate::action::trash), or `None` for any other
+/// name.
 fn work_owner(name: &OsStr) -> Option<u32> {
     let name = name.to_str()?;
     let mut parts = name.split('-');
     let (key, pid, n) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some()
-        || key.len() != 64
-        || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !(key == "trash" || key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
         || n.is_empty()
         || !n.bytes().all(|byte| byte.is_ascii_digit())
     {
@@ -10571,7 +11259,16 @@ fn execute_with_remote_inner(
     SPAWN_PARTS.with(|parts| *parts.borrow_mut() = [0; 14]);
     let spawn_clock = std::time::Instant::now();
     let mut spawn_kept = 0usize;
-    if reusable && let Some(stash) = reuse::take(cache_root, &action.extra.mnemonic, &action.id) {
+    let take_since = std::time::Instant::now();
+    let taken_stash = if reusable {
+        reuse::take(cache_root, &action.extra.mnemonic, &action.id)
+    } else {
+        None
+    };
+    if reusable {
+        sandbox_prof::add(sandbox_prof::TAKE, take_since);
+    }
+    if let Some(stash) = taken_stash {
         let mut clock = std::time::Instant::now();
         let stashed = stash.work.clone();
         let stashed_execroot = stashed.join("execroot");
@@ -10612,6 +11309,17 @@ fn execute_with_remote_inner(
         (None, Some(local)) => local.x.clone(),
         (None, None) => work.0.join("execroot"),
     };
+    // New store files are written into the work directory, then linked
+    // into `cas/` (CandidateDirectory).
+    let _candidates = CandidateDirectory::enter(&work.0, cas);
+    // A per-action root's directories, made or found real by staging, stay
+    // so until the process starts: its outputs' directories are made
+    // without inspecting them again (EnsuredDirectories).
+    // Its entries are made and inspected through open directories
+    // (root_dirs) until then.
+    let ensured = local
+        .is_none()
+        .then(|| EnsuredDirectories::enter_root(&execroot));
     let staged = if let Some(staging) = local_staging {
         staging
     } else if process && (remote_hit.is_none() || hit_links) && java_strategy.is_none() {
@@ -10670,6 +11378,7 @@ fn execute_with_remote_inner(
         }
     }
     sandbox_prof::add(sandbox_prof::OUTPUTS_PREPARE, outputs_since);
+    drop(ensured);
     let started = SystemTime::now();
     let clock = std::time::Instant::now();
     let mut logs = (Vec::new(), Vec::new());
@@ -11536,7 +12245,7 @@ fn execute_with_remote_inner(
             recorded,
         ) {
             let mut clock = std::time::Instant::now();
-            let _ = remove_directory(&path);
+            let _ = trash::delete_work(&path);
             staging_part(PART_REMOVE, &mut clock);
         }
     }
@@ -11549,8 +12258,10 @@ fn execute_with_remote_inner(
 mod java;
 mod local_execroot;
 mod reuse;
+mod root_dirs;
 mod sandbox_prof;
 mod sibling_names;
+mod trash;
 mod tree_stamps;
 
 pub use local_execroot::{
@@ -11612,6 +12323,9 @@ mod tests {
         // owner file's lock).
         let dead_owner = root(reused.id());
         fs::write(work_owner_file(&work, reused.id()), b"").unwrap();
+        // A tree it moved to the trash (trash) goes with them.
+        let dead_trash = work.join(format!("trash-{}-7", reused.id()));
+        fs::create_dir_all(dead_trash.join("sub")).unwrap();
         // An older binary's, its pid running.
         let unclaimed = root(older.id());
         let own = root(std::process::id());
@@ -11619,6 +12333,7 @@ mod tests {
         fs::create_dir(&other).unwrap();
         sweep_work(&work);
         assert!(!dead_owner.exists());
+        assert!(!dead_trash.exists());
         assert!(!work_owner_file(&work, reused.id()).exists());
         assert!(unclaimed.exists() && own.exists() && other.exists());
         older.kill().unwrap();
@@ -11829,6 +12544,71 @@ mod tests {
         assert!(reuse::COUNTS[0].load(Ordering::Relaxed) >= reused + 2);
         drop(_scope);
         // The scope's end removes the stashed roots.
+        let work = work_directories(&cache.join("work"));
+        assert!(work.is_empty(), "{work:?}");
+    }
+
+    /// While a scheduler runs on a cache (its StashScope), a reused root's
+    /// subtree that no input needs is moved out of the root before the
+    /// spawn starts and removed in the background with the work directories
+    /// of ended actions (trash, genuine's asynchronous tree deleter); the
+    /// scope's end removes what is left and waits, so nothing stays in
+    /// `work/`.
+    #[test]
+    fn unneeded_subtrees_and_ended_roots_are_removed_in_the_background() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let source = |name: &str| -> SharedPath {
+            let path = fixture.0.join(name);
+            fs::write(&path, name).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            path.into()
+        };
+        let (a, b) = (source("a"), source("b"));
+        let action = |id: &str, inputs: Vec<(SharedPath, &str)>, command: &str| Action {
+            id: id.into(),
+            command: command.into(),
+            inputs: inputs
+                .into_iter()
+                .map(|(path, name)| (path, PathBuf::from(name).into()))
+                .collect(),
+            outputs: vec![PathBuf::from(format!("out/{id}"))],
+            shell_strict: true,
+            execution_info: BTreeSet::from(["no-sandbox".to_owned()]),
+            extra: ActionExtra {
+                mnemonic: "Trash".into(),
+                ..ActionExtra::default()
+            },
+            ..Default::default()
+        };
+        let moved = trash::COUNTS[0].load(Ordering::Relaxed);
+        let scope = StashScope::enter(&cache);
+        execute(
+            &cache,
+            &action(
+                "first",
+                vec![(a.clone(), "one/deep/a"), (b.clone(), "two/b")],
+                "mkdir -p one/deep/made && touch one/deep/made/x; cat one/deep/a > out/first",
+            ),
+        )
+        .unwrap();
+        // The second takes the first's root: `one/` (with what the process
+        // made in it) is not needed and goes; the spawn never sees it.
+        let second = execute(
+            &cache,
+            &action(
+                "second",
+                vec![(b.clone(), "two/b")],
+                "test ! -e one && ls -A > out/second; cat two/b >> out/second",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&second.outputs[0]).unwrap(),
+            "out\ntwo\nb"
+        );
+        assert!(trash::COUNTS[0].load(Ordering::Relaxed) > moved);
+        drop(scope);
         let work = work_directories(&cache.join("work"));
         assert!(work.is_empty(), "{work:?}");
     }
@@ -15371,6 +16151,104 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         drop(_scope);
     }
 
+    /// Staging through open directories, on helpers and into reused roots
+    /// (P12) catches what staging caught: an input's link replaced by `mv`
+    /// and a file added to a staged directory are not kept for the next
+    /// spawn of the root (reuse::reconcile), an in-place `chmod` + write
+    /// and a root-style write that puts the mode back fail the spawn as
+    /// modified and discard the damaged blob, and the next spawn stages
+    /// intact ones.
+    #[test]
+    fn staging_on_helpers_through_open_directories_catches_changed_inputs() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let mut inputs: Vec<(SharedPath, SharedPath)> = Vec::new();
+        for i in 0..24 {
+            let path = fixture.0.join(format!("s{i}"));
+            fs::write(&path, format!("input {i}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            inputs.push((
+                path.into(),
+                PathBuf::from(format!("d{}/f{i}", i % 3)).into(),
+            ));
+        }
+        let action = |id: &str, command: &str| Action {
+            id: id.into(),
+            command: command.into(),
+            inputs: inputs.clone().into(),
+            outputs: vec![PathBuf::from(format!("out/{id}"))],
+            shell_strict: true,
+            execution_info: BTreeSet::from(["no-sandbox".to_owned()]),
+            extra: ActionExtra {
+                mnemonic: "Changed".into(),
+                ..ActionExtra::default()
+            },
+            ..Default::default()
+        };
+        let read = |result: &ActionResult| fs::read_to_string(&result.outputs[0]).unwrap();
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(Some(8)));
+        let before = PARALLEL_STAGINGS.load(Ordering::Relaxed);
+        let reused = reuse::COUNTS[0].load(Ordering::Relaxed);
+        let scope = StashScope::enter(&cache);
+        // An input's link replaced by `mv`, a file added beside another.
+        let moved = execute(
+            &cache,
+            &action(
+                "moved",
+                "printf other > d0/new && mv d0/new d0/f0 && touch d1/added && cat d0/f0 > out/moved",
+            ),
+        )
+        .unwrap();
+        assert_eq!(read(&moved), "other");
+        // The next spawn of the root sees the keyed input, not the file.
+        let next = execute(
+            &cache,
+            &action("next", "cat d0/f0 > out/next; ls d1 >> out/next"),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&next),
+            "input 0\nf1\nf10\nf13\nf16\nf19\nf22\nf4\nf7\n"
+        );
+        assert!(reuse::COUNTS[0].load(Ordering::Relaxed) > reused);
+        // An in-place write after `chmod`.
+        let error = execute(
+            &cache,
+            &action(
+                "written",
+                "chmod u+w d2/f2 && printf x >> d2/f2 && cat d2/f2 > out/written",
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("input dependency d2/f2 was modified during execution."),
+            "{error}"
+        );
+        assert!(!blob(&fixture, b"input 2\n", 0o444).exists());
+        // A root-style write: the same size, the mode put back (a process
+        // running as root needs no write permission).
+        let error = execute(
+            &cache,
+            &action(
+                "root",
+                "chmod u+w d1/f4 && printf 'input 9\\n' > d1/f4 && chmod 444 d1/f4 && cat d1/f4 > out/root",
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("input dependency d1/f4 was modified during execution."),
+            "{error}"
+        );
+        assert!(!blob(&fixture, b"input 4\n", 0o444).exists());
+        let clean = execute(&cache, &action("clean", "cat d1/f4 d2/f2 > out/clean")).unwrap();
+        assert_eq!(read(&clean), "input 4\ninput 2\n");
+        drop(scope);
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(None));
+        if available_cores() > 1 {
+            assert!(PARALLEL_STAGINGS.load(Ordering::Relaxed) > before);
+        }
+    }
+
     #[test]
     fn in_place_input_modification_fails_and_discards_the_blob() {
         let fixture = Fixture::new();
@@ -15494,6 +16372,99 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
                 .ends_with("\nhello\n")
         );
         assert_eq!(fs::read(copy(1)).unwrap(), b"hello\n");
+    }
+
+    /// A large staging runs on helper threads (run_file_jobs) and gives the
+    /// execution root exactly what a sequential staging gives: the same
+    /// files at the same paths with the same inodes — one per distinct
+    /// artifact, the distinct copies' ordinals decided in the inputs'
+    /// order, one artifact one inode at all its paths — in a fresh root
+    /// and in a reused one.
+    #[test]
+    fn large_stagings_on_helpers_place_what_a_sequential_staging_places() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let mut inputs: Vec<(SharedPath, SharedPath)> = Vec::new();
+        for i in 0..48 {
+            let path = fixture.0.join(format!("s{i}"));
+            // Every third file has the same content.
+            let content = if i % 3 == 0 {
+                "same\n".to_owned()
+            } else {
+                format!("file {i}\n")
+            };
+            fs::write(&path, content).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let path: SharedPath = path.into();
+            inputs.push((
+                path.clone(),
+                PathBuf::from(format!("d{}/e{}/f{i}", i % 4, i % 7)).into(),
+            ));
+            if i % 5 == 0 {
+                inputs.push((path, PathBuf::from(format!("alias/f{i}")).into()));
+            }
+        }
+        let names: Vec<String> = inputs
+            .iter()
+            .map(|(_, name)| name.display().to_string())
+            .collect();
+        let action = |id: &str| Action {
+            id: id.into(),
+            command: stat_command(&format!(
+                "stat -L -c '%n %i %a' {names} > out/{id}; cat {names} >> out/{id}",
+                names = names.join(" ")
+            )),
+            inputs: inputs.clone().into(),
+            outputs: vec![PathBuf::from(format!("out/{id}"))],
+            shell_strict: true,
+            execution_info: BTreeSet::from(["no-sandbox".to_owned()]),
+            extra: ActionExtra {
+                mnemonic: "Parallel".into(),
+                ..ActionExtra::default()
+            },
+            ..Default::default()
+        };
+        let run = |id: &str| -> String {
+            fs::read_to_string(&execute(&cache, &action(id)).unwrap().outputs[0]).unwrap()
+        };
+        let sequential = run("sequential");
+        // Each inode once per distinct artifact: the 16 equal sources are
+        // 16 inodes, an alias has its source's.
+        let inode = |name: &str| -> String {
+            sequential
+                .lines()
+                .find(|line| line.starts_with(&format!("{name} ")))
+                .unwrap()
+                .split(' ')
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        let equal: BTreeSet<String> = (0..48)
+            .step_by(3)
+            .map(|i| inode(&format!("d{}/e{}/f{i}", i % 4, i % 7)))
+            .collect();
+        assert_eq!(equal.len(), 16, "{sequential}");
+        assert_eq!(inode("alias/f15"), inode("d3/e1/f15"));
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(Some(8)));
+        let before = PARALLEL_STAGINGS.load(Ordering::Relaxed);
+        let parallel = run("parallel");
+        let scope = StashScope::enter(&cache);
+        let reused_before = reuse::COUNTS[0].load(Ordering::Relaxed);
+        let first = run("first");
+        let reused = run("reused");
+        let reused_after = reuse::COUNTS[0].load(Ordering::Relaxed);
+        drop(scope);
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(None));
+        assert_eq!(parallel, sequential);
+        assert_eq!(first, sequential);
+        assert_eq!(reused, sequential);
+        assert!(reused_after > reused_before);
+        // (Helpers are taken from the process-wide budget, which other
+        // tests share: at least one of the three ran on helpers.)
+        if available_cores() > 1 {
+            assert!(PARALLEL_STAGINGS.load(Ordering::Relaxed) > before);
+        }
     }
 
     #[test]
