@@ -1220,7 +1220,9 @@ impl WorkDir {
 impl Drop for WorkDir {
     fn drop(&mut self) {
         let mut clock = std::time::Instant::now();
+        let since = clock;
         let _ = remove_directory(&self.0);
+        sandbox_prof::add(sandbox_prof::REMOVE_FRESH, since);
         staging_part(PART_REMOVE, &mut clock);
     }
 }
@@ -5385,6 +5387,7 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
     }) {
         return Ok(());
     }
+    let since = std::time::Instant::now();
     fs::create_dir_all(path).map_err(|e| io_error("cannot create directory", path, e))?;
     let metadata =
         fs::symlink_metadata(path).map_err(|e| io_error("cannot inspect directory", path, e))?;
@@ -5396,6 +5399,7 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
             ensured.insert(path.to_path_buf());
         }
     });
+    sandbox_prof::add(sandbox_prof::MKDIR, since);
     Ok(())
 }
 
@@ -5864,11 +5868,13 @@ fn blob_metadata(blob: &Path, input: &Input) -> Result<Option<fs::Metadata>, Str
         && match memoized_digest(blob, &file_key(&metadata, true)) {
             Some(digest) => digest == input.digest,
             None => {
+                let since = std::time::Instant::now();
                 let intact = hash_file_from(blob, metadata.clone(), true, false)
                     .is_ok_and(|(digest, _)| digest == input.digest);
                 if intact {
                     remember_owned(blob, &metadata, input.digest, None);
                 }
+                sandbox_prof::add(sandbox_prof::BLOB_HASH, since);
                 intact
             }
         };
@@ -5929,10 +5935,13 @@ fn ensure_blob_hashed(
     // Workers of one process that need the same new blob create it once
     // (the others wait, then find it valid) instead of copying in parallel.
     static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let since = std::time::Instant::now();
     let _creating = creating(&STRIPES, input);
+    sandbox_prof::add(sandbox_prof::BLOB_STRIPE, since);
     if blob_valid(&blob, input)? {
         return Ok(blob);
     }
+    let since = std::time::Instant::now();
     let candidate = temporary(cas, &input.digest.hex());
     let linked = input.path.starts_with(root)
         && !in_repository_store(root, &input.path)
@@ -5962,6 +5971,7 @@ fn ensure_blob_hashed(
     if stored? {
         remember_created(&blob, &state, input.digest);
     }
+    sandbox_prof::add(sandbox_prof::BLOB_CREATE, since);
     Ok(blob)
 }
 
@@ -6036,10 +6046,13 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
     let blob = ensure_blob(cas, input, root)?;
     // Not ensure_blob's stripes: it holds them while creating the blob.
     static STRIPES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let since = std::time::Instant::now();
     let _creating = creating(&STRIPES, input);
+    sandbox_prof::add(sandbox_prof::COPY_STRIPE, since);
     if blob_valid(&copy, input)? {
         return Ok(copy);
     }
+    let since = std::time::Instant::now();
     let candidate = temporary(cas, &input.digest.hex());
     let state = match copy_candidate(&blob, &candidate, input) {
         Ok(state) => state,
@@ -6059,6 +6072,7 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
         COPIES_CREATED.fetch_add(1, Ordering::Relaxed);
         remember_created(&copy, &state, input.digest);
     }
+    sandbox_prof::add(sandbox_prof::COPY_CREATE, since);
     Ok(copy)
 }
 
@@ -6142,7 +6156,9 @@ fn link_ensured(
     mode: u32,
 ) -> Result<PathBuf, String> {
     let mut clock = std::time::Instant::now();
+    let since = clock;
     let blob = ensure()?;
+    sandbox_prof::add(sandbox_prof::ENSURE_NEW, since);
     // (Also counted in the caller's PART_BLOB_LINK.)
     staging_part(PART_BLOB_ENSURE, &mut clock);
     #[cfg(test)]
@@ -6162,7 +6178,10 @@ fn link_ensured(
 
 fn link_or_copy_detail(blob: &Path, target: &Path, mode: u32) -> Result<(), LinkFailure> {
     let other = LinkFailure::Other;
-    match hard_link(blob, target) {
+    let since = std::time::Instant::now();
+    let linked = hard_link(blob, target);
+    sandbox_prof::add(sandbox_prof::LINK, since);
+    match linked {
         Ok(()) => {
             count_link(true);
             Ok(())
@@ -6347,6 +6366,10 @@ fn stage_file<'a>(
     let mut clock = std::time::Instant::now();
     let target = execroot.join(destination);
     let ordinal = distinct.ordinal(input);
+    sandbox_prof::add(sandbox_prof::DISTINCT, clock);
+    if ordinal > 0 {
+        sandbox_prof::count(sandbox_prof::COPY_USED, 1);
+    }
     // A reused execution root's link of the same store file in the state it
     // was staged in (reuse::reconcile): kept when that store file is valid
     // and still that inode — what linking it now would give.
@@ -6367,6 +6390,7 @@ fn stage_file<'a>(
                     .map(|metadata| (ensured, metadata))
             }
         };
+        sandbox_prof::add(sandbox_prof::ENSURE_KEPT, clock);
         if let Some((ensured, metadata)) = current
             && ensured == *blob
             && inode_state(&metadata) == *state
@@ -6398,8 +6422,10 @@ fn stage_file<'a>(
         )?,
     };
     staging_part(PART_BLOB_LINK, &mut clock);
+    let since = clock;
     let metadata =
         fs::symlink_metadata(&target).map_err(|e| io_error("cannot inspect", &target, e))?;
+    sandbox_prof::add(sandbox_prof::INSPECT, since);
     staging_part(PART_BLOB_INSPECT, &mut clock);
     staged.push(StagedFile {
         destination: destination.to_path_buf(),
@@ -6450,8 +6476,10 @@ fn stage_tree_link(
             ensure_directory(parent)?;
         }
         staging_part(PART_DIRECTORIES, &mut clock);
+        let since = clock;
         std::os::unix::fs::symlink(&input.path, &target)
             .map_err(|e| io_error("cannot link", &target, e))?;
+        sandbox_prof::add(sandbox_prof::TREE_SYMLINK, since);
         staging_part(PART_TREE_LINK, &mut clock);
     }
     staged.push(tree_link_state(input, destination)?);
@@ -6674,8 +6702,10 @@ fn stage_live_link(
             ensure_directory(parent)?;
         }
         staging_part(PART_DIRECTORIES, &mut clock);
+        let since = clock;
         std::os::unix::fs::symlink(&input.path, &target)
             .map_err(|e| io_error("cannot link", &target, e))?;
+        sandbox_prof::add(sandbox_prof::LIVE, since);
         staging_part(PART_LIVE_LINK, &mut clock);
     }
     staged.push(StagedFile {
@@ -6725,12 +6755,35 @@ const PART_LIVE_LINK: usize = 13;
 /// Adds the time since `clock` to staging part `part`, and resets `clock`.
 fn staging_part(part: usize, clock: &mut std::time::Instant) {
     let now = std::time::Instant::now();
-    STAGING_PARTS[part].fetch_add(
-        u64::try_from(now.duration_since(*clock).as_micros()).unwrap_or(u64::MAX),
-        Ordering::Relaxed,
-    );
+    let micros = u64::try_from(now.duration_since(*clock).as_micros()).unwrap_or(u64::MAX);
+    STAGING_PARTS[part].fetch_add(micros, Ordering::Relaxed);
+    SPAWN_PARTS.with(|parts| parts.borrow_mut()[part] += micros);
     *clock = now;
 }
+
+thread_local! {
+    /// This thread's [`STAGING_PARTS`] since the current spawn's staging
+    /// began (sandbox_prof's `PERF-STAGE spawn` line).
+    static SPAWN_PARTS: std::cell::RefCell<[u64; 14]> = const { std::cell::RefCell::new([0; 14]) };
+}
+
+/// The names of [`STAGING_PARTS`] (`PERF-STAGE spawn`).
+const STAGING_PART_NAMES: [&str; 14] = [
+    "directories",
+    "tree_link",
+    "tree_inspect",
+    "blob_ensure",
+    "blob_link",
+    "blob_inspect",
+    "check",
+    "remove",
+    "reconcile",
+    "plan",
+    "record",
+    "names",
+    "live_inspect",
+    "live_link",
+];
 
 /// The `PERF-STAGE staging` line when `BAZEL_RS_TIMING` is set: what input
 /// staging (actions and tests) cost this process.
@@ -6788,6 +6841,7 @@ pub fn report_staging() {
     ] = local_execroot::COUNTS
         .each_ref()
         .map(|n| n.load(Ordering::Relaxed));
+    crate::snapshot::diag::line_fmt(format_args!("{}", sandbox_prof::report()));
     crate::snapshot::diag::line_fmt(format_args!(
         "PERF-STAGE local-execroot {:.3}s spawns={spawns} files={files} kept={kept} links={links} trees={trees} runfiles={runfiles} fallbacks={fallbacks}",
         micros as f64 / 1e6,
@@ -6827,6 +6881,18 @@ pub fn report_staging() {
     ));
 }
 
+/// The staged files from which a sandboxed spawn gets a `PERF-STAGE spawn`
+/// line under `BAZEL_RS_TIMING` (`BAZEL_RS_STAGE_TRACE_MIN`, default 2000).
+fn spawn_line_minimum() -> usize {
+    static MINIMUM: OnceLock<usize> = OnceLock::new();
+    *MINIMUM.get_or_init(|| {
+        std::env::var("BAZEL_RS_STAGE_TRACE_MIN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2000)
+    })
+}
+
 /// Summed wall time (microseconds, over all workers) of an action's cache
 /// check, reported under `BAZEL_RS_TIMING` ([`report_staging`]): setting
 /// up the cache directories, computing the key ([`prepare`]), taking the
@@ -6858,7 +6924,9 @@ fn stage_input_file<'a>(
     kept: Option<&reuse::Kept>,
     live: Option<&[PathBuf]>,
 ) -> Result<(), String> {
+    let since = std::time::Instant::now();
     let mut kept = kept.and_then(|kept| kept.get(destination));
+    sandbox_prof::add(sandbox_prof::KEPT_LOOKUP, since);
     if repository_tree_file(root, &input.path) {
         STAGING[2].fetch_add(1, Ordering::Relaxed);
         stage_tree_link(input, execroot, destination, staged, kept)
@@ -7031,7 +7099,9 @@ fn stage_inputs_untimed(
     for (name, input) in inputs {
         match input {
             Staged::File(input) => {
+                let since = std::time::Instant::now();
                 materialize(cas, root, &input.path)?;
+                sandbox_prof::add(sandbox_prof::MATERIALIZE, since);
                 stage_input_file(
                     cas,
                     root,
@@ -7223,6 +7293,11 @@ fn check_linked_source_directories(
 fn check_staged(staged: &[StagedFile], execroot: &Path) -> Result<(), String> {
     let mut clock = std::time::Instant::now();
     let modified = staged_modifications(staged, execroot);
+    sandbox_prof::add_micros(
+        sandbox_prof::CHECK_FILES,
+        u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+        staged.len() as u64,
+    );
     staging_part(PART_CHECK, &mut clock);
     modified_inputs(
         modified
@@ -7361,6 +7436,7 @@ fn staged_modifications(staged: &[StagedFile], execroot: &Path) -> Vec<usize> {
                 if changed && state(&file.blob).is_some() {
                     forget_produced(&file.blob);
                     let _ = fs::remove_file(&file.blob);
+                    sandbox_prof::count(sandbox_prof::CHECK_BLOBS_REMOVED, 1);
                 }
                 changed
             }
@@ -10491,6 +10567,10 @@ fn execute_with_remote_inner(
         }
         && reuse::enabled(cache_root);
     let mut kept = None;
+    sandbox_prof::spawn_reset();
+    SPAWN_PARTS.with(|parts| *parts.borrow_mut() = [0; 14]);
+    let spawn_clock = std::time::Instant::now();
+    let mut spawn_kept = 0usize;
     if reusable && let Some(stash) = reuse::take(cache_root, &action.extra.mnemonic, &action.id) {
         let mut clock = std::time::Instant::now();
         let stashed = stash.work.clone();
@@ -10506,6 +10586,7 @@ fn execute_with_remote_inner(
         ) {
             Ok(reconciled) => {
                 work = Some(WorkDir(stashed));
+                spawn_kept = reconciled.len();
                 kept = Some(reconciled);
             }
             Err(_) => {
@@ -10515,6 +10596,7 @@ fn execute_with_remote_inner(
         }
         staging_part(PART_RECONCILE, &mut clock);
     }
+    let spawn_reconciled = spawn_clock.elapsed();
     let work = match work {
         Some(work) => work,
         None => {
@@ -10547,6 +10629,7 @@ fn execute_with_remote_inner(
         Staging::default()
     };
     drop(kept);
+    let spawn_staged = spawn_clock.elapsed();
     // The directories as staging left them, before anything else in the
     // root changes (reuse::record): the next reconciliation trusts the
     // entries of those that did not change.
@@ -10567,6 +10650,8 @@ fn execute_with_remote_inner(
     if worker.as_ref().is_some_and(|(lease, _)| !lease.sandboxed()) {
         stage_producer_siblings(root, inputs, &execroot)?;
     }
+    let spawn_recorded = spawn_clock.elapsed();
+    let outputs_since = std::time::Instant::now();
     if let Some(local) = &local {
         local_execroot::prepare_outputs(local, spawn, outputs)?;
     } else {
@@ -10584,6 +10669,7 @@ fn execute_with_remote_inner(
             }
         }
     }
+    sandbox_prof::add(sandbox_prof::OUTPUTS_PREPARE, outputs_since);
     let started = SystemTime::now();
     let clock = std::time::Instant::now();
     let mut logs = (Vec::new(), Vec::new());
@@ -10938,7 +11024,35 @@ fn execute_with_remote_inner(
             }
             return Err(message);
         }
-        check_staging(&staged, &execroot).map_err(|e| format!("action '{}': {e}", action.id))?;
+        let check_since = std::time::Instant::now();
+        let checked = check_staging(&staged, &execroot);
+        let spawn_checked = check_since.elapsed();
+        if local.is_none() && staged.files.len() >= spawn_line_minimum() {
+            let parts = SPAWN_PARTS.with(|parts| *parts.borrow());
+            let mut named = String::new();
+            for (index, micros) in parts.iter().enumerate() {
+                if *micros > 0 {
+                    named.push_str(&format!(
+                        " {}={:.3}",
+                        STAGING_PART_NAMES[index],
+                        *micros as f64 / 1e6
+                    ));
+                }
+            }
+            sandbox_prof::spawn_line(format_args!(
+                "mnemonic={} id={} files={} reused={} kept={spawn_kept} reconcile={:.3} stage={:.3} record={:.3} ran={:.3} check={:.3} parts:{named}",
+                action.extra.mnemonic,
+                action.id,
+                staged.files.len(),
+                spawn_kept > 0,
+                spawn_reconciled.as_secs_f64(),
+                (spawn_staged - spawn_reconciled).as_secs_f64(),
+                (spawn_recorded - spawn_staged).as_secs_f64(),
+                clock.elapsed().as_secs_f64() - spawn_checked.as_secs_f64(),
+                spawn_checked.as_secs_f64(),
+            ));
+        }
+        checked.map_err(|e| format!("action '{}': {e}", action.id))?;
         persist &= staged.names_unchanged(&format!("action '{}'", action.id));
         if local.is_some() {
             concurrent = local_execroot::concurrent_change(&execroot, &staged);
@@ -11435,6 +11549,7 @@ fn execute_with_remote_inner(
 mod java;
 mod local_execroot;
 mod reuse;
+mod sandbox_prof;
 mod sibling_names;
 mod tree_stamps;
 

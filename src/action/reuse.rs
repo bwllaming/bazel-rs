@@ -683,6 +683,7 @@ pub(super) fn reconcile(
         recorded: &stash.recorded,
     };
     let trusted = context.unchanged(Path::new(""), &rustix::fs::fstat(&directory)?);
+    let since = std::time::Instant::now();
     reconcile_directory(
         &directory,
         execroot,
@@ -692,6 +693,7 @@ pub(super) fn reconcile(
         &mut placed,
         &mut kept,
     )?;
+    super::sandbox_prof::add(super::sandbox_prof::RECONCILE_WALK, since);
     COUNTS[0].fetch_add(1, Ordering::Relaxed);
     COUNTS[1].fetch_add(kept.len() as u64, Ordering::Relaxed);
     Ok(kept)
