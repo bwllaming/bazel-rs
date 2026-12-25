@@ -5778,8 +5778,7 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     {
         match remove_directory_at(&parent, name) {
             // (Out of descriptors: by path below.)
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error()) => {
-            }
+            Err(error) if crate::fd_budget::exhausted(&error) => {}
             result => return result,
         }
     }
@@ -5792,6 +5791,10 @@ fn remove_directory(path: &Path) -> io::Result<()> {
 /// removed the same way, then removed. Symlinks are never followed.
 fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<()> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
+    // Each level's descriptor holds a permit of the open-file budget; none
+    // left counts as an exhausted table (the caller removes by path).
+    let _permit = crate::fd_budget::try_directory()
+        .ok_or_else(|| io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error()))?;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let directory = match openat(parent, name, flags, Mode::empty()) {
         Err(rustix::io::Errno::ACCESS) => {
@@ -5982,11 +5985,9 @@ struct CandidateDirectory {
     previous: Option<Candidates>,
 }
 
-/// This thread's candidate directory ([`CandidateDirectory`]), opened on
-/// first use.
+/// This thread's candidate directory ([`CandidateDirectory`]).
 struct Candidates {
     path: PathBuf,
-    fd: Option<Arc<std::os::fd::OwnedFd>>,
 }
 
 impl CandidateDirectory {
@@ -5999,7 +6000,6 @@ impl CandidateDirectory {
         let previous = CANDIDATE_DIRECTORY.with(|directory| {
             directory.replace(same_device.then(|| Candidates {
                 path: work.to_path_buf(),
-                fd: None,
             }))
         });
         CandidateDirectory { previous }
@@ -6011,7 +6011,7 @@ impl CandidateDirectory {
     /// takes its action thread's, [`run_file_jobs`]).
     fn set(directory: Option<PathBuf>) -> Self {
         let previous = CANDIDATE_DIRECTORY
-            .with(|current| current.replace(directory.map(|path| Candidates { path, fd: None })));
+            .with(|current| current.replace(directory.map(|path| Candidates { path })));
         CandidateDirectory { previous }
     }
 }
@@ -6330,33 +6330,21 @@ fn create_candidate(candidate: &Path) -> io::Result<File> {
 }
 
 /// The open directory of the store candidate `candidate` (this thread's
-/// [`CandidateDirectory`], or `cas/`) and its name.
+/// [`CandidateDirectory`], or `cas/`) and its name, while this thread
+/// stages an execution root (root_dirs: the descriptors live as long as
+/// the staging); None otherwise (the caller uses the path).
 fn candidate_directory_of(candidate: &Path) -> Option<(Arc<std::os::fd::OwnedFd>, &OsStr)> {
     let (parent, name) = (candidate.parent()?, candidate.file_name()?);
     let own = CANDIDATE_DIRECTORY.with(|directory| {
-        let mut directory = directory.borrow_mut();
-        let candidates = directory.as_mut()?;
-        if candidates.path != parent {
-            return None;
-        }
-        if candidates.fd.is_none() {
-            candidates.fd = rustix::fs::openat(
-                rustix::fs::CWD,
-                parent,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::DIRECTORY
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::empty(),
-            )
-            .ok()
-            .map(Arc::new);
-        }
-        candidates.fd.clone()
+        directory
+            .borrow()
+            .as_ref()
+            .is_some_and(|candidates| candidates.path == parent)
     });
-    match own {
-        Some(fd) => Some((fd, name)),
-        None => root_dirs::store_of(candidate),
+    if own {
+        return root_dirs::opened(parent).map(|fd| (fd, name));
     }
+    root_dirs::store_of(candidate)
 }
 
 /// Run `body` with this thread's copy buffer ([`BUFFER_BYTES`], allocated

@@ -771,8 +771,12 @@ least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
    (the error texts too); only a symlink anywhere in a directory's chain is
    now refused (`expected real directory`; before, only the last component
    was checked). `remove_directory` removes each entry relative to its open
-   directory. Without a descriptor (the open-file budget, crate::fd_budget)
-   paths are used, as before.
+   directory. Every such descriptor (the root's chain, the store's and the
+   candidate directory's, each level of a removal) holds a permit of the
+   open-file budget (crate::fd_budget: an eighth of the limit) and the
+   staging's are closed when it ends; without a permit, or when the table
+   is exhausted, paths are used, as before (`tests/resource_limits.rs`:
+   160 actions under a hard limit of 256).
 2. *Store candidates outside `cas/`*. A new blob's or distinct copy's bytes
    are written in the executing action's work directory (a helper thread:
    its own subdirectory there), verified, linked into `cas/` and unlinked:

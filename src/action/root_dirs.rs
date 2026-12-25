@@ -35,9 +35,6 @@ use std::os::fd::OwnedFd;
 thread_local! {
     /// The execution root this thread stages ([`enter`]).
     static ROOT: std::cell::RefCell<Option<Root>> = const { std::cell::RefCell::new(None) };
-    /// This thread's open store directory (`cas/`), by path.
-    static STORE: std::cell::RefCell<Option<(PathBuf, Arc<OwnedFd>)>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 /// An open directory, one component below the previous one of the chain.
@@ -48,12 +45,17 @@ struct Opened {
 }
 
 /// The execution root being staged: its path, its descriptor and the chain
-/// of directories below it used last.
+/// of directories below it used last; and, while it is staged, the other
+/// directories its staging writes or reads by name (the store `cas/`, the
+/// action's candidate directory), opened on first use. Every descriptor
+/// holds a permit of the open-file budget (crate::fd_budget::try_directory)
+/// and all are closed when the staging ends.
 struct Root {
     path: PathBuf,
     fd: Arc<OwnedFd>,
     _permit: crate::fd_budget::DirectoryPermit,
     chain: Vec<Opened>,
+    others: Vec<(PathBuf, Arc<OwnedFd>, crate::fd_budget::DirectoryPermit)>,
 }
 
 /// [`enter`]'s guard: ends the staging root it set.
@@ -104,6 +106,7 @@ pub(super) fn enter(execroot: &Path) -> RootGuard {
             fd: Arc::new(fd),
             _permit: permit,
             chain: Vec::new(),
+            others: Vec::new(),
         });
         true
     });
@@ -114,6 +117,12 @@ pub(super) fn enter(execroot: &Path) -> RootGuard {
 /// symlink where a directory was expected).
 fn not_a_directory(error: rustix::io::Errno) -> bool {
     error == rustix::io::Errno::NOTDIR || error == rustix::io::Errno::LOOP
+}
+
+/// Whether `error` is the descriptor table's exhaustion (the process's or
+/// the system's): the caller then uses paths, which need no descriptor.
+fn exhausted(error: rustix::io::Errno) -> bool {
+    error == rustix::io::Errno::MFILE || error == rustix::io::Errno::NFILE
 }
 
 /// The open directory at `relative` below the root (`""`: the root), made
@@ -157,8 +166,13 @@ fn directory(
                     Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                     Err(error) => return Err(failed(error)),
                 }
-                open_directory(parent, name).map_err(failed)?
+                match open_directory(parent, name) {
+                    Ok(fd) => fd,
+                    Err(error) if exhausted(error) => return Ok(None),
+                    Err(error) => return Err(failed(error)),
+                }
             }
+            Err(error) if exhausted(error) => return Ok(None),
             Err(error) => return Err(failed(error)),
         };
         root.chain.push(Opened {
@@ -215,30 +229,46 @@ fn parent_of(path: &Path) -> Option<io::Result<(Arc<OwnedFd>, &OsStr)>> {
     })
 }
 
-/// This thread's open store directory for the store file `path`
-/// (`<cache>/cas/<name>`) and its name.
+/// The directory `directory` (by path, outside the root) opened for the
+/// staging on this thread, on first use; None outside a staging or
+/// without a descriptor.
+pub(super) fn opened(directory: &Path) -> Option<Arc<OwnedFd>> {
+    ROOT.with(|root| {
+        let mut root = root.borrow_mut();
+        let root = root.as_mut()?;
+        if let Some((_, fd, _)) = root.others.iter().find(|(path, _, _)| path == directory) {
+            return Some(Arc::clone(fd));
+        }
+        let permit = crate::fd_budget::try_directory()?;
+        use rustix::fs::{CWD, Mode, OFlags, openat};
+        #[cfg(target_os = "linux")]
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let fd = Arc::new(openat(CWD, directory, flags, Mode::empty()).ok()?);
+        root.others
+            .push((directory.to_path_buf(), Arc::clone(&fd), permit));
+        Some(fd)
+    })
+}
+
+/// The store directory of the store file `path` (`<cache>/cas/<name>`),
+/// opened for this thread's staging ([`opened`]), and the file's name.
 pub(super) fn store_of(path: &Path) -> Option<(Arc<OwnedFd>, &OsStr)> {
     let (parent, name) = (path.parent()?, path.file_name()?);
     if parent.file_name() != Some(OsStr::new("cas")) {
         return None;
     }
-    let fd = STORE.with(|store| {
-        let mut store = store.borrow_mut();
-        match store.as_ref() {
-            Some((known, fd)) if known == parent => Some(Arc::clone(fd)),
-            _ => {
-                use rustix::fs::{CWD, Mode, OFlags, openat};
-                #[cfg(target_os = "linux")]
-                let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-                #[cfg(not(target_os = "linux"))]
-                let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-                let fd = Arc::new(openat(CWD, parent, flags, Mode::empty()).ok()?);
-                *store = Some((parent.to_path_buf(), Arc::clone(&fd)));
-                Some(fd)
-            }
+    Some((opened(parent)?, name))
+}
+
+/// Forgets the opened directory `directory` (replaced since it was opened).
+fn forget(directory: &Path) {
+    ROOT.with(|root| {
+        if let Some(root) = root.borrow_mut().as_mut() {
+            root.others.retain(|(path, _, _)| path != directory);
         }
-    })?;
-    Some((fd, name))
+    });
 }
 
 /// The store file `path` opened for reading through this thread's open
@@ -273,9 +303,12 @@ pub(super) fn link(blob: &Path, target: &Path) -> Option<io::Result<()>> {
             // The store directory was replaced since it was opened (a
             // removed cache made again): by path.
             Err(rustix::io::Errno::NOENT) => {
-                STORE.with(|store| *store.borrow_mut() = None);
+                if let Some(store) = blob.parent() {
+                    forget(store);
+                }
                 fs::hard_link(blob, target)
             }
+            Err(error) if exhausted(error) => fs::hard_link(blob, target),
             result => result.map_err(io::Error::from),
         }
     }))
