@@ -375,8 +375,9 @@ Tests under `--spawn_strategy=local` (their working directory is the test's
 runfiles tree in X: needs real runfiles directories in X, together with
 B101's redo), persistent workers and Java spawns keep today's per-action
 work directories (a worker's own working directory, docs/PERSISTENT_WORKERS.md).
-Sandboxed spawns are unchanged (the staging cost of large sandboxed actions,
-item 8 of the design, is not addressed here).
+Sandboxed spawns are unchanged here (the staging cost of large sandboxed
+actions, item 8 of the design: P12, docs/HARDLINK_STAGING.md "Staging at
+scale (P12)").
 
 ## Cost
 

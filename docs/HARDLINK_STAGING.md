@@ -617,11 +617,13 @@ outputs, parameter files, logs, what the process created, an input it
 replaced, directories no input needs (an unsandboxed spawn's empty tree
 directories, a sandboxed spawn's read-only tree without files: removed with
 their write bits restored, staged again if the next spawn needs them) —
-goes; any error drops the stash and stages into a fresh root. Kept inputs are checked exactly like new ones
+goes (since P12 a directory subtree goes to the trash, removed in the
+background: "Staging at scale (P12)" below); any error drops the stash and stages into a fresh root. Kept inputs are checked exactly like new ones
 (tree files by size, mode and digest; after the process every staged inode).
 The process sees the same paths, link texts, inodes and modes as in a fresh
 root; only the change times of kept links and directories differ, as in
-genuine's reused sandboxes. The stashes are removed when the scope ends.
+genuine's reused sandboxes. The stashes are removed when the scope ends
+(with what the trash still holds, on up to eight threads).
 `BAZEL_RS_REUSE_EXECROOTS=0` stages every root fresh (unit test
 `reused_execution_roots_hold_exactly_each_actions_inputs`). A stash put
 while the cache's last scope ends re-checks the scope under the stashes'
@@ -685,7 +687,9 @@ lock (the owner is gone, even if another process has the pid now), then that
 owner file; a directory without an owner file (an older binary's) only when
 no process has its pid. A live command's roots are never removed: its lock
 is held (tests/work_sweep.rs; unit test
-`work_directories_of_gone_owners_are_swept`).
+`work_directories_of_gone_owners_are_swept`). The trees a process moved
+to its trash (`work/trash-<pid>-<n>`, "Staging at scale (P12)") are swept
+the same way, and by the collection after a day (docs/CACHE_GC.md).
 
 **A republished tree after the process.** A repository tree republished
 while an action ran is another directory at the tree's path; the check after
@@ -713,6 +717,167 @@ entries removed) under `BAZEL_RS_TIMING`. OpenROAD's `build //:openroad`
 (sys 11,167 s; staging 7,563 s summed) → 773.9 s (sys 2,333 s; staging 649 s,
 reconciliation 400 s, kept 40.1 M of 42.2 M input files) at load 21–34;
 genuine 9.3.1 693.5 s at load 24 (676–702 s before).
+
+## Staging at scale (P12)
+
+Sandboxed spawns (the default strategy; processwrapper-sandbox restricted
+by Landlock on hosts without user namespaces, like this one and ~/code's
+CI) stage into per-action execution roots. P12 measured where that time
+goes and made it cheaper without giving up anything above: inputs are
+still the keyed bytes (blobs verified before they are linked, settled
+sources verified live links), every staged inode is still checked after
+the process (a change fails the action and removes the blob), blobs stay
+read-only, distinct artifacts distinct inodes (the ordinals decided in the
+inputs' order), and the sandbox's writable roots are unchanged.
+
+**Profile** (0.5.29 + counters, fast release builds, `--jobs=8`;
+`PERF-STAGE sandbox-parts`, and a `PERF-STAGE spawn` line per staging of at
+least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
+`BAZEL_RS_TIMING`):
+
+* examples-frontend cold (2,585 sandboxed spawns): staging 18.1 s summed
+  over the jobs, reconciliation 1.5 s, the check after the process 4.3 s,
+  removal 2.0 s. Distinct-inode copies dominated (31,385 made, 7.6 s, and
+  6.0 s waiting for the creation locks); the next.js `JsRunBinary` (18,145
+  files) staged in 3.6 s, 2.6 s of it its ~9,400 copies, and in 0.37 s on
+  a warm cache (the copies exist). Genuine 9.3.1 (`--noslim_profile`):
+  `sandbox.createFileSystem` 6.7 s summed over the same 2,585 spawns; for
+  next.js 0.60 s cold, 0.27 s warm.
+* ~/code `build //src/...` cold (24,860 sandboxed spawns): staging 215 s
+  summed, reconciliation 128 s (of its walk's 111 s, ~80 s removing the
+  subtrees a reused root held that the next action did not need), check
+  32 s, record 16 s, removal 16 s, output directories 11 s: 418 s.
+  A link took 15 µs, an inspection 5 µs, a directory 35 µs.
+* Why operations were slow, and slower with more threads (micro-benchmark,
+  this host's overlay filesystem, kernel 6.8): the overlay checks every
+  component of every path walked through its mounter's credentials
+  (`ovl_permission`; before Linux 6.13 that takes a reference on one shared
+  `struct cred`), so concurrent walks of long paths contend on one cache
+  line. With twelve extra components and 8 threads a `link` by absolute
+  paths took 85 µs and did not scale past two threads, from open
+  directories 22 µs; an `lstat` 19 µs against 2.7 µs. And entries made or
+  removed in one directory serialize on its lock: copies into the one
+  `cas/` directory ran no faster on 8 threads than on one.
+
+**Changes.**
+
+1. *Staging through open directories* (`action/root_dirs.rs`). While a
+   thread stages a per-action root, until its outputs' directories are
+   made, the root's directories are opened one component below their parent
+   (`O_PATH | O_DIRECTORY | O_NOFOLLOW`; `O_RDONLY` off Linux), the chain of
+   the last one used kept, and entries are made and inspected relative to
+   them: `mkdirat`, `linkat` from the open `cas/` directory, `symlinkat`,
+   `fstatat`, `unlinkat`. The operations and their results are the paths'
+   (the error texts too); only a symlink anywhere in a directory's chain is
+   now refused (`expected real directory`; before, only the last component
+   was checked). `remove_directory` removes each entry relative to its open
+   directory. Without a descriptor (the open-file budget, crate::fd_budget)
+   paths are used, as before.
+2. *Store candidates outside `cas/`*. A new blob's or distinct copy's bytes
+   are written in the executing action's work directory (a helper thread:
+   its own subdirectory there), verified, linked into `cas/` and unlinked:
+   one change of `cas/` per new store file instead of three, and no
+   candidates of different jobs in one directory. The work directory is on
+   the cache's filesystem (checked by device; else `cas/` as before); a
+   killed command's candidates go with its work directory.
+3. *Small copies read whole*. A file of at most 1 MiB is read and its digest
+   verified before its candidate is created (a source that changed is never
+   written), then written in one go through open directories: the write
+   descriptor is open for that write only, so a process start overlaps it
+   less often and fewer copies need `spawn_lock::seal`'s second copy under
+   the exclusive spawn lock (the ETXTBSY rule is unchanged).
+4. *1,024 creation locks* keyed by the content and the copy's ordinal (64,
+   by the digest's first byte, before).
+5. *Asynchronous tree removal* (`action/trash.rs`), as genuine's
+   AsynchronousTreeDeleter (`--experimental_sandbox_async_tree_delete_idle_threads`,
+   default 4: deletions on one background thread while a command runs,
+   SandboxHelpers.cleanExisting moving unneeded trees to its trash): while
+   a scheduler runs on a cache, a reused root's subtree no input needs is
+   renamed into `<cache>/work/trash-<pid>-<n>` — out of the root before
+   staging goes on, so the spawn never sees it — and an ended action's work
+   directory is queued instead of removed; one background thread removes
+   them. The end of the cache's last scope removes what is left with the
+   stashes on up to eight threads and waits, so a command still leaves
+   nothing in `work/`; a killed command's trash is swept with its work
+   directories (its owner file's lock) and by the collection. A subtree
+   that cannot be moved (a read-only tree copy, whose `..` a rename must
+   rewrite) is removed at once. `BAZEL_RS_ASYNC_TREE_DELETE=0` removes
+   everything at once, as before.
+6. *Output directories*: the directories staging made or found real stay
+   known until the process starts (nothing else writes the root meanwhile),
+   so the outputs' directories are not inspected again.
+7. *Large stagings on helpers*. A staging of at least 2,000 files plans its
+   files in the inputs' order — everything that depends on the order: the
+   distinct-inode ordinals, whether a live source falls back to its blob
+   (staged then), a reused root's entry — then stages them on up to eight
+   threads (helpers from the process-wide budget, crate::action
+   `HelperBudget`), each taking whole directories in units of at least 64
+   files (two threads making entries in one directory made both slower);
+   the staged files come back in order and the first failing file's error
+   is reported. `BAZEL_RS_PARALLEL_STAGING=0` stages on the action's thread.
+
+Tests: `large_stagings_on_helpers_place_what_a_sequential_staging_places`
+(the same paths, inodes and modes from helpers, fresh and reused roots),
+`staging_on_helpers_through_open_directories_catches_changed_inputs`
+(on helpers, in a reused root: an input's link replaced by `mv` and a file
+added to a staged directory are not kept for the next spawn; an in-place
+`chmod` + write and a root-style write that restores the mode fail the
+spawn as modified and remove the blob; the next spawn stages intact ones),
+`unneeded_subtrees_and_ended_roots_are_removed_in_the_background`, the trash
+case of `work_directories_of_gone_owners_are_swept`.
+
+**Measurements** (fast release builds of 0.5.29 + counters = before and of
+this change = after; fresh state per run, cold `--nobuild` first;
+`--jobs=8`; before and after alternated; the host's other load varies
+between runs: compare adjacent pairs). Overhead = staging, reconciliation,
+the check after the process, record, removal and output directories,
+summed over the jobs.
+
+| examples-frontend | before | after | genuine 9.3.1 |
+|---|---|---|---|
+| cold build wall | 31.7 / 31.0 s | 29.9 / 30.9 s | 24.7 / 24.1 s |
+| warm rebuild (`next.config.js` edited) | 10.5 / 11.0 s | 9.8 / 9.5 s | 16.0 / 16.1 s |
+| overhead, cold | 27.0 / 26.9 s | 14.6 / 12.7 s | |
+| next.js staging (reconcile + stage), cold | 3.57 / 3.63 s | 2.99 / 2.32 s | 0.60 s (createFileSystem) |
+| next.js staging, warm | 0.41 / 0.46 s | 0.089 / 0.079 s | 0.27 s |
+
+| ~/code `build //src/...` cold | before | after |
+|---|---|---|
+| wall (critical path) | 871.0 s (249.6) / 1,010.3 s (290.6) | 862.9 s (239.2) / 955.3 s (265.2) |
+| overhead | 396.7 / 483.1 s | 233.5 / 259.0 s |
+| staging (wall, summed) | 206.0 / 240.8 s | 122.8 / 136.5 s |
+| reconciliation | 119.2 / 160.6 s | 51.3 / 57.3 s |
+| removal | 17.0 / 19.8 s | 5.0 / 5.5 s |
+| check / record / output directories | 28.9 / 14.8 / 10.7 s | 29.8 / 14.2 / 10.5 s |
+| bazel-rs peak RSS (VmHWM, at loading) | 5.06 / 5.04 GiB | 5.06 / 5.08 GiB |
+| warm no-op rebuild | 36.3 / 34.3 s | 35.3 / 33.3 s |
+
+Outputs and keys are unchanged: the action dump (`BAZEL_RS_DUMP_ACTIONS`,
+`build --nobuild //src/...`, 6.56 M lines) is identical, every build runs
+the same 60,403 processes, and the action keys of two runs differ in the
+same 587 keys whichever binaries ran them (the consumers of outputs that
+embed a build id or time); examples-frontend in one state path: identical
+dump, the same 215,818 output files of which the same 18 differ as between
+any two runs (next.js's per-build id in `.next/`), 4 of 9,400 keys (the
+consumers of that tree).
+
+The cold staging that remains is mostly distinct-inode copies (100,800 on
+~/code, 31,385 on examples-frontend, e.g. next.js's ~9,400): each still
+changes the one `cas/` directory, and ~2% of them are re-copied under the
+exclusive spawn lock because a process start overlapped their write. The
+helpers spend more thread time per operation than one thread (contention:
+a link took 14.5 µs of thread time before, 22.8 µs after) but shorten the
+large stagings and the critical path; `BAZEL_RS_PARALLEL_STAGING=0`
+measured 962 s wall and 284 s critical path against 942 s and 261 s with
+helpers in one pair of runs.
+
+Counters (`BAZEL_RS_TIMING`): `PERF-STAGE staging … on_helpers=<n>` counts
+the stagings run on helpers, `PERF-STAGE reuse … trash: subtrees=<n>
+work=<n> background=<n> drained=<n>` the trees moved to the trash and where
+they were removed, `PERF-STAGE sandbox-parts` the thread time and calls of
+each part (links, inspections, directories, blob and copy creation, their
+locks, seals, reconciliation's listing, verification and subtree moves, the
+check, removal, output directories).
 
 ## Benchmark
 
