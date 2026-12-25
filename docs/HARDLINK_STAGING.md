@@ -770,20 +770,32 @@ least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
    `fstatat`, `unlinkat`. The operations and their results are the paths'
    (the error texts too); only a symlink anywhere in a directory's chain is
    now refused (`expected real directory`; before, only the last component
-   was checked). `remove_directory` removes each entry relative to its open
-   directory. Every such descriptor (the root's chain, the store's and the
-   candidate directory's, each level of a removal) holds a permit of the
-   open-file budget (crate::fd_budget: an eighth of the limit) and the
-   staging's are closed when it ends; without a permit, or when the table
-   is exhausted, paths are used, as before (`tests/resource_limits.rs`:
-   160 actions under a hard limit of 256).
+   was checked). Every such descriptor (the root's chain, the store's and
+   the candidate directory's) holds a permit of the open-file budget
+   (crate::fd_budget: an eighth of the limit) and all are closed when the
+   staging ends; without a permit, or when the table is exhausted, paths
+   are used, as before (`tests/resource_limits.rs`: 160 actions under a
+   hard limit of 256). `remove_directory` removes each entry relative to
+   its open directory, iteratively: below the directory it starts from
+   (opened briefly, without a permit) it keeps at most two descriptors
+   (one permit), enters each subdirectory in turn and leaves an emptied one
+   through `..`, removing it there only while the entry is still that
+   directory (device and inode); depth costs memory for the names still to
+   visit, not stack (a chain 5,000 directories deep is removed on a
+   256 KiB stack: `a_chain_thousands_of_directories_deep_is_removed`).
 2. *Store candidates outside `cas/`*. A new blob's or distinct copy's bytes
    are written in the executing action's work directory (a helper thread:
    its own subdirectory there), verified, linked into `cas/` and unlinked:
    one change of `cas/` per new store file instead of three, and no
    candidates of different jobs in one directory. The work directory is on
-   the cache's filesystem (checked by device; else `cas/` as before); a
-   killed command's candidates go with its work directory.
+   the cache's filesystem (checked by device; else `cas/` as before); one
+   that still cannot be linked into `cas/` (`EXDEV`: two mounts of one
+   filesystem, such as bind mounts, which the device check cannot tell)
+   has its candidate made again in `cas/`, and the process makes all
+   later candidates there; a stale `cas/` descriptor (a removed cache made
+   again) is forgotten and the candidate linked by path, so an existing
+   blob is found and kept rather than renamed over. A killed command's
+   candidates go with its work directory.
 3. *Small copies read whole*. A file of at most 1 MiB is read and its digest
    verified before its candidate is created (a source that changed is never
    written), then written in one go through open directories: the write
@@ -817,8 +829,15 @@ least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
    threads (helpers from the process-wide budget, crate::action
    `HelperBudget`), each taking whole directories in units of at least 64
    files (two threads making entries in one directory made both slower);
-   the staged files come back in order and the first failing file's error
-   is reported. `BAZEL_RS_PARALLEL_STAGING=0` stages on the action's thread.
+   the staged files come back in order, and the error reported is the one
+   a sequential staging reports: the lowest failing position is kept and
+   only files after it are skipped, so every file before the first failure
+   is staged (`a_staging_on_helpers_reports_the_first_failing_input`).
+   Entries other than files (a sandboxed spawn's tree without files, a
+   source directory's directories and dangling links, unresolved symlinks)
+   are made in the planning pass, so a failure of one of them is reported
+   before any file's. `BAZEL_RS_PARALLEL_STAGING=0` stages on the action's
+   thread.
 
 Tests: `large_stagings_on_helpers_place_what_a_sequential_staging_places`
 (the same paths, inodes and modes from helpers, fresh and reused roots),
@@ -827,8 +846,13 @@ Tests: `large_stagings_on_helpers_place_what_a_sequential_staging_places`
 added to a staged directory are not kept for the next spawn; an in-place
 `chmod` + write and a root-style write that restores the mode fail the
 spawn as modified and remove the blob; the next spawn stages intact ones),
-`unneeded_subtrees_and_ended_roots_are_removed_in_the_background`, the trash
-case of `work_directories_of_gone_owners_are_swept`.
+`unneeded_subtrees_and_ended_roots_are_removed_in_the_background` (Linux:
+reuse needs the umask from /proc), the trash case of
+`work_directories_of_gone_owners_are_swept`,
+`a_staging_on_helpers_reports_the_first_failing_input`,
+`a_chain_thousands_of_directories_deep_is_removed`,
+`a_candidate_that_cannot_be_linked_into_the_store_is_made_there`,
+`a_stale_store_directory_links_candidates_by_path`.
 
 **Measurements** (fast release builds of 0.5.29 + counters = before and of
 this change = after; fresh state per run, cold `--nobuild` first;

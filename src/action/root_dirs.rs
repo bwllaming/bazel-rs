@@ -263,7 +263,7 @@ pub(super) fn store_of(path: &Path) -> Option<(Arc<OwnedFd>, &OsStr)> {
 }
 
 /// Forgets the opened directory `directory` (replaced since it was opened).
-fn forget(directory: &Path) {
+pub(super) fn forget(directory: &Path) {
     ROOT.with(|root| {
         if let Some(root) = root.borrow_mut().as_mut() {
             root.others.retain(|(path, _, _)| path != directory);

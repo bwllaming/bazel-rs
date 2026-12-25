@@ -95,7 +95,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -5786,20 +5786,87 @@ fn remove_directory(path: &Path) -> io::Result<()> {
 }
 
 /// [`remove_directory`] of the directory `name` in the open directory
-/// `parent`: made readable and writable for its owner when it is not (a
-/// sealed tree), listed completely, its files unlinked and its directories
-/// removed the same way, then removed. Symlinks are never followed.
+/// `parent`, iteratively with at most two descriptors open (one permit of
+/// the open-file budget; none left counts as an exhausted table, and the
+/// caller removes by path): each directory is made readable and writable
+/// for its owner when it is not (a sealed tree), listed completely, its
+/// other entries unlinked, then entered for each of its subdirectories in
+/// turn; once emptied it is left through `..` and removed from there,
+/// after checking that the entry is still the directory just emptied
+/// (device and inode: a directory moved meanwhile is never taken for it).
+/// Depth costs memory for the names still to visit, never stack or
+/// descriptors: a spawn can leave a chain of thousands of directories.
+/// Symlinks are never followed.
 fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Result<()> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
-    // Each level's descriptor holds a permit of the open-file budget; none
-    // left counts as an exhausted table (the caller removes by path).
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat, unlinkat};
     let _permit = crate::fd_budget::try_directory()
         .ok_or_else(|| io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error()))?;
+    /// A directory being emptied: its name in its parent, the
+    /// subdirectories still to remove.
+    struct Level {
+        name: OsString,
+        subdirectories: Vec<OsString>,
+    }
+    let (mut current, subdirectories) = empty_files_at(parent, name)?;
+    let mut levels = vec![Level {
+        name: name.to_os_string(),
+        subdirectories,
+    }];
+    loop {
+        let level = levels.last_mut().expect("a level being emptied");
+        if let Some(subdirectory) = level.subdirectories.pop() {
+            let (child, subdirectories) = empty_files_at(&current, &subdirectory)?;
+            current = child;
+            levels.push(Level {
+                name: subdirectory,
+                subdirectories,
+            });
+            continue;
+        }
+        let emptied = levels.pop().expect("a level being emptied");
+        if levels.is_empty() {
+            drop(current);
+            unlinkat(parent, &emptied.name, AtFlags::REMOVEDIR)?;
+            return Ok(());
+        }
+        let stat = fstat(&current)?;
+        let identity = (crate::platform::stat_dev(&stat), stat.st_ino);
+        let up = openat(
+            &current,
+            "..",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        drop(current);
+        let entry = statat(&up, &emptied.name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if (crate::platform::stat_dev(&entry), entry.st_ino) != identity {
+            return Err(io::Error::other(format!(
+                "directory '{}' was moved while it was being removed",
+                Path::new(&emptied.name).display()
+            )));
+        }
+        unlinkat(&up, &emptied.name, AtFlags::REMOVEDIR)?;
+        current = up;
+    }
+}
+
+/// The directory `name` in the open directory `parent` opened (made
+/// readable and writable for its owner when it is not), listed completely,
+/// every entry but its subdirectories unlinked: its descriptor and its
+/// subdirectories' names ([`remove_directory_at`]).
+fn empty_files_at(
+    parent: &std::os::fd::OwnedFd,
+    name: &OsStr,
+) -> io::Result<(std::os::fd::OwnedFd, Vec<OsString>)> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let directory = match openat(parent, name, flags, Mode::empty()) {
         Err(rustix::io::Errno::ACCESS) => {
             let mode =
                 crate::platform::stat_mode(&statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?);
+            // (`chmodat` follows a link at `name`: only if one replaced the
+            // directory since the open just refused, as the paths'
+            // `set_permissions` did; the open below refuses a link.)
             rustix::fs::chmodat(parent, name, mode_of(mode | 0o700), AtFlags::empty())?;
             openat(parent, name, flags, Mode::empty())?
         }
@@ -5825,16 +5892,15 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
         };
         entries.push((OsStr::from_bytes(bytes).to_os_string(), kind));
     }
+    let mut subdirectories = Vec::new();
     for (entry, kind) in entries {
         if kind == FileType::Directory {
-            remove_directory_at(&directory, &entry)?;
+            subdirectories.push(entry);
         } else {
             unlinkat(&directory, &entry, AtFlags::empty())?;
         }
     }
-    drop(directory);
-    unlinkat(parent, name, AtFlags::REMOVEDIR)?;
-    Ok(())
+    Ok((directory, subdirectories))
 }
 
 /// The permission bits `bits` as rustix's mode (its raw mode is `u16` on
@@ -5901,6 +5967,9 @@ thread_local! {
     static TREE_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Test observation: read_input reads (not served by the file memo).
     static FILE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test hook: links and renames of a candidate outside `cas/` into it
+    /// fail with EXDEV (two mounts of one filesystem).
+    static FORCE_CANDIDATE_EXDEV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn count_link(linked: bool) {
@@ -6028,6 +6097,9 @@ impl Drop for CandidateDirectory {
 /// A new temporary path for a store candidate of `cas` named after `stem`:
 /// in this thread's [`CandidateDirectory`] when one is set, else in `cas`.
 fn candidate_path(cas: &Path, stem: &str) -> PathBuf {
+    if CANDIDATES_ACROSS_MOUNTS.load(Ordering::Relaxed) {
+        return temporary(cas, stem);
+    }
     CANDIDATE_DIRECTORY.with(|directory| match directory.borrow().as_ref() {
         Some(candidates) => temporary(&candidates.path, stem),
         None => temporary(cas, stem),
@@ -6164,34 +6236,44 @@ fn ensure_blob_hashed(
         return Ok(blob);
     }
     let since = std::time::Instant::now();
-    let candidate = candidate_path(cas, &input.digest.hex());
-    let linked = input.path.starts_with(root)
-        && !in_repository_store(root, &input.path)
-        && input.mode == blob_mode(input)
-        && hard_link(&input.path, &candidate).is_ok();
-    let state = if linked {
-        let metadata = fs::symlink_metadata(&candidate)
-            .map_err(|e| io_error("cannot inspect", &candidate, e))?;
-        // The input's own inode: read again unless this process read exactly
-        // this state of it (the caller, or the memo of the input's path).
-        let key = file_key(&metadata, true);
-        if hashed != Some(key) && memoized_digest(&input.path, &key) != Some(input.digest) {
-            let (digest, _) = hash_file_from(&candidate, metadata.clone(), true, false)?;
-            if digest != input.digest {
-                let _ = fs::remove_file(&candidate);
-                return Err(format!(
-                    "input '{}' changed while it was being staged",
-                    input.path.display()
-                ));
+    // (Twice at most: a candidate that cannot be linked into `cas/` is made
+    // again there, [`store_candidate`].)
+    for _ in 0..2 {
+        let candidate = candidate_path(cas, &input.digest.hex());
+        let linked = input.path.starts_with(root)
+            && !in_repository_store(root, &input.path)
+            && input.mode == blob_mode(input)
+            && hard_link(&input.path, &candidate).is_ok();
+        let state = if linked {
+            let metadata = fs::symlink_metadata(&candidate)
+                .map_err(|e| io_error("cannot inspect", &candidate, e))?;
+            // The input's own inode: read again unless this process read
+            // exactly this state of it (the caller, or the memo of the
+            // input's path).
+            let key = file_key(&metadata, true);
+            if hashed != Some(key) && memoized_digest(&input.path, &key) != Some(input.digest) {
+                let (digest, _) = hash_file_from(&candidate, metadata.clone(), true, false)?;
+                if digest != input.digest {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!(
+                        "input '{}' changed while it was being staged",
+                        input.path.display()
+                    ));
+                }
             }
+            metadata
+        } else {
+            copy_candidate(&input.path, &candidate, input)?
+        };
+        match store_candidate(&candidate, &blob, || blob_valid(&blob, input))? {
+            Some(stored) => {
+                if stored {
+                    remember_created(&blob, &state, input.digest);
+                }
+                break;
+            }
+            None => continue,
         }
-        metadata
-    } else {
-        copy_candidate(&input.path, &candidate, input)?
-    };
-    let stored = store_candidate(&candidate, &blob, || blob_valid(&blob, input));
-    if stored? {
-        remember_created(&blob, &state, input.digest);
     }
     sandbox_prof::add(sandbox_prof::BLOB_CREATE, since);
     Ok(blob)
@@ -6397,24 +6479,35 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
         return Ok(copy);
     }
     let since = std::time::Instant::now();
-    let candidate = candidate_path(cas, &input.digest.hex());
-    let state = match copy_candidate(&blob, &candidate, input) {
-        Ok(state) => state,
-        // The blob vanished since it was ensured (a concurrent collection
-        // removes unlinked blobs, docs/CACHE_GC.md): ensured once more.
-        Err(_) if fs::symlink_metadata(&blob).is_err() => {
-            let _ = fs::remove_file(&candidate);
-            let blob = ensure_blob(cas, input, root)?;
-            copy_candidate(&blob, &candidate, input)?
+    // (Twice at most: a candidate that cannot be linked into `cas/` is made
+    // again there, [`store_candidate`].)
+    for _ in 0..2 {
+        let candidate = candidate_path(cas, &input.digest.hex());
+        let state = match copy_candidate(&blob, &candidate, input) {
+            Ok(state) => state,
+            // The blob vanished since it was ensured (a concurrent
+            // collection removes unlinked blobs, docs/CACHE_GC.md): ensured
+            // once more.
+            Err(_) if fs::symlink_metadata(&blob).is_err() => {
+                let _ = fs::remove_file(&candidate);
+                let blob = ensure_blob(cas, input, root)?;
+                copy_candidate(&blob, &candidate, input)?
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&candidate);
+                return Err(error);
+            }
+        };
+        match store_candidate(&candidate, &copy, || blob_valid(&copy, input))? {
+            Some(stored) => {
+                if stored {
+                    COPIES_CREATED.fetch_add(1, Ordering::Relaxed);
+                    remember_created(&copy, &state, input.digest);
+                }
+                break;
+            }
+            None => continue,
         }
-        Err(error) => {
-            let _ = fs::remove_file(&candidate);
-            return Err(error);
-        }
-    };
-    if store_candidate(&candidate, &copy, || blob_valid(&copy, input))? {
-        COPIES_CREATED.fetch_add(1, Ordering::Relaxed);
-        remember_created(&copy, &state, input.digest);
     }
     sandbox_prof::add(sandbox_prof::COPY_CREATE, since);
     Ok(copy)
@@ -6423,53 +6516,96 @@ fn ensure_copy(cas: &Path, input: &Input, root: &Path, ordinal: usize) -> Result
 /// Move the store candidate `candidate` into place as `blob` (a hardlink;
 /// over an invalid blob, or where hardlinks fail, a rename) and remove the
 /// candidate's name. Whether `blob` is now the candidate's inode: not when a
-/// concurrent creator's blob is there and `valid`.
+/// concurrent creator's blob is there and `valid`. None: a candidate
+/// outside `cas/` (the action's work directory, [`CandidateDirectory`])
+/// could not be linked into it (`EXDEV`: another mount of the filesystem,
+/// which the device check cannot tell, such as two bind mounts); it is
+/// removed, candidates are made in `cas/` from then on
+/// ([`CANDIDATES_ACROSS_MOUNTS`]) and the caller makes this one again.
 fn store_candidate(
     candidate: &Path,
     blob: &Path,
     valid: impl FnOnce() -> Result<bool, String>,
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     let rename = || {
         // Replaced: whatever this process knew of the file there is void.
         forget_produced(blob);
+        #[cfg(test)]
+        if candidate.parent() != blob.parent() && FORCE_CANDIDATE_EXDEV.with(std::cell::Cell::get) {
+            return Err(io_error(
+                "cannot store",
+                blob,
+                io::Error::from_raw_os_error(rustix::io::Errno::XDEV.raw_os_error()),
+            ));
+        }
         fs::rename(candidate, blob)
             .map(|()| true)
             .map_err(|e| io_error("cannot store", blob, e))
     };
     let stored = match link_candidate(candidate, blob) {
-        Ok(()) => Ok(true),
+        Ok(()) => Ok(Some(true)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match valid() {
-            Ok(true) => Ok(false),
-            Ok(false) => rename(),
+            Ok(true) => Ok(Some(false)),
+            Ok(false) => rename().map(Some),
             Err(error) => Err(error),
         },
+        Err(e)
+            if e.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error())
+                && candidate.parent() != blob.parent() =>
+        {
+            CANDIDATES_ACROSS_MOUNTS.store(true, Ordering::Relaxed);
+            Ok(None)
+        }
         // A filesystem without hardlinks still allows a rename.
-        Err(_) => rename(),
+        Err(_) => rename().map(Some),
     };
-    let _ = match candidate_directory_of(candidate) {
+    let removed = match candidate_directory_of(candidate) {
         Some((directory, name)) => {
             rustix::fs::unlinkat(&*directory, name, rustix::fs::AtFlags::empty())
                 .map_err(io::Error::from)
         }
         None => fs::remove_file(candidate),
     };
+    // (A stale descriptor: by path.)
+    if removed.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        let _ = fs::remove_file(candidate);
+    }
     stored
 }
 
+/// Set when a candidate in an action's work directory could not be linked
+/// into `cas/` ([`store_candidate`]): from then on this process makes its
+/// candidates in `cas/` ([`candidate_path`]), as before P12.
+static CANDIDATES_ACROSS_MOUNTS: AtomicBool = AtomicBool::new(false);
+
 /// `link(candidate, blob)` for [`store_candidate`], through the open
-/// directories of both when known (P12, root_dirs).
+/// directories of both when known (P12, root_dirs). `ENOENT` there (a
+/// directory replaced since it was opened: a removed cache made again)
+/// forgets the descriptors and links by path, as root_dirs::link does.
 fn link_candidate(candidate: &Path, blob: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if candidate.parent() != blob.parent() && FORCE_CANDIDATE_EXDEV.with(std::cell::Cell::get) {
+        return Err(io::Error::from_raw_os_error(
+            rustix::io::Errno::XDEV.raw_os_error(),
+        ));
+    }
     if let (Some((from, from_name)), Some((to, to_name))) =
         (candidate_directory_of(candidate), root_dirs::store_of(blob))
     {
-        return rustix::fs::linkat(
+        match rustix::fs::linkat(
             &*from,
             from_name,
             &*to,
             to_name,
             rustix::fs::AtFlags::empty(),
-        )
-        .map_err(io::Error::from);
+        ) {
+            Err(rustix::io::Errno::NOENT) => {
+                for directory in [candidate.parent(), blob.parent()].into_iter().flatten() {
+                    root_dirs::forget(directory);
+                }
+            }
+            result => return result.map_err(io::Error::from),
+        }
     }
     fs::hard_link(candidate, blob)
 }
@@ -7487,8 +7623,14 @@ fn staged_file_count(inputs: &BTreeMap<PathBuf, Staged>) -> usize {
 /// the action's candidate directory) and stages them exactly as a
 /// sequential staging would: the ordinals and fallbacks were decided in
 /// order ([`plan_input_file`]), what remains depends on each file alone.
-/// The staged files come back in the jobs' order; the first failing job's
-/// error is returned (after an error no further runs are started).
+/// The staged files come back in the jobs' order, and the error returned is
+/// exactly the one a sequential pass reports (the first failing job's, like
+/// [`try_map_ordered`]): the lowest failing position found so far is kept
+/// (`failed_at`), and only jobs after it are skipped, so every job before
+/// the first failure runs. (Entries other than files — fileless trees,
+/// source directories' directories and dangling links, unresolved
+/// symlinks — are made in the planning pass before any file: a failure of
+/// one of them is reported before a file's, whatever their order.)
 fn run_file_jobs(
     cas: &Path,
     root: &Path,
@@ -7527,7 +7669,8 @@ fn run_file_jobs(
     }
     let runs = units.len();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
+    // The lowest position of a failed job so far (usize::MAX: none).
+    let failed_at = std::sync::atomic::AtomicUsize::new(usize::MAX);
     let candidates = CANDIDATE_DIRECTORY.with(|directory| {
         directory
             .borrow()
@@ -7546,17 +7689,28 @@ fn run_file_jobs(
                     ".candidates-{}",
                     helper_number.fetch_add(1, Ordering::Relaxed)
                 ));
-                (fs::create_dir(&own).is_ok() || own.is_dir()).then_some(own)
+                // (A real directory, never a link to one.)
+                (fs::create_dir(&own).is_ok()
+                    || fs::symlink_metadata(&own).is_ok_and(|metadata| metadata.is_dir()))
+                .then_some(own)
             });
             CandidateDirectory::set(own.or_else(|| candidates.clone()))
         });
         let mut done = Vec::new();
-        while !failed.load(Ordering::Relaxed) {
+        loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
             if index >= runs {
                 break;
             }
+            // Units are taken in order: once one starts after a failed
+            // job, so do all the rest.
+            if units[index].start > failed_at.load(Ordering::Relaxed) {
+                break;
+            }
             for at in units[index].clone() {
+                if at > failed_at.load(Ordering::Relaxed) {
+                    break;
+                }
                 let (input, destination, Some(pending)) = &work[at] else {
                     continue;
                 };
@@ -7564,7 +7718,7 @@ fn run_file_jobs(
                 let error = result.is_err();
                 done.push((at, result));
                 if error {
-                    failed.store(true, Ordering::Relaxed);
+                    failed_at.fetch_min(at, Ordering::Relaxed);
                     break;
                 }
             }
@@ -9979,7 +10133,8 @@ fn store_bytes(cas: &Path, bytes: &[u8], executable: u32) -> Result<PathBuf, Str
     set_mode(&candidate, blob_mode(&input))?;
     let state =
         fs::symlink_metadata(&candidate).map_err(|e| io_error("cannot inspect", &candidate, e))?;
-    if store_candidate(&candidate, &blob, || blob_valid(&blob, &input))? {
+    // (A candidate in `cas/` itself: never None.)
+    if store_candidate(&candidate, &blob, || blob_valid(&blob, &input))? == Some(true) {
         // The bytes this process wrote.
         remember_created(&blob, &state, input.digest);
     }
@@ -12602,6 +12757,181 @@ mod tests {
         drop(scope);
         let work = work_directories(&cache.join("work"));
         assert!(work.is_empty(), "{work:?}");
+    }
+
+    /// The error of a staging on helpers is the one a sequential staging
+    /// reports, the first failing input's in the inputs' order (review of
+    /// P12): two inputs whose files are not the keyed ones, far apart, and
+    /// whichever helper meets one first, the earlier one is reported, run
+    /// after run.
+    #[test]
+    fn a_staging_on_helpers_reports_the_first_failing_input() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let cas = cache.join(CAS);
+        fs::create_dir_all(&cas).unwrap();
+        let mut inputs = BTreeMap::new();
+        // Ten units of whole directories (STAGING_UNIT), the failures in
+        // the first and the last.
+        let (early, late) = (9, 600);
+        for i in 0..640 {
+            let path = fixture.0.join(format!("s{i:03}"));
+            let content = format!("input {i}\n");
+            fs::write(&path, &content).unwrap();
+            // Two inputs keyed with other bytes than their files hold.
+            let keyed = if i == early || i == late {
+                format!("other {i}\n")
+            } else {
+                content.clone()
+            };
+            inputs.insert(
+                PathBuf::from(format!("d{:02}/f{i:03}", i / 8)),
+                Staged::File(Input {
+                    path,
+                    digest: digest(keyed.as_bytes()),
+                    size: content.len() as u64,
+                    executable: 0,
+                    mode: 0o644,
+                }),
+            );
+        }
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(Some(8)));
+        let before = PARALLEL_STAGINGS.load(Ordering::Relaxed);
+        for run in 0..20 {
+            let execroot = fixture.0.join(format!("execroot-{run}"));
+            fs::create_dir(&execroot).unwrap();
+            let error = match stage_inputs(&cas, &cache, &inputs, &execroot, None) {
+                Ok(_) => panic!("run {run}: staged"),
+                Err(error) => error,
+            };
+            assert!(
+                error.contains(&format!("s{early:03}")) && !error.contains(&format!("s{late:03}")),
+                "run {run}: {error}"
+            );
+        }
+        STAGING_FILES_PER_THREAD_TEST.with(|hook| hook.set(None));
+        if available_cores() > 1 {
+            assert!(PARALLEL_STAGINGS.load(Ordering::Relaxed) > before);
+        }
+    }
+
+    /// A directory chain thousands of levels deep (a spawn can leave one)
+    /// is removed without recursion (review of P12: one stack frame per
+    /// level overflowed a thread's stack), with two descriptors at most.
+    #[test]
+    fn a_chain_thousands_of_directories_deep_is_removed() {
+        use rustix::fs::{Mode, OFlags, mkdirat, openat};
+        let fixture = Fixture::new();
+        let top = fixture.0.join("deep");
+        fs::create_dir(&top).unwrap();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut current = openat(rustix::fs::CWD, &top, flags, Mode::empty()).unwrap();
+        for level in 0..5000 {
+            if level % 1000 == 0 {
+                // A file now and then.
+                drop(
+                    openat(
+                        &current,
+                        "file",
+                        OFlags::WRONLY | OFlags::CREATE | OFlags::CLOEXEC,
+                        Mode::from_raw_mode(0o444),
+                    )
+                    .unwrap(),
+                );
+            }
+            mkdirat(&current, "d", Mode::from_raw_mode(0o755)).unwrap();
+            let child = openat(&current, "d", flags, Mode::empty()).unwrap();
+            if level % 1000 == 500 {
+                // A read-only level (a sealed tree) now and then.
+                rustix::fs::fchmod(&current, Mode::from_raw_mode(0o555)).unwrap();
+            }
+            current = child;
+        }
+        drop(current);
+        // On a thread with a small stack, as the background remover's.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || remove_directory(&top).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!fixture.0.join("deep").exists());
+    }
+
+    /// A candidate in the work directory that cannot be linked into `cas/`
+    /// (two mounts of one filesystem: EXDEV, which the device check misses)
+    /// is made again in `cas/`, and later candidates go there (review of
+    /// P12).
+    #[test]
+    fn a_candidate_that_cannot_be_linked_into_the_store_is_made_there() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let cas = cache.join(CAS);
+        let work = cache.join("work").join("w");
+        fs::create_dir_all(&cas).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let source = fixture.0.join("source");
+        fs::write(&source, b"across\n").unwrap();
+        let input = Input {
+            path: source,
+            digest: digest(b"across\n"),
+            size: 7,
+            executable: 0,
+            mode: 0o644,
+        };
+        let _candidates = CandidateDirectory::enter(&work, &cas);
+        assert!(candidate_path(&cas, "x").starts_with(&work));
+        FORCE_CANDIDATE_EXDEV.with(|hook| hook.set(true));
+        let blob = ensure_blob(&cas, &input, &cache);
+        FORCE_CANDIDATE_EXDEV.with(|hook| hook.set(false));
+        let across = CANDIDATES_ACROSS_MOUNTS.swap(false, Ordering::Relaxed);
+        let blob = blob.unwrap();
+        assert!(across);
+        assert_eq!(fs::read(&blob).unwrap(), b"across\n");
+        assert!(blob_valid(&blob, &input).unwrap());
+        // No candidate is left in either directory.
+        assert!(fs::read_dir(&work).unwrap().next().is_none());
+        let names: Vec<_> = fs::read_dir(&cas)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [blob.file_name().unwrap().to_owned()]);
+    }
+
+    /// A staging root's open `cas/` removed meanwhile and made again (a
+    /// removed cache), with a valid blob already there: the candidate is
+    /// linked by path, finds the blob and leaves it alone (review of P12:
+    /// the stale descriptor's ENOENT fell through to a rename over the blob,
+    /// another inode under every link of the old one).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stale_store_directory_links_candidates_by_path() {
+        let fixture = Fixture::new();
+        let cache = fixture.cache();
+        let cas = cache.join(CAS);
+        let work = cache.join("work").join("w");
+        let execroot = work.join("execroot");
+        fs::create_dir_all(&cas).unwrap();
+        fs::create_dir_all(&execroot).unwrap();
+        let _root = root_dirs::enter(&execroot);
+        let _candidates = CandidateDirectory::enter(&work, &cas);
+        let candidate = candidate_path(&cas, "stale");
+        assert!(candidate.starts_with(&work));
+        fs::write(&candidate, b"stale\n").unwrap();
+        let blob = cas.join("blob");
+        // The store's descriptor is opened, then the store removed and made
+        // again, and the blob made there meanwhile.
+        assert!(root_dirs::store_of(&blob).is_some());
+        fs::remove_dir(&cas).unwrap();
+        fs::create_dir(&cas).unwrap();
+        fs::write(&blob, b"stale\n").unwrap();
+        let inode = ino(&blob);
+        assert_eq!(
+            store_candidate(&candidate, &blob, || Ok(true)).unwrap(),
+            Some(false)
+        );
+        assert_eq!(ino(&blob), inode);
+        assert!(!candidate.exists());
     }
 
     /// Reused roots trust the directories found as staging recorded them
