@@ -391,16 +391,17 @@ every stripe, ...; the copies created and the records' estimated bytes).
 
 bwllaming/code's `//src/python/... //src/ts/...` cold under
 `--spawn_strategy=local --jobs=8` (25,260 actions, 13,507 standalone spawns;
-fast release builds; two runs each, alternated, fresh caches; placement =
-the cumulative `PERF-STAGE local-execroot` over the 8 job threads):
+fast release builds; alternated runs, fresh caches; placement = the
+cumulative `PERF-STAGE local-execroot` over the 8 job threads; the host's
+other load varies between runs):
 
-| | main (0b2d8508) | P11 |
+| | main | P11 |
 |---|---|---|
-| placement | 365.5 / 398.9 s | 164.1 / 162.5 s |
-| wall | 383.4 / 406.7 s | 355.2 / 360.5 s |
-| waiting for placing stripes | 207 / 226 s | 58 / 56 s |
-| tree consumers' checks | 80 / 82 s (1.67 M file stats) | 41 / 43 s, of which 0.7 s checking (19,900 settled trees, directories only), the rest waiting for a tree another spawn places |
-| distinct-inode copies (260,312) | 112 / 120 s | 68 / 67 s |
+| placement | 365.5 / 398.9 / 537.8 s | 130.0 / 133.4 s |
+| wall | 383.4 / 406.7 / 428.8 s | 347.0 / 349.0 s |
+| waiting for placing stripes | 207 / 226 / 320 s | 41 / 43 s |
+| tree consumers' checks | 80 / 82 / 128 s (1.67 M file stats) | 34 / 34 s: 0.5 s for ~15,500 settled checks (directories only), 0.95 s for ~4,550 checks within the racy margin of a placement (files too), the rest waiting for a tree another spawn places |
+| distinct-inode copies (260,312) | 112 / 120 / 164 s | 58 / 59 s |
 | per-command records | ~0.18 GB (a path per placed file and per ordinal) | 0.07 GB |
 
 Where main's time went: a placed tree's every file was stat'ed for every
@@ -440,7 +441,7 @@ wall 374.5 s (main) / 356.5 s (P11), sandbox staging 105.5 / 90.4 s (the
 copies' change), the placement of its 5,957 standalone spawns 29.1 /
 11.0 s; both builds succeed. Warm (the second build of each cache: 7
 spawns, the subset's known local-strategy failures, place 907–1,300
-trees): placement 20.4 → 14.6 s, wall 42.4 → 39.4 s.
+trees): placement 20.4 → 10.4–14.8 s, wall 42.4 → 39.4–41.4 s.
 
 What remains is mostly the cold cache's 260,312 distinct-inode copies
 (`cas/<digest>-<mode>.<n>`, ~250 µs each: one directory, contended) and
