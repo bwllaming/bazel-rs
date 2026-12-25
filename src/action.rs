@@ -5800,19 +5800,14 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
         Err(rustix::io::Errno::ACCESS) => {
             let mode =
                 crate::platform::stat_mode(&statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?);
-            rustix::fs::chmodat(
-                parent,
-                name,
-                Mode::from_raw_mode((mode | 0o700) & 0o7777),
-                AtFlags::empty(),
-            )?;
+            rustix::fs::chmodat(parent, name, mode_of(mode | 0o700), AtFlags::empty())?;
             openat(parent, name, flags, Mode::empty())?
         }
         result => result?,
     };
     let mode = crate::platform::stat_mode(&rustix::fs::fstat(&directory)?);
     if mode & 0o700 != 0o700 {
-        rustix::fs::fchmod(&directory, Mode::from_raw_mode((mode | 0o700) & 0o7777))?;
+        rustix::fs::fchmod(&directory, mode_of(mode | 0o700))?;
     }
     // Listed completely before anything in it is removed.
     let mut entries = Vec::new();
@@ -5840,6 +5835,13 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
     drop(directory);
     unlinkat(parent, name, AtFlags::REMOVEDIR)?;
     Ok(())
+}
+
+/// The permission bits `bits` as rustix's mode (its raw mode is `u16` on
+/// macOS, `u32` on Linux).
+#[allow(clippy::unnecessary_cast)]
+fn mode_of(bits: u32) -> rustix::fs::Mode {
+    rustix::fs::Mode::from_raw_mode((bits & 0o7777) as rustix::fs::RawMode)
 }
 
 /// [`remove_directory`] by paths.
@@ -6288,8 +6290,7 @@ fn copy_small_candidate(
         let written = output
             .write_all(bytes)
             .and_then(|()| {
-                rustix::fs::fchmod(&output, rustix::fs::Mode::from_raw_mode(blob_mode(input)))
-                    .map_err(io::Error::from)
+                rustix::fs::fchmod(&output, mode_of(blob_mode(input))).map_err(io::Error::from)
             })
             .and_then(|()| output.metadata());
         drop(output);
@@ -16399,7 +16400,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         let action = |id: &str| Action {
             id: id.into(),
             command: stat_command(&format!(
-                "stat -L -c '%n %i %a' {names} > out/{id}; cat {names} >> out/{id}",
+                "for f in {names}; do printf '%s ' \"$f\"; stat -L -c '%i %a' \"$f\"; done > out/{id}; cat {names} >> out/{id}",
                 names = names.join(" ")
             )),
             inputs: inputs.clone().into(),
