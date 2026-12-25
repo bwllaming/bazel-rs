@@ -12542,7 +12542,9 @@ mod tests {
     /// spawn starts and removed in the background with the work directories
     /// of ended actions (trash, genuine's asynchronous tree deleter); the
     /// scope's end removes what is left and waits, so nothing stays in
-    /// `work/`.
+    /// `work/`. (Execution-root reuse needs the umask from /proc: Linux
+    /// only.)
+    #[cfg(target_os = "linux")]
     #[test]
     fn unneeded_subtrees_and_ended_roots_are_removed_in_the_background() {
         let fixture = Fixture::new();
@@ -16199,7 +16201,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             read(&next),
             "input 0\nf1\nf10\nf13\nf16\nf19\nf22\nf4\nf7\n"
         );
-        assert!(reuse::COUNTS[0].load(Ordering::Relaxed) > reused);
+        // (Execution-root reuse needs the umask from /proc: Linux only.)
+        assert!(reuse::COUNTS[0].load(Ordering::Relaxed) > reused || !cfg!(target_os = "linux"));
         // An in-place write after `chmod`.
         let error = execute(
             &cache,
@@ -16448,7 +16451,8 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
         assert_eq!(parallel, sequential);
         assert_eq!(first, sequential);
         assert_eq!(reused, sequential);
-        assert!(reused_after > reused_before);
+        // (Execution-root reuse needs the umask from /proc: Linux only.)
+        assert!(reused_after > reused_before || !cfg!(target_os = "linux"));
         // (Helpers are taken from the process-wide budget, which other
         // tests share: at least one of the three ran on helpers.)
         if available_cores() > 1 {
