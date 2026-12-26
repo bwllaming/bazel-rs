@@ -590,6 +590,10 @@ fn run() -> Result<(), String> {
     // and the date first (UiEventHandler.maybeAddDate).
     bazel_rs::ui::set_show_timestamps(ui_options.show_timestamps);
     bazel_rs::ui::announce_date();
+    if no_build {
+        // No execution phase: Bazel's UI is not Skymeld's.
+        bazel_rs::progress::set_no_execution_phase();
+    }
     if let Some(config) = bazel_rs::progress::decide(&command, &ui_options, &terminal_environment)
         && let Err(error) = bazel_rs::progress::start(config)
     {
@@ -888,7 +892,7 @@ fn run() -> Result<(), String> {
         // --test_strategy one below (genuine 9.3.1 capture,
         // tests/fixtures/sandbox_backend).
         if builds(&command) {
-            eprintln!("ERROR: Build did NOT complete successfully");
+            build_did_not_complete();
             match command.as_str() {
                 "test" => eprintln!("ERROR: Couldn't start the build. Unable to run tests"),
                 "run" => eprintln!("ERROR: Build failed. Not running target"),
@@ -906,7 +910,7 @@ fn run() -> Result<(), String> {
         && let Some(error) = test_options.strategy_error()
     {
         eprintln!("ERROR: {error}");
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         match command.as_str() {
             "test" => eprintln!("ERROR: Couldn't start the build. Unable to run tests"),
             "run" => eprintln!("ERROR: Build failed. Not running target"),
@@ -2380,7 +2384,7 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
         snapshot.execution_failed("an action failed");
         bazel_rs::snapshot::hit::heal_after_failure(None);
         bazel_rs::progress::failed_build_summary();
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         if run {
             eprintln!("ERROR: Build failed. Not running target");
         }
@@ -2396,7 +2400,7 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
             eprintln!("ERROR: {message}");
         }
         bazel_rs::progress::failed_build_summary();
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         if run {
             eprintln!("ERROR: Build failed. Not running target");
         }
@@ -2414,7 +2418,7 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
         eprintln!("ERROR: {message}");
         if keep_going_requested {
             bazel_rs::progress::failed_build_summary();
-            eprintln!("ERROR: Build did NOT complete successfully");
+            build_did_not_complete();
         }
         write_lockfile();
         bazel_rs::digest_memo::finish();
@@ -3934,6 +3938,9 @@ fn run_tail(
         Ok(executed) if executed.keep_going.as_ref().is_some_and(|kg| kg.failed()) => {
             snapshot.execution_failed("the --keep_going build failed")
         }
+        Ok(executed) if executed.summary.action_failed => {
+            snapshot.execution_failed("an action failed")
+        }
         Ok(_) => snapshot.finish(),
         Err(error) if planned_ok => snapshot.execution_failed(error),
         Err(error) => snapshot.failed(error),
@@ -3955,7 +3962,7 @@ fn run_tail(
             eprintln!("ERROR: {message}");
         }
         bazel_rs::progress::failed_build_summary();
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         eprintln!("ERROR: Build failed. Not running target");
         write_lockfile();
         bazel_rs::digest_memo::finish();
@@ -3991,6 +3998,20 @@ fn run_tail(
     // program's or the tests' output.
     bazel_rs::build_results::print(&summary, bazel_rs::build_results::NativeLines::Stderr)?;
     action_summary(&summary, remote_enabled);
+    // An action failed (reported when it failed, crate::action_console):
+    // like `build`, the results and the build summary print, then
+    // RunCommand.runBuild's `Build failed. Not running target`, exit 1
+    // (genuine capture tests/fixtures/bep_failed_line, `run_build_fail_*`;
+    // the target was taken for not executable, exit 2, before).
+    if summary.action_failed {
+        bazel_rs::snapshot::hit::heal_after_failure(None);
+        bazel_rs::progress::failed_build_summary();
+        build_did_not_complete();
+        eprintln!("ERROR: Build failed. Not running target");
+        write_lockfile();
+        bazel_rs::digest_memo::finish();
+        exit(failure_exit_code());
+    }
     // A test suite's expansion error fails the build once it ran
     // (BuildView.createAnalysisFailureDetail, analysis/BuildView.java:760-776),
     // so RunCommand.runBuild does not run the target (:421-426; genuine 9.3
@@ -4488,7 +4509,7 @@ fn test_tail(
     if summary.action_failed {
         bazel_rs::snapshot::hit::heal_after_failure(None);
         bazel_rs::progress::failed_build_summary();
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         return test_build_failure(
             &summary.action_errors.join("\n"),
             &test_labels,
@@ -4522,7 +4543,7 @@ fn test_tail(
                 eprintln!("ERROR: {message}");
             }
             bazel_rs::progress::failed_build_summary();
-            eprintln!("ERROR: Build did NOT complete successfully");
+            build_did_not_complete();
         }
         eprintln!("ERROR: No test targets were found, yet testing was requested");
         write_lockfile();
@@ -4679,20 +4700,20 @@ fn test_tail(
                 eprintln!("ERROR: {message}");
             }
             bazel_rs::progress::failed_build_summary();
-            eprintln!("ERROR: Build did NOT complete successfully");
+            build_did_not_complete();
         }
         None => {
             if let Some(message) = pattern_failure {
                 eprintln!("ERROR: {message}");
                 if options.keep_going {
                     bazel_rs::progress::failed_build_summary();
-                    eprintln!("ERROR: Build did NOT complete successfully");
+                    build_did_not_complete();
                 }
             } else if outcome.action_failed {
                 // A test action failed like a build action (no strategy
                 // could execute it, B104): the build failed.
                 bazel_rs::progress::failed_build_summary();
-                eprintln!("ERROR: Build did NOT complete successfully");
+                build_did_not_complete();
             }
         }
     }
@@ -4796,7 +4817,7 @@ fn test_build_failure(
     // AnalysisPhaseRunner.evaluateProjectFiles): no test summary.
     if error.starts_with(bazel_rs::project_files::LOADING_FAILURE) {
         eprintln!("ERROR: {error}");
-        eprintln!("ERROR: Build did NOT complete successfully");
+        build_did_not_complete();
         eprintln!("ERROR: Couldn't start the build. Unable to run tests");
         write_lockfile();
         bazel_rs::digest_memo::finish();
@@ -6643,6 +6664,15 @@ fn located(message: &str) -> std::borrow::Cow<'_, str> {
     bazel_rs::location_printer::located(message)
 }
 
+/// The error of a failed build's completion (UiStateTracker.buildComplete:
+/// `Build did NOT complete successfully`), then the progress bar Bazel
+/// draws once more while a build event transport is open
+/// (crate::progress::build_failed: `FAILED: `; docs/BEP.md).
+fn build_did_not_complete() {
+    eprintln!("ERROR: Build did NOT complete successfully");
+    bazel_rs::progress::build_failed();
+}
+
 /// A WARNING event (informational: dropped under `--quiet`, crate::ui).
 fn warn(warning: &str) {
     bazel_rs::note!("WARNING: {}", located(warning));
@@ -7436,7 +7466,7 @@ fn main() {
         if bazel_rs::action_console::is_reported(&error) {
             // An action failure printed when it happened
             // (crate::action_console).
-            eprintln!("ERROR: Build did NOT complete successfully");
+            build_did_not_complete();
         } else {
             eprintln!("bazel-rs: {error}");
         }

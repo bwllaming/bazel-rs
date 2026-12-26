@@ -1,0 +1,633 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "build_ok_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "//:ok"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_ok_none": {
+   "argv": [
+    "build",
+    "//:ok"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions"
+   ]
+  },
+  "build_fail_none": {
+   "argv": [
+    "build",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "build_fail_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_binary": {
+   "argv": [
+    "build",
+    "--build_event_binary_file=<S>/bep.bin",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_text": {
+   "argv": [
+    "build",
+    "--build_event_text_file=<S>/bep.txt",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_json_binary": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--build_event_binary_file=<S>/bep.bin",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_json_keep_going": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--keep_going",
+    "//:bad",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 3 processes: 2 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_json_noshow_progress": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--noshow_progress",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_json_curses_no": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--curses=no",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "build_fail_json_color": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--color=yes",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "\u001b[32mINFO: \u001b[0m2 processes: 2 internal.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mBuild did NOT complete successfully",
+    "\u001b[31m\u001b[1mFAILED:\u001b[0m ",
+    "\u001b[32mINFO: \u001b[0mBuild Event Protocol files produced successfully.",
+    "\u001b[0m"
+   ]
+  },
+  "build_ok_json_color": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--color=yes",
+    "//:ok"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.txt",
+    "\u001b[32mINFO: \u001b[0m2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "\u001b[32mINFO: \u001b[0mBuild completed successfully, 2 total actions",
+    "\u001b[32mINFO:\u001b[0m ",
+    "\u001b[32mINFO: \u001b[0mBuild Event Protocol files produced successfully.",
+    "\u001b[0m"
+   ]
+  },
+  "build_fail_json_explain": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--explain=<S>/explain.txt",
+    "//:bad"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "INFO: Writing explanation of rebuilds to '<S>/explain.txt'",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 2 processes: 2 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "analysis_fail_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "//:broken"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:19:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:broken'",
+    "ERROR: Analysis of target '//:broken' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "analysis_fail_none": {
+   "argv": [
+    "build",
+    "//:broken"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:19:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:broken'",
+    "ERROR: Analysis of target '//:broken' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully"
+   ]
+  },
+  "analysis_fail_json_keep_going": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--keep_going",
+    "//:broken",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:19:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:broken'",
+    "WARNING: errors encountered while analyzing target '//:broken', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.txt",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "loading_fail_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "//nothere:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//nothere:x': no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nothere",
+    "ERROR: no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nothere",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "nobuild_ok_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--nobuild",
+    "//:ok"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions",
+    "",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "nobuild_ok_none": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:ok"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ]
+  },
+  "nobuild_analysis_fail_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--nobuild",
+    "//:broken"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:19:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:broken'",
+    "ERROR: Analysis of target '//:broken' failed; build aborted: Analysis failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "nobuild_loading_fail_json": {
+   "argv": [
+    "build",
+    "--build_event_json_file=<S>/bep.json",
+    "--nobuild",
+    "//nothere:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//nothere:x': no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nothere",
+    "ERROR: no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nothere",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "test_pass_json": {
+   "argv": [
+    "test",
+    "--build_event_json_file=<S>/bep.json",
+    "//:pass_test"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:pass_test                                                             PASSED in <T>s",
+    "",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
+   ],
+   "stderr": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Target //:pass_test up-to-date:",
+    "  bazel-bin/pass_test.sh",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 7 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "test_fail_json": {
+   "argv": [
+    "test",
+    "--build_event_json_file=<S>/bep.json",
+    "//:fail_test"
+   ],
+   "exit_code": 3,
+   "stdout": [
+    "//:fail_test                                                             FAILED in <T>s",
+    "  <S>/cases/test_fail_json/execroot/_main/bazel-out/k8-fastbuild/testlogs/fail_test/test.log",
+    "",
+    "Executed 1 out of 1 test: 1 fails locally."
+   ],
+   "stderr": [
+    "",
+    "FAIL: //:fail_test (Exit 1) (see <S>/cases/test_fail_json/execroot/_main/bazel-out/k8-fastbuild/testlogs/fail_test/test.log)",
+    "Target //:fail_test up-to-date:",
+    "  bazel-bin/fail_test.sh",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed, 1 test FAILED, 7 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "test_fail_none": {
+   "argv": [
+    "test",
+    "//:fail_test"
+   ],
+   "exit_code": 3,
+   "stdout": [
+    "//:fail_test                                                             FAILED in <T>s",
+    "  <S>/cases/test_fail_none/execroot/_main/bazel-out/k8-fastbuild/testlogs/fail_test/test.log",
+    "",
+    "Executed 1 out of 1 test: 1 fails locally."
+   ],
+   "stderr": [
+    "",
+    "FAIL: //:fail_test (Exit 1) (see <S>/cases/test_fail_none/execroot/_main/bazel-out/k8-fastbuild/testlogs/fail_test/test.log)",
+    "Target //:fail_test up-to-date:",
+    "  bazel-bin/fail_test.sh",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed, 1 test FAILED, 7 total actions"
+   ]
+  },
+  "test_build_fail_json": {
+   "argv": [
+    "test",
+    "--build_event_json_file=<S>/bep.json",
+    "//:bad_data_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:bad_data_test                                                FAILED TO BUILD",
+    "",
+    "Executed 0 out of 1 test: 1 fails to build."
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad_data_test failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 6 processes: 6 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "test_analysis_fail_json": {
+   "argv": [
+    "test",
+    "--build_event_json_file=<S>/bep.json",
+    "//:broken"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:19:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:broken'",
+    "ERROR: Analysis of target '//:broken' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "run_ok_json": {
+   "argv": [
+    "run",
+    "--build_event_json_file=<S>/bep.json",
+    "//:bin"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:bin up-to-date:",
+    "  bazel-bin/bin.sh",
+    "INFO: 6 processes: 6 internal.",
+    "INFO: Build completed successfully, 6 total actions",
+    "INFO: ",
+    "<RUNNING>",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "run_build_fail_json": {
+   "argv": [
+    "run",
+    "--build_event_json_file=<S>/bep.json",
+    "//:failing_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:53:15: Failing failing_bin.sh failed: (Exit 1): bash failed: error executing Failing command (from failing_binary rule target //:failing_bin) /bin/bash -c 'exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:failing_bin failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 5 processes: 5 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "run_data_fail_json": {
+   "argv": [
+    "run",
+    "--build_event_json_file=<S>/bep.json",
+    "//:bad_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:12:8: Executing genrule //:bad failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "Target //:bad_bin failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 6 processes: 6 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "run_not_executable_json": {
+   "argv": [
+    "run",
+    "--build_event_json_file=<S>/bep.json",
+    "//:ok"
+   ],
+   "exit_code": 2,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Cannot run target //:ok: Not executable",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  },
+  "run_analysis_fail_json": {
+   "argv": [
+    "run",
+    "--build_event_json_file=<S>/bep.json",
+    "//:broken"
+   ],
+   "exit_code": 2,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Cannot run target //:broken: Not executable",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ]
+  }
+ }
+}

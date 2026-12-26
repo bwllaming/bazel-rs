@@ -1,0 +1,55 @@
+load(":defs.bzl", "failing_binary", "script_binary", "script_test")
+
+# The bare `FAILED: ` progress line (docs/BEP.md): builds that succeed,
+# fail to execute, fail to analyze or fail to load, with and without a
+# build event file.
+genrule(
+    name = "ok",
+    outs = ["ok.txt"],
+    cmd = "echo ok > $@",
+)
+
+genrule(
+    name = "bad",
+    outs = ["bad.txt"],
+    cmd = "exit 1",
+)
+
+# An analysis failure: no such target.
+genrule(
+    name = "broken",
+    srcs = ["//sub:missing"],
+    outs = ["broken.txt"],
+    cmd = "touch $@",
+)
+
+script_test(
+    name = "pass_test",
+    code = 0,
+)
+
+script_test(
+    name = "fail_test",
+    code = 1,
+)
+
+script_binary(
+    name = "bin",
+    code = 0,
+)
+
+script_binary(
+    name = "bad_bin",
+    code = 0,
+    data = [":bad"],
+)
+
+script_test(
+    name = "bad_data_test",
+    code = 0,
+    data = [":bad"],
+)
+
+failing_binary(
+    name = "failing_bin",
+)

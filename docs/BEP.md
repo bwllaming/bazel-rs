@@ -106,6 +106,55 @@ text after `The Build Event Protocol upload timed out.` is not genuine's
 (not captured). Only build, test and run stream (genuine also query,
 cquery, aquery, fetch).
 
+## The completion bar
+
+Genuine prints a bare `FAILED: ` line after `ERROR: Build did NOT complete
+successfully` — and a bare `INFO: ` after `INFO: Build completed …` — when
+the command has a build event file or service: its UI keeps running after
+BuildCompleteEvent while a build event transport is open (UiStateTracker
+.hasActivities counts the open transports; UiEventHandler.buildComplete,
+runtime/UiEventHandler.java:715-736) and refreshes at once
+(ignoreRefreshLimitOnce). The bar of a completed build is
+SkymeldUiStateTracker.writeProgressBar's BUILD_COMPLETED case
+(SkymeldUiStateTracker.java:111-113): `writeBaseProgress(ok ? "INFO" :
+"FAILED", additionalMessage)`, the message emptied by
+UiStateTracker.buildComplete (:481-510; `ok` is false only for a failed
+build, so failed tests still show `INFO: `). Without cursor control
+(`clearProgressBar` does nothing, :1122-1132) the line stays; on a terminal
+the bar is erased when the transports close, so nothing remains. Genuine
+9.3.1 capture (tests/fixtures/bep_failed_line, 31 rows; test
+tests/bep_failed_line.rs):
+
+* every transport (JSON, binary, text, several at once), `build`, `test`
+  (also `INFO: ` after `Build completed, 1 test FAILED`) and `run`; an
+  execution, analysis or loading failure, `--keep_going` too;
+* the place: right after the completion line, before `run`'s `ERROR: Build
+  failed. Not running target` and `test`'s `ERROR: No test targets were
+  found…`, before `INFO: Build Event Protocol files produced successfully.`;
+  `run`'s `INFO: Running command line: …` follows it;
+* `--color=yes`: `ESC[31mESC[1mFAILED:ESC[0m ` and `ESC[32mINFO:ESC[0m `
+  (the attributes reset before the space, unlike event lines);
+* not without a build event file, not with `--noshow_progress` (nor under
+  the startup option `--quiet`: addProgressBar returns early);
+* without an execution phase (`--nobuild`; also `--explain`, which native
+  does not support) the tracker is UiStateTracker (SkymeldModule): the bar
+  is an empty line, or `Loading: N packages loaded` when the analysis never
+  completed (its package progress receiver is still set).
+
+Native (crate::progress::completion_bar): the plain progress lines draw it
+when a build event file or service is active, after the completion line —
+`build_did_not_complete` in main for every `Build did NOT complete
+successfully`, the plain summary's `Build completed …` for a success —
+with `--show_timestamps` after the time. Like every plain line it is off
+with `--noshow_progress`, `--quiet` and `BAZEL_RS_PROGRESS=0` (the test
+suite's default, .cargo/config.toml) and with the display on a terminal.
+Failures native reports on its fatal error path (`bazel-rs: ` and the
+error, docs/BAZELRC.md: an analysis or loading failure without
+`--keep_going`, `run`'s not-executable target) print no completion line,
+so no bar either. The capture also found `run` of a target whose build
+failed reporting `Cannot run target …: Not executable` (exit 2); it now
+fails like genuine (`Build failed. Not running target`, exit 1).
+
 ## The stream
 
 `Streamer::post` is BuildEventStreamer.post (runtime/BuildEventStreamer.java
@@ -193,9 +242,6 @@ Declared differences (normalized away, by design or not modelled):
   posted with `--noexperimental_convenience_symlinks_bep_event`;
   docs/COMMANDS.md "Convenience symlinks"). It is posted after the targets'
   completion (genuine: when the links are updated).
-* Console: the bare `FAILED: ` line genuine prints after `ERROR: Build did
-  NOT complete successfully` when a failed build writes a build event file
-  is not printed (tests/strategy_refusal.rs normalizes it).
 * Not posted: Fetch, TestProgress, TargetSummary, aspect TargetComplete
   events, analysis-failure TargetComplete events under `--keep_going` (their
   TargetConfigured ids are announced and aborted).

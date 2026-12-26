@@ -274,18 +274,81 @@ fn take_summary() -> bool {
 /// Bazel prints `INFO: Elapsed time: …` and `INFO: Build completed …` in
 /// every UI mode. Printed for a successful command (exit 0) and one whose
 /// tests failed (3); a failure's own `ERROR:` lines end the others.
-fn plain_summary(exit_code: i32) {
+/// Whether the summary printed its `INFO: Build completed …` line.
+fn plain_summary(exit_code: i32) -> bool {
     if !take_summary() || !matches!(exit_code, 0 | 3) {
-        return;
+        return false;
     }
+    let tests_failed = COUNTERS.tests_failed.load(Ordering::Relaxed);
     for line in render::summary(
         start_instant().elapsed(),
         exit_code,
         &render::Totals::current(),
-        COUNTERS.tests_failed.load(Ordering::Relaxed),
+        tests_failed,
         false,
     ) {
         crate::ui::note(&line);
+    }
+    exit_code == 0 || tests_failed > 0
+}
+
+/// The request has no execution phase (`--nobuild`, `fetch TARGET...`):
+/// Bazel then does not merge analysis and execution
+/// (SkymeldModule.determineIfMergingAnalysisExecution) and its UI is the
+/// plain UiStateTracker instead of SkymeldUiStateTracker
+/// (UiEventHandler's constructor): no `Analyzing:` line forced before the
+/// analysis summary, no empty line after it, and a different bar at the
+/// end ([`completion_bar`]).
+static NOT_MERGED: AtomicBool = AtomicBool::new(false);
+
+/// Record that the request has no execution phase ([`NOT_MERGED`]); before
+/// the analysis starts.
+pub fn set_no_execution_phase() {
+    NOT_MERGED.store(true, Ordering::Relaxed);
+}
+
+/// Whether Bazel's UI would be Skymeld's ([`NOT_MERGED`]).
+fn merged() -> bool {
+    !NOT_MERGED.load(Ordering::Relaxed)
+}
+
+/// The build completed (`ok`: successfully, tests possibly failed): its
+/// `ERROR: Build did NOT complete successfully` or `INFO: Build completed …`
+/// line just printed. With the plain lines on and a build event transport
+/// still open, Bazel draws its progress bar once more (docs/BEP.md "The
+/// completion bar"): UiEventHandler.buildComplete keeps the UI running
+/// while UiStateTracker.hasActivities (an open transport counts) and
+/// refreshes at once (ignoreRefreshLimitOnce); without cursor control the
+/// bar is a line that stays. Skymeld's is `FAILED: ` or `INFO: `
+/// (SkymeldUiStateTracker.writeProgressBar, BUILD_COMPLETED:
+/// writeBaseProgress with the message UiStateTracker.buildComplete
+/// emptied), the plain tracker's an empty line, or `Loading: N packages
+/// loaded` when the analysis never completed (its package progress
+/// receiver still set). Nothing with the display on (genuine erases the bar
+/// when the transports close), the plain lines off (`--noshow_progress`,
+/// the startup option `--quiet`, `BAZEL_RS_PROGRESS=0`) or no build event
+/// file or service. The bar's text, without the time stamp
+/// [`write_completion_bar`] puts before it.
+fn completion_bar(ok: bool) -> Option<String> {
+    if !crate::bep::active() {
+        return None;
+    }
+    plain::completion_bar(ok, merged())
+}
+
+/// Print the [`completion_bar`] `bar` (`--show_timestamps`: after the time,
+/// even an empty bar: UiStateTracker.writeProgressBar appends the time
+/// first).
+fn write_completion_bar(bar: &str) {
+    crate::snapshot::diag::line(&format!("{}{bar}", crate::ui::timestamp_prefix()));
+}
+
+/// [`completion_bar`] of a failed build, right after its `ERROR: Build did
+/// NOT complete successfully` (and before what follows it: `run`'s `Build
+/// failed. Not running target`, `test`'s `No test targets were found`).
+pub fn build_failed() {
+    if let Some(bar) = completion_bar(false) {
+        write_completion_bar(&bar);
     }
 }
 

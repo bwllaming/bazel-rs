@@ -250,6 +250,17 @@ Target //:all up-to-date:
   first lets the capture forward the whole lines it holds (bounded,
   crate::snapshot::capture::settle), so it keeps its place after them. An
   analysis snapshot hit prints no `Analyzing:` line (nothing is analyzed).
+* **Without an execution phase** (`--nobuild`, `fetch TARGET...`) Bazel does
+  not merge analysis and execution (SkymeldModule
+  .determineIfMergingAnalysisExecution) and its UI is UiStateTracker, not
+  SkymeldUiStateTracker: the analysis prints its one `Analyzing:` line, no
+  second one and no empty line before `INFO: Analyzed …` (genuine capture
+  tests/fixtures/bep_failed_line, `nobuild_ok_*`).
+* **The completion bar.** With a build event file (or service) open, the
+  build's completion line is followed by the bar once more: `FAILED: `,
+  `INFO: `, or under UiStateTracker an empty line (`Loading: N packages
+  loaded` when the analysis never completed); docs/BEP.md "The completion
+  bar".
 * **Off** with `--noshow_progress`, the startup option `--quiet` or
   `BAZEL_RS_PROGRESS=0`; `query`, `cquery`, `fetch`, `mod` and the other
   commands print none (genuine `query` prints `Loading:` lines: a declared

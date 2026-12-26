@@ -23,10 +23,11 @@
 //! failure details, the Spawn code NO_USABLE_STRATEGY_FOUND). Normalized:
 //! `INFO: Found N targets...`, which genuine's merged analysis and
 //! execution prints after the actions or, when an action fails first, not
-//! at all (declared, docs/PROGRESS.md); the order of the action failures of
-//! a `--keep_going` build (concurrent in both); and the bare `FAILED: `
-//! line genuine prints after any failed build with a build event file
-//! (declared, docs/BEP.md).
+//! at all (declared, docs/PROGRESS.md); and the order of the action
+//! failures of a `--keep_going` build (concurrent in both). The bare
+//! `FAILED: ` line both print after a failed build with a build event file
+//! is compared (docs/BEP.md "The completion bar": part of the plain progress
+//! lines, which this test turns on).
 //!
 //! B104 review: a test's tags enter its strategy selection only as legal
 //! execution-info keys (TestTargetProperties.getExecutionInfo), so a test
@@ -206,8 +207,12 @@ fn explicit_sandbox_strategies_refuse_unsandboxable_spawns_like_genuine() {
             .args(&argv)
             .current_dir(&ws)
             .env("PATH", "/usr/bin:/bin")
-            // Genuine's console only: no native result lines.
+            // Genuine's console only: no native result lines; the plain
+            // progress lines on (the kept lines never include them, but the
+            // completion bar after a failed build with a build event file
+            // is one).
             .env_remove("BAZEL_RS_RESULT_LINES")
+            .env_remove("BAZEL_RS_PROGRESS")
             .output()
             .unwrap();
         assert_ne!(output.status.code(), Some(124), "{name}: CLI timed out");
@@ -216,9 +221,8 @@ fn explicit_sandbox_strategies_refuse_unsandboxable_spawns_like_genuine() {
         let stderr = console(&String::from_utf8_lossy(&output.stderr), &ws_text);
         let expected_code = row["exit_code"].as_i64().unwrap();
         let expected_stdout = strings(&row["stdout"]);
-        let mut expected_stderr = strings(&row["stderr"]);
+        let expected_stderr = strings(&row["stderr"]);
         if let Some(events) = row.get("bep") {
-            expected_stderr.retain(|line| line != "FAILED: ");
             let native = bep_events(&bep);
             if &native != events {
                 mismatches.push(format!(

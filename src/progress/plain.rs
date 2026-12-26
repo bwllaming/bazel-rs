@@ -222,12 +222,43 @@ pub(super) fn phase_started(phase: Option<Phase>) {
     let now = Instant::now();
     emitter.write(&lines, now);
     emitter.signature = Some(Signature::of(&view, aspects));
-    if phase == Some(Phase::Analyzing) {
+    if phase == Some(Phase::Analyzing) && super::merged() {
         // ExecutionProgressReceiverAvailableEvent: ignoreRefreshLimitOnce,
         // and the analysis lines are Skymeld's ANALYSIS_AND_EXECUTION ones.
+        // (Without an execution phase the tracker is not Skymeld's and the
+        // receiver is never announced: genuine `build --nobuild` prints one
+        // `Analyzing:` line and no empty one.)
         emitter.force = true;
         emitter.receiver = true;
     }
+}
+
+/// The progress bar of a completed build (crate::progress::completion_bar)
+/// when the lines are on: under Skymeld (`merged`) `INFO: ` or, `ok`
+/// false, `FAILED: ` (writeBaseProgress: the status colored green, or red
+/// and bold, `:`, the attributes reset, a space and the emptied message);
+/// under the plain tracker the empty line its completed analysis leaves,
+/// or `Loading: N packages loaded` (its package progress receiver, which
+/// only AnalysisPhaseCompleteEvent clears; okStatus whatever the result).
+pub(super) fn completion_bar(ok: bool, merged: bool) -> Option<String> {
+    let slot = emitter();
+    let emitter = slot.as_ref()?;
+    Some(if merged {
+        match (ok, emitter.color) {
+            (true, color) => format!("{} ", green("INFO:", color)),
+            (false, true) => format!("\x1b[31m\x1b[1mFAILED:{} ", render::RESET),
+            (false, false) => "FAILED: ".to_owned(),
+        }
+    } else if emitter.analyzed || super::sample().phase >= Phase::SnapshotHit {
+        // (A snapshot hit replays the completed analysis's report.)
+        String::new()
+    } else {
+        base(
+            "Loading",
+            &format!("{} packages loaded", super::sample().packages),
+            emitter.color,
+        )
+    })
 }
 
 /// The analysis is about to report `INFO: Analyzed …`: the analysis line

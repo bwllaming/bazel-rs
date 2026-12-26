@@ -152,10 +152,17 @@ pub fn abandon() {
 
 fn end(exit_code: Option<i32>) {
     let Some(session) = session().take() else {
-        // The plain lines end before the summary (or `run`'s target).
+        // The plain lines end before the summary (or `run`'s target). The
+        // summary's `INFO: Build completed …` is the build's successful
+        // completion: the completion bar follows it (its text taken from
+        // the lines' state before they stop).
+        let bar = exit_code.and_then(|_| super::completion_bar(true));
         super::plain::stop();
-        if let Some(code) = exit_code {
-            super::plain_summary(code);
+        if let Some(code) = exit_code
+            && super::plain_summary(code)
+            && let Some(bar) = bar
+        {
+            super::write_completion_bar(&bar);
         }
         return;
     };
