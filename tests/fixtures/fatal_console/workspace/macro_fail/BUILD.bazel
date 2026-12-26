@@ -1,0 +1,4 @@
+load("//:defs.bzl", "failing_macro")
+
+# fail() in a macro.
+failing_macro(name = "x")

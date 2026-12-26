@@ -15,6 +15,7 @@ use std::process::{Command, Output};
 
 use base64::Engine as _;
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 
 struct Workspace(tempfile::TempDir);
 
@@ -110,11 +111,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr + "\n"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 /// The `bazel-out/<mnemonic>` root of a built line.
@@ -670,11 +669,11 @@ bool_for_int(name = "bool_for_int")
                  rule_line: usize,
                  rule_column: usize| {
         format!(
-            "bazel-rs: WS/e/errors.bzl:{line}:{column}: {message}\nWS/BUILD.bazel:{rule_line}:{rule_column}: Errors encountered while applying Starlark transition\n"
+            "WS/e/errors.bzl:{line}:{column}: {message}\nWS/BUILD.bazel:{rule_line}:{rule_column}: Errors encountered while applying Starlark transition\n"
         )
     };
     let at_rule = |rule_line: usize, rule_column: usize, message: &str| {
-        format!("bazel-rs: WS/BUILD.bazel:{rule_line}:{rule_column}: {message}\n")
+        format!("WS/BUILD.bazel:{rule_line}:{rule_column}: {message}\n")
     };
     // RegularTransition.evaluate errors are at the implementation (`def`
     // name); validation and conversion errors at the transition() call.
@@ -785,11 +784,13 @@ bool_for_int(name = "bool_for_int")
     // `--objccopt` still is not.
     assert_eq!(
         ws.rejected(&["//:objccopt"]),
-        at_rule(
-            14,
-            9,
-            "Starlark transition on '//command_line_option:objccopt' is not implemented in the native profile (modelled native options: compilation_mode, host_compilation_mode, stamp, strip, force_pic, platforms, plugin, host_platform, extra_toolchains, extra_execution_platforms, cpu, host_cpu, platform_suffix, collect_code_coverage, instrumentation_filter, build_runfile_links, allow_analysis_failures, build_runfile_manifests, enable_runfiles, java_runtime_version, java_language_version, tool_java_runtime_version, tool_java_language_version, copt, cxxopt, conlyopt, linkopt, per_file_copt, host_copt, host_cxxopt, host_conlyopt, host_linkopt, host_per_file_copt, ltoindexopt, action_env, ltobackendopt, per_file_ltobackendopt, features, host_features, javacopt, host_javacopt, protocopt, crosstool_top, minimum_os_version, dynamic_mode, fission, build_test_dwp, legacy_whole_archive, incompatible_remove_legacy_whole_archive, save_temps, start_end_lib, interface_shared_objects, process_headers_in_dependencies, fdo_instrument, fdo_optimize, cs_fdo_instrument, cs_fdo_absolute_path, xbinary_fdo, fdo_prefetch_hints, fdo_profile, cs_fdo_profile, propeller_optimize_absolute_cc_profile, propeller_optimize_absolute_ld_profile, propeller_optimize, memprof_profile, custom_malloc, grte_top, host_grte_top, experimental_cpp_modules, apple_generate_dsym, compiler, host_compiler, experimental_strict_java_deps, java_header_compilation, use_ijars, java_deps, experimental_one_version_enforcement, one_version_enforcement_on_java_tests, experimental_java_classpath, experimental_run_android_lint_on_java_rules, incompatible_disallow_java_import_exports, java_launcher, host_java_launcher, experimental_output_paths, modify_execution_info; read only: define)"
-        )
+        // A native limitation keeps native's fatal report.
+        "bazel-rs: ".to_owned()
+            + &at_rule(
+                14,
+                9,
+                "Starlark transition on '//command_line_option:objccopt' is not implemented in the native profile (modelled native options: compilation_mode, host_compilation_mode, stamp, strip, force_pic, platforms, plugin, host_platform, extra_toolchains, extra_execution_platforms, cpu, host_cpu, platform_suffix, collect_code_coverage, instrumentation_filter, build_runfile_links, allow_analysis_failures, build_runfile_manifests, enable_runfiles, java_runtime_version, java_language_version, tool_java_runtime_version, tool_java_language_version, copt, cxxopt, conlyopt, linkopt, per_file_copt, host_copt, host_cxxopt, host_conlyopt, host_linkopt, host_per_file_copt, ltoindexopt, action_env, ltobackendopt, per_file_ltobackendopt, features, host_features, javacopt, host_javacopt, protocopt, crosstool_top, minimum_os_version, dynamic_mode, fission, build_test_dwp, legacy_whole_archive, incompatible_remove_legacy_whole_archive, save_temps, start_end_lib, interface_shared_objects, process_headers_in_dependencies, fdo_instrument, fdo_optimize, cs_fdo_instrument, cs_fdo_absolute_path, xbinary_fdo, fdo_prefetch_hints, fdo_profile, cs_fdo_profile, propeller_optimize_absolute_cc_profile, propeller_optimize_absolute_ld_profile, propeller_optimize, memprof_profile, custom_malloc, grte_top, host_grte_top, experimental_cpp_modules, apple_generate_dsym, compiler, host_compiler, experimental_strict_java_deps, java_header_compilation, use_ijars, java_deps, experimental_one_version_enforcement, one_version_enforcement_on_java_tests, experimental_java_classpath, experimental_run_android_lint_on_java_rules, incompatible_disallow_java_import_exports, java_launcher, host_java_launcher, experimental_output_paths, modify_execution_info; read only: define)"
+            )
     );
     assert_eq!(
         ws.rejected(&["//:not_a_setting"]),
@@ -801,7 +802,7 @@ bool_for_int(name = "bool_for_int")
     );
     let error = ws.rejected(&["//:missing_target"]);
     assert!(
-        error.starts_with("bazel-rs: WS/BUILD.bazel:16:15: com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//f:nothere'"),
+        error.starts_with("WS/BUILD.bazel:16:15: com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//f:nothere'"),
         "{error}"
     );
     assert_eq!(
@@ -890,7 +891,7 @@ show(name = "dep")
     assert_eq!(
         ws.rejected(&["//:i"]),
         format!(
-            "bazel-rs: WS/BUILD.bazel:3:9: on dependency edge //:i ({top}) -|deps|-> //:dep: expected value of type 'string' for //f:color, but got 1 (int)\n"
+            "WS/BUILD.bazel:3:9: on dependency edge //:i ({top}) -|deps|-> //:dep: expected value of type 'string' for //f:color, but got 1 (int)\n"
         )
     );
     let (_, named, _) = ws.built(&["//:s"]);
@@ -935,7 +936,7 @@ defined_here(name = "by_definition")
     ws.built(&["//allowed:ok", "//denied:by_definition"]);
     assert_eq!(
         ws.rejected(&["//denied:no"]),
-        "bazel-rs: WS/denied/BUILD.bazel:3:13: in red_dbg_rule rule //denied:no: Non-allowlisted use of Starlark transition\n"
+        "WS/denied/BUILD.bazel:3:13: in red_dbg_rule rule //denied:no: Non-allowlisted use of Starlark transition\n"
     );
     // rule() validation of a declared allowlist attribute.
     for (attrs, message) in [
@@ -1280,7 +1281,7 @@ missing(name = "missing", deps = [":printing"])
     // (StarlarkBuildSettingsDetailsFunction.getBuildSettingPackages).
     assert_eq!(
         ws.rejected(&["//e:read_alias", "--//f:color=red"]),
-        "bazel-rs: WS/e/BUILD.bazel:2:11: Dependency cycle involving '//f:color' detected in aliased build settings\n"
+        "WS/e/BUILD.bazel:2:11: Dependency cycle involving '//f:color' detected in aliased build settings\n"
     );
     // Reading through an alias sees the default and resets the actual to
     // it (addDefaultStarlarkOptions + unalias + validate): the transitioned
@@ -1317,7 +1318,7 @@ missing(name = "missing", deps = [":printing"])
         assert_eq!(
             ws.rejected(&command),
             format!(
-                "bazel-rs: WS/e/fix.bzl:9:5: before calling _types: Input build setting //command_line_option:define is of type class com.google.common.collect.{class}, which is unreadable in Starlark. Please submit a feature request.\nWS/e/BUILD.bazel:4:6: Errors encountered while applying Starlark transition\n"
+                "WS/e/fix.bzl:9:5: before calling _types: Input build setting //command_line_option:define is of type class com.google.common.collect.{class}, which is unreadable in Starlark. Please submit a feature request.\nWS/e/BUILD.bazel:4:6: Errors encountered while applying Starlark transition\n"
             )
         );
     }
@@ -1330,7 +1331,7 @@ missing(name = "missing", deps = [":printing"])
     assert_eq!(root(&lines[0]), "k8-fastbuild");
     assert_eq!(
         ws.rejected(&["//e:none_stamp"]),
-        "bazel-rs: WS/e/fix.bzl:36:22: IllegalArgumentError for option 'stamp': Can not set boolean field com.google.devtools.build.lib.analysis.config.CoreOptions.stampBinaries to null value\nWS/e/BUILD.bazel:7:11: Errors encountered while applying Starlark transition\n"
+        "WS/e/fix.bzl:36:22: IllegalArgumentError for option 'stamp': Can not set boolean field com.google.devtools.build.lib.analysis.config.CoreOptions.stampBinaries to null value\nWS/e/BUILD.bazel:7:11: Errors encountered while applying Starlark transition\n"
     );
     // Every application prints (a cache hit replays the output): the rule
     // transition, its idempotency check and the delegate's application.

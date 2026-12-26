@@ -198,14 +198,36 @@ fn expected(name: &str) -> Expected {
                 "//tests:passes_test",
             ],
         },
-        "build_no_keep_going" | "build_no_keep_going_no_loading_error" | "test_no_keep_going" => {
-            Expected {
-                exit: 1,
-                stderr: &[],
-                summary: &[],
-                built: &[],
-            }
-        }
+        // Without --keep_going the failure ends like genuine's (B106,
+        // docs/PROGRESS.md "Failed builds"): the receipt's key lines but the
+        // package with errors' message (genuine: `Error evaluating '//...':
+        // error loading package 'loaderr': Package 'loaderr' contains
+        // errors`; natively the package's own error).
+        "build_no_keep_going" => Expected {
+            exit: 1,
+            stderr: &[
+                "ERROR: Build did NOT complete successfully",
+                "ERROR: Skipping '//...': Traceback (most recent call last):",
+                "WARNING: Target pattern parsing failed.",
+            ],
+            summary: &[],
+            built: &[],
+        },
+        "test_no_keep_going" => Expected {
+            exit: 1,
+            stderr: &[
+                "ERROR: Build did NOT complete successfully",
+                "ERROR: Skipping '//...': Traceback (most recent call last):",
+            ],
+            summary: &[],
+            built: &[],
+        },
+        "build_no_keep_going_no_loading_error" => Expected {
+            exit: 1,
+            stderr: &["ERROR: Build did NOT complete successfully"],
+            summary: &[],
+            built: &[],
+        },
         "test_keep_going" => Expected {
             exit: 1,
             stderr: &[

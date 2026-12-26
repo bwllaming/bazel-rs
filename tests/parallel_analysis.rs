@@ -166,8 +166,13 @@ fn failing_bzl_prints_once_and_replays_its_error() {
     // reported failure is the first one in loading order (the formatted
     // error echoes the failing line, so count the headline).
     assert!(stderr.contains("error: fail: boom"), "{stderr}");
+    // (Its `Skipping` line repeats the pattern's error, B106.)
     assert_eq!(
-        stderr.matches("cannot evaluate //rules:bad.bzl").count(),
+        stderr
+            .lines()
+            .filter(|line| !line.starts_with("ERROR: Skipping '"))
+            .filter(|line| line.contains("cannot evaluate //rules:bad.bzl"))
+            .count(),
         1,
         "{stderr}"
     );

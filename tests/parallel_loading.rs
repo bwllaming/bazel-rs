@@ -771,11 +771,19 @@ fn cross_package_load_cycle_message_is_stable_across_thread_counts() {
         assert!(!run.status.success(), "threads={threads} must fail");
         let text = stderr(&run);
         // The cycle is reported from p01's root (pattern order), naming
-        // both modules of the cycle, exactly once.
+        // both modules of the cycle, exactly once (but for the pattern's
+        // `Skipping` line, which repeats its error, B106).
         assert!(text.contains("load cycle"), "threads={threads}: {text}");
         assert!(text.contains("a.bzl"), "threads={threads}: {text}");
         assert!(text.contains("b.bzl"), "threads={threads}: {text}");
-        assert_eq!(text.matches("load cycle").count(), 1, "threads={threads}");
+        assert_eq!(
+            text.lines()
+                .filter(|line| !line.starts_with("ERROR: Skipping '"))
+                .map(|line| line.matches("load cycle").count())
+                .sum::<usize>(),
+            1,
+            "threads={threads}: {text}"
+        );
         match &reference {
             None => reference = Some((run.stdout.clone(), text)),
             Some((stdout, error)) => {

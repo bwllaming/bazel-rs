@@ -1,0 +1,1 @@
+# A package without targets: `//empty/...` and `//empty:all` match nothing.

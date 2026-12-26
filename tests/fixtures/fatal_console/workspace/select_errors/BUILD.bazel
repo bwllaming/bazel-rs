@@ -1,0 +1,50 @@
+# select() failures in the analysis.
+config_setting(
+    name = "opt",
+    values = {"compilation_mode": "opt"},
+)
+
+config_setting(
+    name = "dbg",
+    values = {"compilation_mode": "dbg"},
+)
+
+# No condition matches.
+genrule(
+    name = "no_match",
+    outs = ["no_match.txt"],
+    cmd = select({
+        ":opt": "touch $@",
+        ":dbg": "touch $@",
+    }),
+)
+
+filegroup(
+    name = "fg",
+    srcs = [],
+)
+
+# A condition that is no config_setting.
+genrule(
+    name = "bad_condition",
+    outs = ["bad_condition.txt"],
+    cmd = select({
+        ":fg": "touch $@",
+        "//conditions:default": "touch $@",
+    }),
+)
+
+# A config_setting whose flag is no target.
+config_setting(
+    name = "missing_flag",
+    flag_values = {":nothere": "x"},
+)
+
+genrule(
+    name = "bad_keys",
+    outs = ["bad_keys.txt"],
+    cmd = select({
+        ":missing_flag": "touch $@",
+        "//conditions:default": "touch $@",
+    }),
+)

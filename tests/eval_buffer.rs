@@ -449,8 +449,8 @@ fn assert_same(what: &str, eval: &Output, walk: &Output, keep_going: impl FnOnce
 /// exit code; a success's stdout the same and its stderr the same once
 /// canonicalized ([`canonical`]); a failure's error one of the walk's
 /// `--keep_going` errors (fail fast on the first confirmed error to
-/// finish: `bazel-rs: <error>` there is `ERROR: <error>` in the keep-going
-/// report) or the walk's own.
+/// finish: its `ERROR:` events are the keep-going report's) or the walk's
+/// own.
 fn compare_genuine(ws: &Workspace, args: &[&str], walk: &Output) {
     let text = stable(walk);
     let keep_going = (!walk.status.success()).then(|| keep_going_text(ws, args));
@@ -884,7 +884,7 @@ fn the_genuine_order_fails_fast_on_the_first_confirmed_error() {
     assert!(!walk.status.success(), "{walk_text}");
     let error = |text: &str| -> String {
         text.lines()
-            .skip_while(|line| !line.starts_with("bazel-rs: analysis of"))
+            .skip_while(|line| !line.starts_with("ERROR: analysis of"))
             .collect::<Vec<_>>()
             .join("\n")
     };

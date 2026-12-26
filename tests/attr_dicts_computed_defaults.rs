@@ -600,10 +600,11 @@ r(name = "empty")
         &f.run("build", &["//:nope"]),
         "no such package '@@[unknown repo 'nope' requested from @@]//': The repository '@@[unknown repo 'nope' requested from @@]' could not be resolved: No repository visible as '@nope' from main repository and referenced by '//:nope'",
     );
+    // The package's error event, then the edge's (B106: genuine's failure
+    // console, docs/PROGRESS.md "Failed builds").
     assert!(
-        stderr.starts_with(
-            "bazel-rs: no such package '@@[unknown repo 'nope' requested from @@]//': "
-        ),
+        stderr
+            .starts_with("ERROR: no such package '@@[unknown repo 'nope' requested from @@]//': "),
         "{stderr}"
     );
     f.built(&f.run("build", &["//:ok"]));
@@ -626,11 +627,11 @@ r(name = "empty")
         "/both/BUILD.bazel:2:9: in m attribute of nonempty rule //both:ne_unset: attribute must be non empty\n",
     );
     // Attribute errors at the rule's location (genuine Bazel 9.3: both
-    // lines at 2:9, tests/fixtures/attr_dicts_computed_defaults/reference_receipt.json).
+    // lines at 2:9, tests/fixtures/attr_dicts_computed_defaults/reference_receipt.json),
+    // in attribute order, then the target's analysis failure (B106).
+    let second = "/both/BUILD.bazel:2:9: in l attribute of nonempty rule //both:ne_unset: attribute must be non empty\nERROR: ";
     assert!(
-        stderr.ends_with(
-            "/both/BUILD.bazel:2:9: in l attribute of nonempty rule //both:ne_unset: attribute must be non empty\n"
-        ),
+        stderr.find("in m attribute") < stderr.find(second) && stderr.contains(second),
         "{stderr}"
     );
 }

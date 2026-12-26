@@ -148,12 +148,39 @@ successfully`, the plain summary's `Build completed …` for a success —
 with `--show_timestamps` after the time. Like every plain line it is off
 with `--noshow_progress`, `--quiet` and `BAZEL_RS_PROGRESS=0` (the test
 suite's default, .cargo/config.toml) and with the display on a terminal.
-Failures native reports on its fatal error path (`bazel-rs: ` and the
-error, docs/BAZELRC.md: an analysis or loading failure without
-`--keep_going`, `run`'s not-executable target) print no completion line,
-so no bar either. The capture also found `run` of a target whose build
-failed reporting `Cannot run target …: Not executable` (exit 2); it now
-fails like genuine (`Build failed. Not running target`, exit 1).
+A target pattern phase or analysis failure without `--keep_going` and
+`run`'s not-executable target print the completion line and the bar too
+(B106, docs/PROGRESS.md "Failed builds"). The capture also found `run` of
+a target whose build failed reporting `Cannot run target …: Not
+executable` (exit 2); it now fails like genuine (`Build failed. Not
+running target`, exit 1).
+
+## Failed builds
+
+A build that fails before it executes (B106, `bep::failed_before_execution`;
+genuine capture tests/fixtures/fatal_console) posts what genuine posts
+before the failure — the workspace, the canonical command line, the
+workspace status — and then: a loading failure aborts the Pattern id
+`LOADING_FAILURE` with the message as its description (genuine's `test`
+aborts it without a reason when its determineTests reported no `Skipping`
+line, docs/PROGRESS.md "Failed builds"; a pattern that does not parse is a
+`target_patterns` LABEL_SYNTAX_ERROR); an analysis failure posts the
+Pattern expanded with the requested targets' TargetConfigured ids as
+children, aborted `ANALYSIS_FAILURE`, and BuildFinished's exit code is
+`PARSING_FAILURE` (code 1); missing inputs abort them `INCOMPLETE`; `run`'s
+rejected target without a reason. BuildFinished's failure detail is
+genuine's for `build` (`test` and `run` report none): the message
+(`Analysis of target 'L' failed; build aborted: CAUSE`, a cycle's `… due to
+cycle`) with its category (`package_loading` TARGET_MISSING /
+IMPORT_STARLARK_FILE_ERROR, `analysis` CONFIGURED_VALUE_CREATION_FAILED /
+CYCLE / INCOMPATIBLE_TARGET_REQUESTED, `toolchain` NO_MATCHING_TOOLCHAIN,
+`execution` SOURCE_INPUT_MISSING). A failed `--keep_going` build reports
+BuildView's detail (`target_patterns` TARGET_PATTERN_PARSE_FAILURE,
+`analysis` GENERIC_LOADING_PHASE_FAILURE / NOT_ALL_TARGETS_ANALYZED) and
+aborts its failed targets' TargetConfigured `ANALYSIS_FAILURE`. Declared:
+the root-cause ids genuine aborts (`configuredLabel`, `unconfiguredLabel`),
+a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
+TargetConfigured/TargetComplete events of missing inputs.
 
 ## The stream
 

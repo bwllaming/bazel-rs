@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 
 struct Workspace(tempfile::TempDir);
 
@@ -107,11 +108,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr + "\n"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 /// `(abcdef0)` configuration identifiers in `While resolving toolchains for
@@ -267,7 +266,7 @@ fn resolution_selects_by_target_and_execution_platform() {
     ]);
     assert_eq!(
         diagnostic,
-        "bazel-rs: WS/u/BUILD.bazel:2:4: While resolving toolchains for target //u:u (CONFIG): No matching toolchains found for types:\n  //tc:type\nTo debug, rerun with --toolchain_resolution_debug='//tc:type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.\n"
+        "WS/u/BUILD.bazel:2:4: While resolving toolchains for target //u:u (CONFIG): No matching toolchains found for types:\n  //tc:type\nTo debug, rerun with --toolchain_resolution_debug='//tc:type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.\n"
     );
     // Rules without toolchain types resolve nothing (the default host
     // platform is not needed natively), and the toolchain targets
@@ -383,7 +382,7 @@ dev = rule(implementation = _impl, toolchains = [config_common.toolchain_type("/
     // An explicit label is kept whatever its rule class.
     assert_eq!(
         ws.rejected(&["--extra_toolchains=//names:fg", "//u:o"]),
-        "bazel-rs: WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//names:fg': target does not provide the DeclaredToolchainInfo provider\n"
+        "WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//names:fg': target does not provide the DeclaredToolchainInfo provider\n"
     );
     // The root's dev registrations count unless --ignore_dev_dependency;
     // a dependency's never do.
@@ -407,7 +406,7 @@ dev = rule(implementation = _impl, toolchains = [config_common.toolchain_type("/
     );
     assert_eq!(
         ws.rejected(&["//u:o"]),
-        "bazel-rs: WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//tc:type': target does not provide the DeclaredToolchainInfo provider\n"
+        "WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//tc:type': target does not provide the DeclaredToolchainInfo provider\n"
     );
     ws.file(
         "MODULE.bazel",
@@ -509,23 +508,23 @@ same = rule(implementation = _impl, toolchains = ["//libc:same_type"], attrs = {
     for (attributes, expected) in [
         (
             "use_target_platform_constraints = True, exec_compatible_with = ['//os:linux']",
-            "bazel-rs: WS/bad/BUILD.bazel:1:10: in use_target_platform_constraints attribute of toolchain rule //bad:bad: Cannot set use_target_platform_constraints to True and also set exec_compatible_with or target_compatible_with\n",
+            "WS/bad/BUILD.bazel:1:10: in use_target_platform_constraints attribute of toolchain rule //bad:bad: Cannot set use_target_platform_constraints to True and also set exec_compatible_with or target_compatible_with\n",
         ),
         (
             "exec_compatible_with = ['//os:linux', '//os:osx'], target_compatible_with = ['//os:unconstrained', '//os:gnu.2.28']",
-            "bazel-rs: WS/bad/BUILD.bazel:1:10: in exec_compatible_with attribute of toolchain rule //bad:bad: Duplicate constraint values detected: constraint_setting //os:os has [//os:linux, //os:osx]\nWS/bad/BUILD.bazel:1:10: in target_compatible_with attribute of toolchain rule //bad:bad: Duplicate constraint values detected: constraint_setting //os:libc has [//os:unconstrained, //os:gnu.2.28]\n",
+            "WS/bad/BUILD.bazel:1:10: in exec_compatible_with attribute of toolchain rule //bad:bad: Duplicate constraint values detected: constraint_setting //os:os has [//os:linux, //os:osx]\nWS/bad/BUILD.bazel:1:10: in target_compatible_with attribute of toolchain rule //bad:bad: Duplicate constraint values detected: constraint_setting //os:libc has [//os:unconstrained, //os:gnu.2.28]\n",
         ),
         (
             "target_settings = [':fg']",
-            "bazel-rs: WS/bad/BUILD.bazel:1:10: in target_settings attribute of toolchain rule //bad:bad: filegroup rule '//bad:fg' is misplaced here (expected config_setting)\n",
+            "WS/bad/BUILD.bazel:1:10: in target_settings attribute of toolchain rule //bad:bad: filegroup rule '//bad:fg' is misplaced here (expected config_setting)\n",
         ),
         (
             "target_settings = ['f.txt']",
-            "bazel-rs: WS/bad/BUILD.bazel:1:10: in target_settings attribute of toolchain rule //bad:bad: source file '//bad:f.txt' is misplaced here (expected no files)\n",
+            "WS/bad/BUILD.bazel:1:10: in target_settings attribute of toolchain rule //bad:bad: source file '//bad:f.txt' is misplaced here (expected no files)\n",
         ),
         (
             "toolchain_type = ':fg'",
-            "bazel-rs: WS/bad/BUILD.bazel:1:10: in toolchain_type attribute of toolchain rule //bad:bad: filegroup rule '//bad:fg' is misplaced here (expected toolchain_type) and '//bad:fg' does not have mandatory providers: 'ToolchainTypeInfo'\n",
+            "WS/bad/BUILD.bazel:1:10: in toolchain_type attribute of toolchain rule //bad:bad: filegroup rule '//bad:fg' is misplaced here (expected toolchain_type) and '//bad:fg' does not have mandatory providers: 'ToolchainTypeInfo'\n",
         ),
     ] {
         let toolchain_type = if attributes.starts_with("toolchain_type") {
@@ -631,7 +630,7 @@ optional_alias(name = "optional")
     assert_eq!(
         ws.rejected(&["//e:hint_only"]),
         format!(
-            "bazel-rs: WS/e/BUILD.bazel:6:10: While resolving toolchains for target //e:hint_only (CONFIG): No matching toolchains found for types:\n  //e:hint: Register a hint toolchain.\nTo debug, rerun with --toolchain_resolution_debug='//e:hint'\n{footer}"
+            "WS/e/BUILD.bazel:6:10: While resolving toolchains for target //e:hint_only (CONFIG): No matching toolchains found for types:\n  //e:hint: Register a hint toolchain.\nTo debug, rerun with --toolchain_resolution_debug='//e:hint'\n{footer}"
         )
     );
     // Every missing mandatory type, in request order; the platform's own
@@ -639,7 +638,7 @@ optional_alias(name = "optional")
     assert_eq!(
         ws.rejected(&["//e:two"]),
         format!(
-            "bazel-rs: WS/e/BUILD.bazel:7:4: While resolving toolchains for target //e:two (CONFIG): No matching toolchains found for types:\n  //e:plain\n  //e:hint: Register a hint toolchain.\nTo debug, rerun with --toolchain_resolution_debug='//e:plain|//e:hint'\n{footer}"
+            "WS/e/BUILD.bazel:7:4: While resolving toolchains for target //e:two (CONFIG): No matching toolchains found for types:\n  //e:plain\n  //e:hint: Register a hint toolchain.\nTo debug, rerun with --toolchain_resolution_debug='//e:plain|//e:hint'\n{footer}"
         )
     );
     assert!(
@@ -660,19 +659,19 @@ optional_alias(name = "optional")
     );
     assert_eq!(
         ws.rejected(&["//e:not_a_type"]),
-        "bazel-rs: WS/e/BUILD.bazel:9:11: While resolving toolchains for target //e:not_a_type (CONFIG): Target //e:fg was referenced as a toolchain type, but does not provide ToolchainTypeInfo\n"
+        "WS/e/BUILD.bazel:9:11: While resolving toolchains for target //e:not_a_type (CONFIG): Target //e:fg was referenced as a toolchain type, but does not provide ToolchainTypeInfo\n"
     );
     assert_eq!(
         ws.rejected(&["//e:toolchain_as_type"]),
-        "bazel-rs: WS/e/BUILD.bazel:10:18: While resolving toolchains for target //e:toolchain_as_type (CONFIG): Target //tc:linux was referenced as a toolchain type, but is a toolchain instance. Is the rule definition for the target you're building setting \"toolchains =\" to a toolchain() instead of the expected toolchain_type()?\n"
+        "WS/e/BUILD.bazel:10:18: While resolving toolchains for target //e:toolchain_as_type (CONFIG): Target //tc:linux was referenced as a toolchain type, but is a toolchain instance. Is the rule definition for the target you're building setting \"toolchains =\" to a toolchain() instead of the expected toolchain_type()?\n"
     );
     assert_eq!(
         ws.rejected(&["//e:missing_type"]),
-        "bazel-rs: WS/e/BUILD.bazel: no such target '//e:nope': target 'nope' not declared in package 'e' defined by WS/e/BUILD.bazel\nWS/e/BUILD.bazel:11:13: While resolving toolchains for target //e:missing_type (CONFIG): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//e:nope': target 'nope' not declared in package 'e' defined by WS/e/BUILD.bazel\n"
+        "WS/e/BUILD.bazel: no such target '//e:nope': target 'nope' not declared in package 'e' defined by WS/e/BUILD.bazel\nWS/e/BUILD.bazel:11:13: While resolving toolchains for target //e:missing_type (CONFIG): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//e:nope': target 'nope' not declared in package 'e' defined by WS/e/BUILD.bazel\n"
     );
     assert_eq!(
         ws.rejected(&["//e:foreign_missing"]),
-        "bazel-rs: WS/tc/BUILD.bazel: no such target '//tc:nope': target 'nope' not declared in package 'tc' defined by WS/tc/BUILD.bazel\nWS/e/BUILD.bazel:12:16: While resolving toolchains for target //e:foreign_missing (CONFIG): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//tc:nope': target 'nope' not declared in package 'tc' defined by WS/tc/BUILD.bazel\n"
+        "WS/tc/BUILD.bazel: no such target '//tc:nope': target 'nope' not declared in package 'tc' defined by WS/tc/BUILD.bazel\nWS/e/BUILD.bazel:12:16: While resolving toolchains for target //e:foreign_missing (CONFIG): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//tc:nope': target 'nope' not declared in package 'tc' defined by WS/tc/BUILD.bazel\n"
     );
     // An alias type resolves to the actual type.
     let output = ws.run(&["build", "--host_platform=//p:linux", "//e:alias_type"]);
@@ -710,11 +709,11 @@ on_linux = rule(implementation = _impl, exec_compatible_with = ["//os:linux"])
     // (PlatformKeys.filterExecutionPlatforms; NoMatchingPlatformData.formatError).
     assert_eq!(
         ws.rejected(&["//x:osx"]),
-        "bazel-rs: WS/x/BUILD.bazel:2:7: While resolving toolchains for target //x:osx (CONFIG): Unable to find an execution platform for target platform //p:linux from available execution platforms []\n"
+        "WS/x/BUILD.bazel:2:7: While resolving toolchains for target //x:osx (CONFIG): Unable to find an execution platform for target platform //p:linux from available execution platforms []\n"
     );
     assert_eq!(
         ws.rejected(&["//x:osx_typed"]),
-        "bazel-rs: WS/x/BUILD.bazel:3:13: While resolving toolchains for target //x:osx_typed (CONFIG): No matching toolchains found for types:\n  //tc:type\nTo debug, rerun with --toolchain_resolution_debug='//tc:type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.\n"
+        "WS/x/BUILD.bazel:3:13: While resolving toolchains for target //x:osx_typed (CONFIG): No matching toolchains found for types:\n  //tc:type\nTo debug, rerun with --toolchain_resolution_debug='//tc:type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.\n"
     );
     // A host platform with check_toolchain_types is no execution platform
     // for a rule without toolchain types. (Its allowed_toolchain_types are
@@ -724,7 +723,7 @@ on_linux = rule(implementation = _impl, exec_compatible_with = ["//os:linux"])
     // build cannot reproduce Bazel here.)
     assert_eq!(
         ws.rejected_raw(&["build", "--host_platform=//p:strict", "//u:g"]),
-        "bazel-rs: WS/u/BUILD.bazel:4:8: While resolving toolchains for target //u:g (CONFIG): Unable to find an execution platform for target platform //p:strict from available execution platforms [//p:strict]\n"
+        "WS/u/BUILD.bazel:4:8: While resolving toolchains for target //u:g (CONFIG): Unable to find an execution platform for target platform //p:strict from available execution platforms [//p:strict]\n"
     );
     // The target's exec_compatible_with filters too; ctx.attr exposes its
     // constraint values.
@@ -746,11 +745,11 @@ show_exec = rule(implementation = _impl)
     assert_eq!(ws.built(&["//y:linux"]), "@@//os:linux True\n");
     assert_eq!(
         ws.rejected(&["//y:osx"]),
-        "bazel-rs: WS/y/BUILD.bazel:3:10: While resolving toolchains for target //y:osx (CONFIG): Unable to find an execution platform for target platform //p:linux from available execution platforms []\n"
+        "WS/y/BUILD.bazel:3:10: While resolving toolchains for target //y:osx (CONFIG): Unable to find an execution platform for target platform //p:linux from available execution platforms []\n"
     );
     assert_eq!(
         ws.rejected(&["//y:not_constraint"]),
-        "bazel-rs: WS/y/BUILD.bazel:4:10: While resolving toolchains for target //y:not_constraint (CONFIG): Target //y:fg was referenced as a constraint_value, but does not provide ConstraintValueInfo\n"
+        "WS/y/BUILD.bazel:4:10: While resolving toolchains for target //y:not_constraint (CONFIG): Target //y:fg was referenced as a constraint_value, but does not provide ConstraintValueInfo\n"
     );
     // A missing or non-constraint label in rule(exec_compatible_with).
     ws.file(
@@ -767,7 +766,7 @@ on_fg = rule(implementation = _impl, exec_compatible_with = ["//x:fg"])
     );
     assert_eq!(
         ws.rejected(&["//x:fg_rule"]),
-        "bazel-rs: WS/x/BUILD.bazel:2:6: While resolving toolchains for target //x:fg_rule (CONFIG): Target //x:fg was referenced as a constraint_value, but does not provide ConstraintValueInfo\n"
+        "WS/x/BUILD.bazel:2:6: While resolving toolchains for target //x:fg_rule (CONFIG): Target //x:fg was referenced as a constraint_value, but does not provide ConstraintValueInfo\n"
     );
 }
 
@@ -895,7 +894,7 @@ auto = rule(implementation = _empty, toolchains = ["//tc:type"], attrs = {"_use_
     // ToolchainInfo; its analysis errors are its own.
     assert_eq!(
         ws.rejected(&["//s:no_info"]),
-        "bazel-rs: WS/s/BUILD.bazel:17:8: While resolving toolchains for target //s:no_info (CONFIG): toolchain type //s:noinfo_type resolved to target //s:noinfo_impl, but that target does not provide ToolchainInfo\n"
+        "WS/s/BUILD.bazel:17:8: While resolving toolchains for target //s:no_info (CONFIG): toolchain type //s:noinfo_type resolved to target //s:noinfo_impl, but that target does not provide ToolchainInfo\n"
     );
     assert!(
         ws.rejected(&["//s:broken"])
@@ -993,15 +992,15 @@ toolchain(name = "exec_user", toolchain_type = "//tc:other", exec_compatible_wit
     }
     assert_eq!(
         ws.rejected(&["--extra_toolchains=//nothere/...", "//u:o"]),
-        "bazel-rs: WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//nothere/...': no targets found beneath 'nothere'\n"
+        "WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//nothere/...': no targets found beneath 'nothere'\n"
     );
     assert_eq!(
         ws.rejected(&["--extra_toolchains=//nothere:all", "//u:o"]),
-        "bazel-rs: WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//nothere:all': while parsing '//nothere:all': no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nothere\n"
+        "WS/u/BUILD.bazel:3:10: While resolving toolchains for target //u:o (CONFIG): invalid registered toolchain '//nothere:all': while parsing '//nothere:all': no such package 'nothere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nothere\n"
     );
     assert_eq!(
         ws.rejected(&["--extra_toolchains=@nope//:x", "//u:o"]),
-        "bazel-rs: Analysis of target '//u:o' failed; build aborted: No repository visible as '@nope' from main repository\n"
+        "Analysis of target '//u:o' failed; build aborted: No repository visible as '@nope' from main repository\n"
     );
     // A registered target that needs toolchain resolution itself
     // (RegisteredToolchainsCycleReporter); of several, Bazel names the last.
@@ -1033,7 +1032,7 @@ toolchain(name = "exec_user", toolchain_type = "//tc:other", exec_compatible_wit
     assert_eq!(
         ws.rejected(&["//ur:unknown_repo"]),
         format!(
-            "bazel-rs: {message}\nWS/ur/BUILD.bazel:2:13: While resolving toolchains for target //ur:unknown_repo (CONFIG): com.google.devtools.build.lib.packages.BuildFileNotFoundException: {message}\n"
+            "{message}\nWS/ur/BUILD.bazel:2:13: While resolving toolchains for target //ur:unknown_repo (CONFIG): com.google.devtools.build.lib.packages.BuildFileNotFoundException: {message}\n"
         )
     );
 }

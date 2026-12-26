@@ -4020,6 +4020,17 @@ pub struct Engine {
     /// loading errors of its packages, each skipped (`Some`), instead of
     /// failing the pattern (`None`).
     pattern_load_errors: Option<Vec<String>>,
+    /// The pattern whose parsing (`true`) or expansion failed a target
+    /// pattern phase without `--keep_going` (its `Skipping 'P': …`,
+    /// crate::failure_console).
+    failed_pattern: Option<(String, bool)>,
+    /// The labels the last analysis requested (a failed `cquery`'s `Analysis
+    /// of target 'L' failed; build aborted`, crate::failure_console).
+    analysis_requested: Vec<Label>,
+    /// The last planning failed on missing (or unreadable) action inputs: an
+    /// execution failure Bazel reports when the action runs
+    /// (crate::failure_console); the requested targets it fails.
+    input_failure: Option<Vec<Label>>,
     /// `query`: a package whose BUILD file fails part-way loads with the
     /// targets it declared before the failure (a package with errors,
     /// Package.containsErrors) instead of failing (crate::engine::query).
@@ -4172,6 +4183,9 @@ impl Engine {
             skipped_incompatible: BTreeSet::new(),
             incompatible_errors: BTreeMap::new(),
             pattern_load_errors: None,
+            failed_pattern: None,
+            analysis_requested: Vec::new(),
+            input_failure: None,
             keep_packages_in_error: false,
             packages_in_error: HashMap::new(),
             package_error_events: Vec::new(),
@@ -4642,6 +4656,26 @@ impl Engine {
     /// Bazel's `ERROR: ` prefix by the CLI).
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
+    }
+
+    /// The pattern whose parsing (`true`) or expansion failed the last
+    /// target pattern phase without `--keep_going` (taken).
+    pub fn take_failed_pattern(&mut self) -> Option<(String, bool)> {
+        self.failed_pattern.take()
+    }
+
+    /// The labels the last analysis requested (taken).
+    pub fn take_analysis_requested(&mut self) -> Vec<Label> {
+        std::mem::take(&mut self.analysis_requested)
+    }
+
+    /// Whether the last planning failed on missing (or unreadable) action
+    /// inputs (taken): the requested targets the failure fails (those whose
+    /// requested or hidden artifacts are missing or built by an action that
+    /// needs a failing one; genuine posts their failed TargetComplete, a
+    /// test of theirs FAILED TO BUILD and the others NO STATUS).
+    pub fn take_input_failure(&mut self) -> Option<Vec<Label>> {
+        self.input_failure.take()
     }
 
     fn ignored(&self, repository: &str) -> Result<Arc<IgnoredSubdirectories>, String> {
@@ -5293,17 +5327,28 @@ impl Engine {
         filter_manual: bool,
         build: bool,
     ) -> Result<Vec<Label>, String> {
-        let parsed = patterns
-            .iter()
-            .map(|pattern| crate::target_pattern::parse(pattern, relative_directory))
-            .collect::<Result<Vec<_>, _>>()?;
+        self.failed_pattern = None;
+        let mut parsed = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            match crate::target_pattern::parse(pattern, relative_directory) {
+                Ok(pattern) => parsed.push(pattern),
+                Err(error) => {
+                    self.failed_pattern = Some((pattern.clone(), true));
+                    return Err(error);
+                }
+            }
+        }
         let mut selected = BTreeSet::new();
         for (position, pattern) in parsed.iter().enumerate() {
             let filter = filter_manual && !pattern.negative;
             self.track_pattern(Some(position));
             let targets = self.expand_pattern(pattern, filter, build);
             self.track_pattern(None);
-            let targets = targets.map_err(PatternError::into_message)?;
+            if targets.is_err() {
+                self.failed_pattern = Some((pattern.original.clone(), false));
+            }
+            let targets =
+                targets.map_err(|error| package_error_message(pattern, error.into_message()))?;
             if pattern.negative {
                 selected.retain(|label| !targets.contains(label));
             } else {
@@ -8483,7 +8528,7 @@ impl Engine {
                 Err(error) => failures.skipped.push(format!(
                     "Skipping '{}': {}",
                     pattern.original,
-                    error.into_message()
+                    package_error_message(pattern, error.into_message())
                 )),
             }
         }
@@ -11487,7 +11532,21 @@ impl Engine {
         result
     }
 
+    /// [`Self::plan_one_target_inner`] with a rule error's
+    /// ConfiguredValueCreationException event (B106, [`configured_failure`]).
     fn plan_one_target_body(
+        &mut self,
+        state: &mut ActionPlanning,
+        key: &ConfiguredTargetKey,
+        rule: &Arc<Rule>,
+        configured: &mut ConfiguredNodes,
+        index: u64,
+    ) -> Result<(), String> {
+        self.plan_one_target_inner(state, key, rule, configured, index)
+            .map_err(|error| configured_failure(error, rule, key.config))
+    }
+
+    fn plan_one_target_inner(
         &mut self,
         state: &mut ActionPlanning,
         key: &ConfiguredTargetKey,
@@ -11675,7 +11734,7 @@ impl Engine {
                 // analysis failed: `Analysis failed`).
                 Err(error) if self.keep_going => {
                     let dependency =
-                        active.len() > 1 && !keep_going::own_select_failure(&error, label);
+                        keep_going::dependency_failure(&error, label, active.len() > 1);
                     self.keep_going_state.error(error);
                     self.keep_going_state
                         .failed_targets
@@ -12129,6 +12188,8 @@ impl Engine {
         self.build_info_actions.clear();
         self.keep_going_state = keep_going::State::default();
         self.keep_going_plan = None;
+        self.input_failure = None;
+        self.analysis_requested = labels.to_vec();
         self.skipped_incompatible.clear();
         self.incompatible_errors.clear();
         // TargetPatternPhaseFunction.maybeReportDeprecation
@@ -13881,6 +13942,14 @@ impl Engine {
             ));
         }
         crate::perf_mark("plan.tail.inputs_checked");
+        // Without an execution phase (`--nobuild`) no input is ever read:
+        // Bazel reports none missing (genuine 9.3.1 `build --nobuild` of a
+        // genrule with a missing source succeeds, tests/fixtures/fatal_console).
+        if !self.execute_build {
+            errors.clear();
+            missing_nodes.clear();
+            by_target.clear();
+        }
         if !errors.is_empty() {
             errors.splice(0..0, events);
         }
@@ -13892,7 +13961,8 @@ impl Engine {
         self.source_directories_checked = check_directories && !unchecked.get();
         let mut input_unbuilt: Vec<Label> = Vec::new();
         let input_errors = if self.keep_going && !errors.is_empty() {
-            let mut failed: HashSet<String> = missing_nodes.into_iter().collect();
+            let mut failed: HashSet<String> =
+                std::mem::take(&mut missing_nodes).into_iter().collect();
             loop {
                 let before = failed.len();
                 for node in nodes.iter() {
@@ -13915,6 +13985,47 @@ impl Engine {
             Vec::new()
         };
         if !errors.is_empty() {
+            // An execution failure of the actions they name, found here
+            // (crate::failure_console: the CLI reports it like Bazel's
+            // failed action), of the requested targets that need them.
+            let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (position, node) in nodes.iter().enumerate() {
+                for dependency in node.all_dependencies() {
+                    index
+                        .entry(dependency.action_id.as_str())
+                        .or_default()
+                        .push(position);
+                }
+            }
+            let mut failed: HashSet<&str> = missing_nodes.iter().map(String::as_str).collect();
+            let mut queue: Vec<&str> = failed.iter().copied().collect();
+            while let Some(id) = queue.pop() {
+                for position in index.get(id).into_iter().flatten() {
+                    let dependent = nodes[*position].action.id.as_str();
+                    if failed.insert(dependent) {
+                        queue.push(dependent);
+                    }
+                }
+            }
+            let mut failed_labels: Vec<Label> =
+                by_target.iter().map(|(label, _)| label.clone()).collect();
+            let artifacts = requested
+                .iter()
+                .map(|(key, artifact)| (&key.label, artifact))
+                .chain(
+                    hidden
+                        .iter()
+                        .map(|(owner, artifact)| (&owners.keys[*owner].label, artifact)),
+                );
+            for (label, artifact) in artifacts {
+                if let Some((id, _)) = &artifact.producer
+                    && failed.contains(id.as_str())
+                    && !failed_labels.contains(label)
+                {
+                    failed_labels.push(label.clone());
+                }
+            }
+            self.input_failure = Some(failed_labels);
             return Err(errors.join("\n"));
         }
         // --keep_going (docs/KEEP_GOING.md): what each analyzed requested
@@ -14345,6 +14456,46 @@ fn located(location: Option<&str>, message: String) -> String {
         Some(location) => format!("{location}: {message}"),
         None => message,
     }
+}
+
+/// A pattern's failure to load the package it names
+/// (BuildFileContainsErrorsException): a BUILD file whose loads fail is
+/// `error loading package 'P': MESSAGE` (genuine 9.3.1 captures
+/// tests/fixtures/fatal_console, keep_going, package_errors). Main
+/// repository packages named by a single target or `:all` pattern; other
+/// messages unchanged.
+fn package_error_message(pattern: &crate::target_pattern::Pattern, message: String) -> String {
+    use crate::target_pattern::Kind;
+    let names_package = matches!(
+        pattern.kind,
+        Kind::SingleTarget { .. } | Kind::TargetsInPackage { .. }
+    );
+    if names_package && pattern.repo.is_none() && message.starts_with("cannot load '") {
+        format!("error loading package '{}': {message}", pattern.package)
+    } else {
+        message
+    }
+}
+
+/// `error` of `rule`'s configured target in `config` with
+/// ConfiguredTargetFunction's `LOC: Analysis of target 'L' (config: C)
+/// failed` event after its own rule errors
+/// (crate::failure_console::with_configured_failure; the short id of the
+/// native configuration, like the toolchain resolution's `(C)`). The
+/// engine's retry signals pass unchanged (none is a rule error).
+pub(crate) fn configured_failure(error: String, rule: &Rule, config: ConfigId) -> String {
+    // An evaluator payload renders later (a cycle, which genuine reports
+    // without the event, or a registration report).
+    if eval::linearize::chains::has_payload(&error) {
+        return error;
+    }
+    let id = config.to_string();
+    crate::failure_console::with_configured_failure(
+        error,
+        &crate::rule_declarations::canonical_form(&rule.label),
+        rule.location.as_deref(),
+        &id[..id.len().min(7)],
+    )
 }
 
 /// A genrule with `executable = True` (a nonconfigurable boolean).
@@ -17946,6 +18097,12 @@ mod tests {
         } else {
             ""
         };
+        // The rule error's ConfiguredValueCreationException event follows
+        // it (B106, genuine 9.3.1 capture tests/fixtures/fatal_console).
+        let (error, event) = error
+            .split_once(&format!("\nAnalysis of target '{consumer}' (config: "))
+            .unwrap_or_else(|| panic!("no configured failure event: {error}"));
+        assert!(event.ends_with(") failed"), "{event}");
         assert_eq!(
             error,
             format!(

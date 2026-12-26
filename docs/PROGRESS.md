@@ -88,8 +88,9 @@ tests/console_text.rs):
   CriticalPathComputer finalizes every ActionCompletionEvent). No thousands separator (UiStateTracker). Without the
   display they are printed for exits 0 and 3, and before the `ERROR: Build
   did NOT complete successfully` of a failed action (with or without
-  `--keep_going`; without the completion line); another failure ends with
-  its own `ERROR:` lines; the display prints them for every exit. The
+  `--keep_going`; without the completion line) or of a target pattern
+  phase or analysis failure ([Failed builds](#failed-builds)); the display
+  prints them for every exit. The
   native `bazel-rs: N actions executed, M cache hits …` line stays. The
   counts are a cold server's: genuine with `--batch` (or after `shutdown`)
   reports an unchanged rebuild as `1 process: N action cache hit, 1
@@ -157,6 +158,112 @@ Declared differences: genuine's merged analysis and execution prints
 `INFO: Found N targets...` after the actions (bazel-rs before them), the
 execution root of `cd` is the action's private one, and the configuration
 checksum is the native ConfigId.
+
+## Failed builds
+
+A `build`, `test`, `run` or `cquery` whose target pattern phase or analysis
+fails without `--keep_going` ends like Bazel 9.3.1, not with native's fatal
+`bazel-rs: <error>` report (B106; crate::failure_console, main's
+`fail_loading`, `fail_analysis` and `fail_inputs`; genuine capture
+tests/fixtures/fatal_console, tests/fatal_console.rs):
+
+* **Loading** (TargetPatternPhaseFunction, BuildTool's
+  TargetParsingException): a package's error events first, then `WARNING:
+  Target pattern parsing failed.`, `ERROR: Skipping 'P': MESSAGE`, `ERROR:
+  MESSAGE`. `test` prints no warning for a pattern that failed to expand:
+  its determineTests leaves the phase unfinished (Skymeld's scheduling
+  decides what is reported: genuine's captures print the `Skipping` line in
+  three of five cases, the warning in none); a pattern that does not parse
+  prints both. A pattern naming a package whose BUILD file's loads fail
+  says BuildFileContainsErrorsException's `error loading package 'P':
+  MESSAGE` (also under `--keep_going`).
+* **Analysis** (SkyframeErrorProcessor, ViewCreationFailedException):
+  Skymeld's empty progress line, then the root cause's events, one `ERROR:`
+  line each (native errors join events with a newline; an event starts at a
+  line located at a build file: a missing dependency's lookup error and
+  its edge are two), a rule error's ConfiguredTargetFunction event `LOC:
+  Analysis of target 'L' (config: C) failed` (a visibility, prerequisite or
+  native rule factory error; C is the native ConfigId's short id), then
+  `ERROR: Analysis of target 'L' failed; build aborted`, with `: Analysis
+  failed` when a dependency failed or is missing, nothing for the target's
+  own error or a cycle (L: the first requested target the error names,
+  else the first requested). An incompatible target requested explicitly:
+  `Target L failed to build` and the `--verbose_failures` hint first; under
+  `--nobuild` its own message without the abort prefix. The failing
+  target is the last event's that names one: a select() key's failure is
+  the requested target's own (`errors encountered resolving select() keys
+  for L`), as are a select() that matches no condition and a condition
+  that is no config_setting. A target platform's rule errors print without
+  the ConfiguredTargetFunction event (InvalidPlatformException wraps it).
+* **Missing inputs** (an execution failure planning finds): the events,
+  `Target L failed to build` per requested target (BuildResultPrinter:
+  none past the `--show_result` budget), the hint, then
+  BuildFailedException's `LOC DESCRIPTION failed: N input file(s) do not
+  exist` (`test`: the tests that need the failing input `FAILED TO BUILD`,
+  the others `NO STATUS`). `--nobuild` reads no input: the build succeeds.
+* **`run` of a target that cannot run** (RunCommand.validateTargets):
+  `ERROR: Cannot run target //x: Not executable` (or the other validation
+  errors), then the tail, exit 2; with `--keep_going` after the build's
+  successful summary and completion bar.
+* **The tail**: `INFO: Elapsed time: …`, `INFO: N processes.` —
+  `1 process: 1 internal.` after an analysis failure with an execution
+  phase (Skymeld ran the workspace status action beside the analysis),
+  `0 processes.` after a loading failure, under `--nobuild` and for
+  `cquery` —, `ERROR: Build did NOT complete successfully` with its
+  completion bar, and the command's own line: `test` `ERROR: Couldn't
+  start the build. Unable to run tests` (loading, `--nobuild`) or `ERROR:
+  No test targets were found, yet testing was requested` (no test summary);
+  `run` `ERROR: Build failed. Not running target`. Exit 1.
+* **Build events** (docs/BEP.md "Failed builds"): BuildFinished with
+  `PARSING_FAILURE` for an analysis failure and genuine's failure detail
+  (`build` only: `test` and `run` report none), the Pattern aborted
+  `LOADING_FAILURE` with the message, or expanded with the requested
+  targets' TargetConfigured aborted `ANALYSIS_FAILURE`.
+* **Kept native** (`bazel-rs: <error>`): native limitations (`… not
+  implemented in the native profile`, the explicit-module profile's limits,
+  internal errors, host budgets), failures with an exit path of their own
+  (module resolution, the main repository mapping, a recorded exit code,
+  `fetch TARGET...`), and an analysis failure that names no target: a
+  target platform that fails to resolve (genuine's
+  InvalidConfigurationException, exit 2: `--platforms=//p:missing`,
+  captured; `--host_platform` not).
+
+The same capture pinned three `--keep_going` details (docs/KEEP_GOING.md):
+a missing dependency is a loading error, a cycle is the target's own, and
+a build whose every target failed still counts the workspace status
+action. The analysis snapshot saves nothing more: a failed planning was
+and is never saved, a target pattern phase failure ends its scope failed.
+
+Declared differences (tests/fatal_console.rs compares around them):
+
+* Starlark texts: syntax errors (starlark-rust's `error: Parse error: …`,
+  genuine's `LOC: syntax error at 'newline': expected expression`) and the
+  tracebacks of rule implementations (`analysis of L: Traceback …`, so no
+  ConfiguredTargetFunction event; genuine: `LOC: in KIND rule L:
+  \nTraceback … Error in fail: …`) and of macros.
+* A package with errors: native reports its error as the pattern's;
+  genuine reports the error event, then `no such target` (a target the
+  file did not declare before the error) or `Error evaluating 'P': error
+  loading package 'PKG': Package 'PKG' contains errors` for the pattern
+  (docs/KEEP_GOING.md); a label twice in an attribute after a select() is
+  such a package error in genuine, an analysis error natively.
+* A missing `--platforms` target: native keeps its fatal report, exit 1
+  (genuine: exit 2, `INFO: 0 processes.`, the completion).
+* Process counts of the internal actions genuine ran before the failure
+  interrupted it (`test`/`run` of a target with runfiles and a missing
+  input: 5 against 1), and a runfiles tree's internal count (6 against 4).
+* The `    currently loading: P` line under `--nobuild`'s `Loading:` bar,
+  and the number of Skymeld's empty progress lines (one per `Analyzing:`
+  line: the analysis's duration).
+* Build events: the root-cause ids genuine aborts (`configuredLabel`,
+  `unconfiguredLabel`), a `--keep_going` pattern failure's aborted Pattern
+  (native: expanded), the TargetConfigured and TargetComplete events of
+  missing inputs.
+* `--color=yes` without a terminal: native colors no event line (the bar
+  is colored) and does not reset the attributes at the end.
+* Successful commands keep their console: an empty build counts no
+  workspace status action (genuine: `1 process: 1 internal.`), `cquery`
+  prints no build summary; `cquery --keep_going` is unsupported.
 
 ## When it runs
 

@@ -1,0 +1,115 @@
+load(":defs.bzl", "dep_rule", "failing_rule", "needs_toolchain", "script_binary", "script_test")
+
+# Failures that end a build without --keep_going (docs/PROGRESS.md "Failed
+# builds"): genuine's console, exit code and build events for each.
+
+genrule(
+    name = "ok",
+    outs = ["ok.txt"],
+    cmd = "echo ok > $@",
+)
+
+# A missing dependency in another package.
+genrule(
+    name = "dep_other_pkg",
+    srcs = ["//sub:missing"],
+    outs = ["dep_other_pkg.txt"],
+    cmd = "touch $@",
+)
+
+# A missing dependency in the same package (an attribute that takes no
+# files).
+dep_rule(
+    name = "dep_same_pkg",
+    deps = [":missing"],
+)
+
+# A dependency that is not visible.
+genrule(
+    name = "invisible",
+    srcs = ["//sub:private"],
+    outs = ["invisible.txt"],
+    cmd = "touch $@",
+)
+
+# fail() in a rule implementation.
+failing_rule(name = "impl_fail")
+
+# A missing source file.
+genrule(
+    name = "missing_src",
+    srcs = ["missing.txt"],
+    outs = ["missing_src.txt"],
+    cmd = "cat $< > $@",
+)
+
+# An incompatible target.
+constraint_setting(name = "cs")
+
+constraint_value(
+    name = "never",
+    constraint_setting = ":cs",
+)
+
+genrule(
+    name = "incompatible",
+    outs = ["incompatible.txt"],
+    cmd = "touch $@",
+    target_compatible_with = [":never"],
+)
+
+# A dependency cycle.
+genrule(
+    name = "cycle_a",
+    srcs = [":cycle_b"],
+    outs = ["cycle_a.txt"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "cycle_b",
+    srcs = [":cycle_a"],
+    outs = ["cycle_b.txt"],
+    cmd = "touch $@",
+)
+
+# A toolchain type without a toolchain.
+toolchain_type(name = "tc_type")
+
+needs_toolchain(name = "no_toolchain")
+
+# Tests and binaries over the failures.
+script_test(
+    name = "pass_test",
+    code = 0,
+)
+
+script_test(
+    name = "impl_fail_test",
+    data = [":impl_fail"],
+)
+
+script_test(
+    name = "missing_src_test",
+    data = [":missing_src"],
+)
+
+script_test(
+    name = "incompatible_test",
+    target_compatible_with = [":never"],
+)
+
+script_binary(
+    name = "impl_fail_bin",
+    data = [":impl_fail"],
+)
+
+script_binary(
+    name = "missing_src_bin",
+    data = [":missing_src"],
+)
+
+script_binary(
+    name = "invisible_bin",
+    data = ["//sub:private"],
+)

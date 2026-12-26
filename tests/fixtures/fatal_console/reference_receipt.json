@@ -1,0 +1,3332 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "build_syntax": {
+   "argv": [
+    "build",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_syntax_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_syntax": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_missing_bzl": {
+   "argv": [
+    "build",
+    "//missing_bzl:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//missing_bzl:x': error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "ERROR: error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //missing_bzl:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "cannot load '//missing_bzl:nothere.bzl': no such file",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "build_missing_bzl_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//missing_bzl:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//missing_bzl:x': error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //missing_bzl:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_missing_bzl": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//missing_bzl:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//missing_bzl:x': error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "ERROR: error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "    currently loading: missing_bzl",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //missing_bzl:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "cannot load '//missing_bzl:nothere.bzl': no such file",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "build_dep_other_pkg": {
+   "argv": [
+    "build",
+    "//:dep_other_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:dep_other_pkg'",
+    "ERROR: Analysis of target '//:dep_other_pkg' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_other_pkg"
+    },
+    {
+     "aborted": "targetConfigured //:dep_other_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_other_pkg' failed; build aborted: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //sub:missing",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_dep_other_pkg_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:dep_other_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:dep_other_pkg'",
+    "WARNING: errors encountered while analyzing target '//:dep_other_pkg', it will not be built.",
+    "Analysis failed",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_other_pkg"
+    },
+    {
+     "aborted": "targetConfigured //:dep_other_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //sub:missing",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "nobuild_dep_other_pkg": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:dep_other_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:dep_other_pkg'",
+    "ERROR: Analysis of target '//:dep_other_pkg' failed; build aborted: Analysis failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_other_pkg"
+    },
+    {
+     "aborted": "targetConfigured //:dep_other_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_other_pkg' failed; build aborted: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //sub:missing",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_dep_same_pkg": {
+   "argv": [
+    "build",
+    "//:dep_same_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:22:9: in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist",
+    "ERROR: <WS>/BUILD.bazel:22:9: Analysis of target '//:dep_same_pkg' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:dep_same_pkg' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_same_pkg"
+    },
+    {
+     "aborted": "configuredLabel //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist"
+    },
+    {
+     "aborted": "targetConfigured //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_same_pkg' failed; build aborted: Analysis of target '//:dep_same_pkg' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_dep_same_pkg_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:dep_same_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:22:9: in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist",
+    "ERROR: <WS>/BUILD.bazel:22:9: Analysis of target '//:dep_same_pkg' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:dep_same_pkg', it will not be built.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_same_pkg"
+    },
+    {
+     "aborted": "configuredLabel //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist"
+    },
+    {
+     "aborted": "targetConfigured //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_dep_same_pkg": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:dep_same_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:22:9: in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist",
+    "ERROR: <WS>/BUILD.bazel:22:9: Analysis of target '//:dep_same_pkg' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:dep_same_pkg' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_same_pkg"
+    },
+    {
+     "aborted": "configuredLabel //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in deps attribute of dep_rule rule //:dep_same_pkg: rule '//:missing' does not exist"
+    },
+    {
+     "aborted": "targetConfigured //:dep_same_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_same_pkg' failed; build aborted: Analysis of target '//:dep_same_pkg' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_visibility": {
+   "argv": [
+    "build",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:invisible' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:invisible"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:invisible' failed; build aborted: Analysis of target '//:invisible' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_visibility_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:invisible', it will not be built.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:invisible"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_visibility": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:invisible' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:invisible"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:invisible' failed; build aborted: Analysis of target '//:invisible' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_impl_fail": {
+   "argv": [
+    "build",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:impl_fail' failed; build aborted: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_impl_fail_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:impl_fail', it will not be built.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_impl_fail": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:impl_fail' failed; build aborted: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_macro_fail": {
+   "argv": [
+    "build",
+    "//macro_fail:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/macro_fail/BUILD.bazel\", line 4, column 14, in <toplevel>",
+    "\t\tfailing_macro(name = \"x\")",
+    "\tFile \"<WS>/defs.bzl\", line 43, column 9, in failing_macro",
+    "\t\tfail(\"the macro failed for \" + name)",
+    "Error in fail: the macro failed for x",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//macro_fail:x': no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "ERROR: no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //macro_fail:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_macro_fail_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//macro_fail:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/macro_fail/BUILD.bazel\", line 4, column 14, in <toplevel>",
+    "\t\tfailing_macro(name = \"x\")",
+    "\tFile \"<WS>/defs.bzl\", line 43, column 9, in failing_macro",
+    "\t\tfail(\"the macro failed for \" + name)",
+    "Error in fail: the macro failed for x",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//macro_fail:x': no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //macro_fail:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_macro_fail": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//macro_fail:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/macro_fail/BUILD.bazel\", line 4, column 14, in <toplevel>",
+    "\t\tfailing_macro(name = \"x\")",
+    "\tFile \"<WS>/defs.bzl\", line 43, column 9, in failing_macro",
+    "\t\tfail(\"the macro failed for \" + name)",
+    "Error in fail: the macro failed for x",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//macro_fail:x': no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "ERROR: no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //macro_fail:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_unknown_target": {
+   "argv": [
+    "build",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_unknown_target_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_unknown_target": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_no_match": {
+   "argv": [
+    "build",
+    "//empty/..."
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty/..."
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "build_no_match_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//empty/..."
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty/..."
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "nobuild_no_match": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//empty/..."
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions",
+    "",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty/..."
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "build_no_match_all": {
+   "argv": [
+    "build",
+    "//empty:all"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty:all"
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "build_no_match_all_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//empty:all"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "INFO: 1 process: 1 internal.",
+    "INFO: Build completed successfully, 1 total action",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty:all"
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "nobuild_no_match_all": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//empty:all"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions",
+    "",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //empty:all"
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "build_missing_src": {
+   "argv": [
+    "build",
+    "//:missing_src"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: <WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src"
+    },
+    {
+     "configured": "targetConfigured //:missing_src"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_missing_src_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:missing_src"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src"
+    },
+    {
+     "configured": "targetConfigured //:missing_src"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": null,
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "nobuild_missing_src": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:missing_src"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions",
+    "",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src"
+    },
+    {
+     "configured": "targetConfigured //:missing_src"
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetCompleted //:missing_src",
+     "reason": "NO_BUILD",
+     "description": null
+    }
+   ]
+  },
+  "build_incompatible": {
+   "argv": [
+    "build",
+    "//:incompatible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:incompatible failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:incompatible' failed; build aborted: Target //:incompatible is incompatible and cannot be built, but was explicitly requested.",
+    "Dependency chain:",
+    "    //:incompatible (a7a71f)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:incompatible"
+    },
+    {
+     "configured": "targetConfigured //:incompatible"
+    },
+    {
+     "aborted": "targetConfigured //:incompatible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:incompatible' failed; build aborted: Target //:incompatible is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //:incompatible (a7a71f)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+      "analysis": {
+       "code": "INCOMPATIBLE_TARGET_REQUESTED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:incompatible",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_incompatible_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:incompatible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "WARNING: errors encountered while analyzing target '//:incompatible', it will not be built.",
+    "Target //:incompatible is incompatible and cannot be built, but was explicitly requested.",
+    "Dependency chain:",
+    "    //:incompatible (a7a71f)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+    "Target //:incompatible failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:incompatible"
+    },
+    {
+     "configured": "targetConfigured //:incompatible"
+    },
+    {
+     "aborted": "targetConfigured //:incompatible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:incompatible",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "nobuild_incompatible": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:incompatible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Target //:incompatible is incompatible and cannot be built, but was explicitly requested.",
+    "Dependency chain:",
+    "    //:incompatible (a7a71f)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:incompatible"
+    },
+    {
+     "configured": "targetConfigured //:incompatible"
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Target //:incompatible is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //:incompatible (a7a71f)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+      "analysis": {
+       "code": "INCOMPATIBLE_TARGET_REQUESTED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:incompatible",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_cycle": {
+   "argv": [
+    "build",
+    "//:cycle_a"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:62:8: in genrule rule //:cycle_a: cycle in dependency graph:",
+    "    //:cycle_a (e722a217ced723dfeb49874b2007895ae0dc9a9d49d004d95320b88c609c409a)",
+    ".-> //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "|   //:cycle_b (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "`-- //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "ERROR: Analysis of target '//:cycle_a' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:cycle_a"
+    },
+    {
+     "aborted": "targetConfigured //:cycle_a",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:cycle_a' failed; build aborted due to cycle",
+      "analysis": {
+       "code": "CYCLE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:cycle_a",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_cycle_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:cycle_a"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:62:8: in genrule rule //:cycle_a: cycle in dependency graph:",
+    "    //:cycle_a (e722a217ced723dfeb49874b2007895ae0dc9a9d49d004d95320b88c609c409a)",
+    ".-> //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "|   //:cycle_b (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "`-- //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "WARNING: errors encountered while analyzing target '//:cycle_a', it will not be built.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:cycle_a"
+    },
+    {
+     "aborted": "targetConfigured //:cycle_a",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:cycle_a",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "nobuild_cycle": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:cycle_a"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:62:8: in genrule rule //:cycle_a: cycle in dependency graph:",
+    "    //:cycle_a (e722a217ced723dfeb49874b2007895ae0dc9a9d49d004d95320b88c609c409a)",
+    ".-> //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "|   //:cycle_b (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "`-- //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "ERROR: Analysis of target '//:cycle_a' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:cycle_a"
+    },
+    {
+     "aborted": "targetConfigured //:cycle_a",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:cycle_a' failed; build aborted due to cycle",
+      "analysis": {
+       "code": "CYCLE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:cycle_a",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_toolchain": {
+   "argv": [
+    "build",
+    "//:no_toolchain"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "",
+    "ERROR: <WS>/BUILD.bazel:79:16: While resolving toolchains for target //:no_toolchain (a7a71fd): No matching toolchains found for types:",
+    "  //:tc_type",
+    "To debug, rerun with --toolchain_resolution_debug='//:tc_type'",
+    "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+    "ERROR: Analysis of target '//:no_toolchain' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:no_toolchain"
+    },
+    {
+     "aborted": "targetConfigured //:no_toolchain",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:no_toolchain' failed; build aborted: No matching toolchains found for types:\n  //:tc_type\nTo debug, rerun with --toolchain_resolution_debug='//:tc_type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+      "toolchain": {
+       "code": "NO_MATCHING_TOOLCHAIN"
+      }
+     }
+    },
+    {
+     "aborted": "configuredLabel //:no_toolchain",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_toolchain_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:no_toolchain"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:79:16: While resolving toolchains for target //:no_toolchain (a7a71fd): No matching toolchains found for types:",
+    "  //:tc_type",
+    "To debug, rerun with --toolchain_resolution_debug='//:tc_type'",
+    "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+    "WARNING: errors encountered while analyzing target '//:no_toolchain', it will not be built.",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:no_toolchain"
+    },
+    {
+     "aborted": "targetConfigured //:no_toolchain",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    },
+    {
+     "aborted": "configuredLabel //:no_toolchain",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "nobuild_toolchain": {
+   "argv": [
+    "build",
+    "--nobuild",
+    "//:no_toolchain"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:79:16: While resolving toolchains for target //:no_toolchain (a7a71fd): No matching toolchains found for types:",
+    "  //:tc_type",
+    "To debug, rerun with --toolchain_resolution_debug='//:tc_type'",
+    "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+    "ERROR: Analysis of target '//:no_toolchain' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:no_toolchain"
+    },
+    {
+     "aborted": "targetConfigured //:no_toolchain",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:no_toolchain' failed; build aborted: No matching toolchains found for types:\n  //:tc_type\nTo debug, rerun with --toolchain_resolution_debug='//:tc_type'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+      "toolchain": {
+       "code": "NO_MATCHING_TOOLCHAIN"
+      }
+     }
+    },
+    {
+     "aborted": "configuredLabel //:no_toolchain",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "test_syntax": {
+   "argv": [
+    "test",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "test_missing_bzl": {
+   "argv": [
+    "test",
+    "//missing_bzl:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Skipping '//missing_bzl:x': error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "ERROR: error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //missing_bzl:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'missing_bzl': cannot load '//missing_bzl:nothere.bzl': no such file"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "test_macro_fail": {
+   "argv": [
+    "test",
+    "//macro_fail:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/macro_fail/BUILD.bazel\", line 4, column 14, in <toplevel>",
+    "\t\tfailing_macro(name = \"x\")",
+    "\tFile \"<WS>/defs.bzl\", line 43, column 9, in failing_macro",
+    "\t\tfail(\"the macro failed for \" + name)",
+    "Error in fail: the macro failed for x",
+    "ERROR: no such target '//macro_fail:x': target 'x' not declared in package 'macro_fail' defined by <WS>/macro_fail/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "pattern //macro_fail:x",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_unknown_target": {
+   "argv": [
+    "test",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_impl_fail": {
+   "argv": [
+    "test",
+    "//:impl_fail_test"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail_test' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail_test"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "test_impl_fail_kg": {
+   "argv": [
+    "test",
+    "--keep_going",
+    "//:impl_fail_test",
+    "//:pass_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:pass_test                                                             PASSED in <T>s",
+    "",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.",
+    "All tests passed but there were other errors during the build.",
+    ""
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:impl_fail_test', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Target //:pass_test up-to-date:",
+    "  bazel-bin/pass_test.sh",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail_test //:pass_test"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "configured": "targetConfigured //:pass_test"
+    },
+    {
+     "completed": "targetCompleted //:pass_test",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "testSummary": "testSummary //:pass_test",
+     "status": "PASSED"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "test_missing_src": {
+   "argv": [
+    "test",
+    "//:missing_src_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:missing_src_test                                             FAILED TO BUILD",
+    "",
+    "Executed 0 out of 1 test: 1 fails to build."
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src_test failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: <WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: 5 processes: 5 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src_test"
+    },
+    {
+     "configured": "targetConfigured //:missing_src_test"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": null,
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src_test",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "test_missing_src_kg": {
+   "argv": [
+    "test",
+    "--keep_going",
+    "//:missing_src_test",
+    "//:pass_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:missing_src_test                                             FAILED TO BUILD",
+    "//:pass_test                                                             PASSED in <T>s",
+    "",
+    "Executed 1 out of 2 tests: 1 test passes and 1 fails to build.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 11 processes: 10 internal, 2 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src_test //:pass_test"
+    },
+    {
+     "configured": "targetConfigured //:missing_src_test"
+    },
+    {
+     "configured": "targetConfigured //:pass_test"
+    },
+    {
+     "completed": "targetCompleted //:pass_test",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "testSummary": "testSummary //:pass_test",
+     "status": "PASSED"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": null,
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src_test",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "test_missing_src_two": {
+   "argv": [
+    "test",
+    "//:missing_src_test",
+    "//:pass_test"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:pass_test                                                          NO STATUS",
+    "//:missing_src_test                                             FAILED TO BUILD",
+    "",
+    "Executed 0 out of 2 tests: 1 fails to build and 1 was skipped."
+   ],
+   "stderr": [
+    "",
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: <WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: 10 processes: 10 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src_test //:pass_test"
+    },
+    {
+     "configured": "targetConfigured //:pass_test"
+    },
+    {
+     "configured": "targetConfigured //:missing_src_test"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": null,
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src_test",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:pass_test",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_incompatible": {
+   "argv": [
+    "test",
+    "//:incompatible_test"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:incompatible_test failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:incompatible_test' failed; build aborted: Target //:incompatible_test is incompatible and cannot be built, but was explicitly requested.",
+    "Dependency chain:",
+    "    //:incompatible_test (e722a2)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:incompatible_test"
+    },
+    {
+     "configured": "targetConfigured //:incompatible_test"
+    },
+    {
+     "aborted": "targetConfigured //:incompatible_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetCompleted //:incompatible_test",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_toolchain": {
+   "argv": [
+    "test",
+    "//:no_toolchain"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "",
+    "ERROR: <WS>/BUILD.bazel:79:16: While resolving toolchains for target //:no_toolchain (a7a71fd): No matching toolchains found for types:",
+    "  //:tc_type",
+    "To debug, rerun with --toolchain_resolution_debug='//:tc_type'",
+    "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+    "ERROR: Analysis of target '//:no_toolchain' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:no_toolchain"
+    },
+    {
+     "aborted": "targetConfigured //:no_toolchain",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "configuredLabel //:no_toolchain",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_nobuild_impl_fail": {
+   "argv": [
+    "test",
+    "--nobuild",
+    "//:impl_fail_test"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail_test' failed; build aborted: Analysis failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail_test"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_not_executable": {
+   "argv": [
+    "run",
+    "//:ok"
+   ],
+   "exit_code": 2,
+   "stdout": [],
+   "stderr": [
+    "ERROR: Cannot run target //:ok: Not executable",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok"
+    },
+    {
+     "finished": {
+      "name": "COMMAND_LINE_ERROR",
+      "code": 2
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "run_not_executable_kg": {
+   "argv": [
+    "run",
+    "--keep_going",
+    "//:ok"
+   ],
+   "exit_code": 2,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Cannot run target //:ok: Not executable. Will continue anyway",
+    "",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions",
+    "INFO: ",
+    "ERROR: Cannot run target //:ok: Not executable",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "finished": {
+      "name": "COMMAND_LINE_ERROR",
+      "code": 2
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_syntax": {
+   "argv": [
+    "run",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_unknown_target": {
+   "argv": [
+    "run",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_impl_fail": {
+   "argv": [
+    "run",
+    "//:impl_fail_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail_bin' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail_bin"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_bin",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_impl_fail_kg": {
+   "argv": [
+    "run",
+    "--keep_going",
+    "//:impl_fail_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:impl_fail_bin', it will not be built.",
+    "Analysis failed",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail_bin"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_bin",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_visibility": {
+   "argv": [
+    "run",
+    "//:invisible_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:112:14: in script_binary rule //:invisible_bin: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible_bin'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:112:14: Analysis of target '//:invisible_bin' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:invisible_bin' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:invisible_bin"
+    },
+    {
+     "aborted": "configuredLabel //:invisible_bin",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in script_binary rule //:invisible_bin: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible_bin'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible_bin",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "run_missing_src": {
+   "argv": [
+    "run",
+    "//:missing_src_bin"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: <WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src_bin failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: <WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: 5 processes: 5 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src_bin"
+    },
+    {
+     "configured": "targetConfigured //:missing_src_bin"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": null,
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src_bin",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "run_incompatible": {
+   "argv": [
+    "run",
+    "//:incompatible_test"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //:incompatible_test failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:incompatible_test' failed; build aborted: Target //:incompatible_test is incompatible and cannot be built, but was explicitly requested.",
+    "Dependency chain:",
+    "    //:incompatible_test (e722a2)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //:never",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Build failed. Not running target",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:incompatible_test"
+    },
+    {
+     "configured": "targetConfigured //:incompatible_test"
+    },
+    {
+     "aborted": "targetConfigured //:incompatible_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetCompleted //:incompatible_test",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "cquery_syntax": {
+   "argv": [
+    "cquery",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_syntax_kg": {
+   "argv": [
+    "cquery",
+    "--keep_going",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: Evaluation of query \"//syntax:x\" failed: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate",
+    "INFO: Empty query results",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_unknown_target": {
+   "argv": [
+    "cquery",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_dep_other_pkg": {
+   "argv": [
+    "cquery",
+    "//:dep_other_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:dep_other_pkg'",
+    "ERROR: Analysis of target '//:dep_other_pkg' failed; build aborted: Analysis failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_visibility": {
+   "argv": [
+    "cquery",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:invisible' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_impl_fail": {
+   "argv": [
+    "cquery",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_impl_fail_kg": {
+   "argv": [
+    "cquery",
+    "--keep_going",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:impl_fail', it will not be built.",
+    "INFO: Empty query results",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_incompatible": {
+   "argv": [
+    "cquery",
+    "//:incompatible"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:incompatible (a7a71fd)"
+   ],
+   "stderr": [
+    "INFO: 0 processes.",
+    "INFO: Build completed successfully, 0 total actions"
+   ],
+   "bep": null
+  },
+  "cquery_cycle": {
+   "argv": [
+    "cquery",
+    "//:cycle_a"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:62:8: in genrule rule //:cycle_a: cycle in dependency graph:",
+    "    //:cycle_a (e722a217ced723dfeb49874b2007895ae0dc9a9d49d004d95320b88c609c409a)",
+    ".-> //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "|   //:cycle_b (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "`-- //:cycle_a (a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18)",
+    "ERROR: Analysis of target '//:cycle_a' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "cquery_toolchain": {
+   "argv": [
+    "cquery",
+    "//:no_toolchain"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/BUILD.bazel:79:16: While resolving toolchains for target //:no_toolchain (a7a71fd): No matching toolchains found for types:",
+    "  //:tc_type",
+    "To debug, rerun with --toolchain_resolution_debug='//:tc_type'",
+    "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.",
+    "ERROR: Analysis of target '//:no_toolchain' failed; build aborted",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully"
+   ],
+   "bep": null
+  },
+  "build_select_no_match": {
+   "argv": [
+    "build",
+    "//select_errors:no_match"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/select_errors/BUILD.bazel:13:8: configurable attribute \"cmd\" in //select_errors:no_match doesn't match this configuration. Would a default condition help?",
+    "",
+    "Conditions checked:",
+    " //select_errors:opt",
+    " //select_errors:dbg",
+    "",
+    "To see a condition's definition, run: bazel query --output=build <condition label>.",
+    "",
+    "This instance of //select_errors:no_match has configuration identifier a7a71fd. To inspect its configuration, run: bazel config a7a71fd.",
+    "",
+    "For more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.",
+    "",
+    "ERROR: Analysis of target '//select_errors:no_match' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //select_errors:no_match"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:no_match",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "configurable attribute \"cmd\" in //select_errors:no_match doesn't match this configuration. Would a default condition help?\n\nConditions checked:\n //select_errors:opt\n //select_errors:dbg\n\nTo see a condition's definition, run: bazel query --output=build <condition label>.\n\nThis instance of //select_errors:no_match has configuration identifier a7a71fd. To inspect its configuration, run: bazel config a7a71fd.\n\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.\n\n"
+    },
+    {
+     "aborted": "targetConfigured //select_errors:no_match",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//select_errors:no_match' failed; build aborted: configurable attribute \"cmd\" in //select_errors:no_match doesn't match this configuration. Would a default condition help?\n\nConditions checked:\n //select_errors:opt\n //select_errors:dbg\n\nTo see a condition's definition, run: bazel query --output=build <condition label>.\n\nThis instance of //select_errors:no_match has configuration identifier a7a71fd. To inspect its configuration, run: bazel config a7a71fd.\n\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.\n\n",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_select_bad_condition": {
+   "argv": [
+    "build",
+    "//select_errors:bad_condition"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/select_errors/BUILD.bazel:28:8: //select_errors:fg is not a valid select() condition for //select_errors:bad_condition.",
+    "To inspect the select(), run: bazel query --output=build //select_errors:bad_condition.",
+    "For more help, see https://bazel.build/reference/be/functions#select.",
+    "",
+    "ERROR: Analysis of target '//select_errors:bad_condition' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //select_errors:bad_condition"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:bad_condition",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "//select_errors:fg is not a valid select() condition for //select_errors:bad_condition.\nTo inspect the select(), run: bazel query --output=build //select_errors:bad_condition.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n"
+    },
+    {
+     "aborted": "targetConfigured //select_errors:bad_condition",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//select_errors:bad_condition' failed; build aborted: //select_errors:fg is not a valid select() condition for //select_errors:bad_condition.\nTo inspect the select(), run: bazel query --output=build //select_errors:bad_condition.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_select_duplicate": {
+   "argv": [
+    "build",
+    "//duplicate:duplicate"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/duplicate/BUILD.bazel:2:10: Label '//duplicate:a.txt' is duplicated in the 'srcs' attribute of rule 'duplicate'",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//duplicate:duplicate': Error evaluating '//duplicate:duplicate': error loading package 'duplicate': Package 'duplicate' contains errors",
+    "ERROR: Error evaluating '//duplicate:duplicate': error loading package 'duplicate': Package 'duplicate' contains errors",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //duplicate:duplicate",
+     "reason": "LOADING_FAILURE",
+     "description": "Error evaluating '//duplicate:duplicate': error loading package 'duplicate': Package 'duplicate' contains errors"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Error evaluating '//duplicate:duplicate': error loading package 'duplicate': Package 'duplicate' contains errors",
+      "targetPatterns": {
+       "code": "PACKAGE_NOT_FOUND"
+      }
+     }
+    }
+   ]
+  },
+  "build_select_bad_keys": {
+   "argv": [
+    "build",
+    "//select_errors:bad_keys"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/select_errors/BUILD.bazel:38:15: in flag_values attribute of config_setting rule //select_errors:missing_flag: rule '//select_errors:nothere' does not exist",
+    "ERROR: <WS>/select_errors/BUILD.bazel:38:15: Analysis of target '//select_errors:missing_flag' (config: a7a71fd) failed",
+    "ERROR: <WS>/select_errors/BUILD.bazel:43:8: errors encountered resolving select() keys for //select_errors:bad_keys",
+    "ERROR: Analysis of target '//select_errors:bad_keys' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //select_errors:bad_keys"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:missing_flag",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in flag_values attribute of config_setting rule //select_errors:missing_flag: rule '//select_errors:nothere' does not exist"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:bad_keys",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "errors encountered resolving select() keys for //select_errors:bad_keys"
+    },
+    {
+     "aborted": "targetConfigured //select_errors:bad_keys",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//select_errors:bad_keys' failed; build aborted: errors encountered resolving select() keys for //select_errors:bad_keys",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_bad_platform": {
+   "argv": [
+    "build",
+    "--platforms=//sub:nothere",
+    "//:ok"
+   ],
+   "exit_code": 2,
+   "stdout": [],
+   "stderr": [
+    "ERROR: com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok"
+    },
+    {
+     "finished": {
+      "name": "COMMAND_LINE_ERROR",
+      "code": 2
+     },
+     "failureDetail": {
+      "message": "com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "buildConfiguration": {
+       "code": "PLATFORM_MAPPING_EVALUATION_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INTERNAL",
+     "description": null
+    }
+   ]
+  },
+  "build_bad_pattern": {
+   "argv": [
+    "build",
+    "//sub:bad:name"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:bad:name': invalid target name 'bad:name': target names may not contain ':'",
+    "ERROR: invalid target name 'bad:name': target names may not contain ':'",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:bad:name",
+     "reason": "LOADING_FAILURE",
+     "description": "invalid target name 'bad:name': target names may not contain ':'"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "invalid target name 'bad:name': target names may not contain ':'",
+      "targetPatterns": {
+       "code": "LABEL_SYNTAX_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "test_bad_pattern": {
+   "argv": [
+    "test",
+    "//sub:bad:name"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:bad:name': invalid target name 'bad:name': target names may not contain ':'",
+    "ERROR: invalid target name 'bad:name': target names may not contain ':'",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:bad:name",
+     "reason": "LOADING_FAILURE",
+     "description": "invalid target name 'bad:name': target names may not contain ':'"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "color_impl_fail": {
+   "argv": [
+    "build",
+    "--color=yes",
+    "//:impl_fail"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mAnalysis of target '//:impl_fail' failed; build aborted",
+    "\u001b[32mINFO: \u001b[0m1 process: 1 internal.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mBuild did NOT complete successfully",
+    "\u001b[31m\u001b[1mFAILED:\u001b[0m ",
+    "\u001b[32mINFO: \u001b[0mBuild Event Protocol files produced successfully.",
+    "\u001b[0m"
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_fail"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:impl_fail' failed; build aborted: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "color_syntax": {
+   "argv": [
+    "build",
+    "--color=yes",
+    "//syntax:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/syntax/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "\u001b[35mWARNING: \u001b[0mTarget pattern parsing failed.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mSkipping '//syntax:x': no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mno such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "\u001b[32mINFO: \u001b[0m0 processes.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mBuild did NOT complete successfully",
+    "\u001b[31m\u001b[1mFAILED:\u001b[0m ",
+    "\u001b[32mINFO: \u001b[0mBuild Event Protocol files produced successfully.",
+    "\u001b[0m"
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //syntax:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "color_missing_src": {
+   "argv": [
+    "build",
+    "--color=yes",
+    "//:missing_src"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0m<WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "\u001b[32mINFO: \u001b[0m1 process: 1 internal.",
+    "\u001b[31m\u001b[1mERROR: \u001b[0mBuild did NOT complete successfully",
+    "\u001b[31m\u001b[1mFAILED:\u001b[0m ",
+    "\u001b[32mINFO: \u001b[0mBuild Event Protocol files produced successfully.",
+    "\u001b[0m"
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src"
+    },
+    {
+     "configured": "targetConfigured //:missing_src"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

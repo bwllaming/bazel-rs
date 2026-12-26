@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 
 use base64::Engine as _;
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 include!("support/exit_codes.rs");
 
 struct Workspace(tempfile::TempDir);
@@ -105,13 +106,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr
-            + "
-"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 const LINUX: &str = "--host_platform=//p:linux";
@@ -491,7 +488,7 @@ fn transitions_without_an_execution_platform_and_exec_group_errors() {
     // (DependencyResolutionHelpers.java:243-253).
     assert_eq!(
         ws.rejected(&[LINUX, "//:group"]),
-        "bazel-rs: WS/BUILD.bazel:20:10: Attr 'tool' declares a transition for non-existent exec group 'g'\n"
+        "WS/BUILD.bazel:20:10: Attr 'tool' declares a transition for non-existent exec group 'g'\n"
     );
     // The lazily resolved default host platform (docs/PLATFORMS.md) is the
     // execution platform: without the built-in profile it fails explicitly.
@@ -517,7 +514,7 @@ fn transitions_without_an_execution_platform_and_exec_group_errors() {
     assert_eq!(
         diagnostic,
         format!(
-            "bazel-rs: WS/BUILD.bazel:26:4: in use rule //:cycle_b: cycle in dependency graph:\n    //:cycle_a ({untrimmed})\n    //:cycle_a ({top})\n.-> //:cycle_b ({exec})\n|   //:cycle_a ({exec})\n`-- //:cycle_b ({exec})\n"
+            "WS/BUILD.bazel:26:4: in use rule //:cycle_b: cycle in dependency graph:\n    //:cycle_a ({untrimmed})\n    //:cycle_a ({top})\n.-> //:cycle_b ({exec})\n|   //:cycle_a ({exec})\n`-- //:cycle_b ({exec})\n"
         )
     );
 }

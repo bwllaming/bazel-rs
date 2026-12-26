@@ -543,7 +543,10 @@ fn command_diagnostics(out: &std::process::Output) -> String {
     String::from_utf8(out.stderr.clone())
         .unwrap()
         .lines()
-        .filter(|line| !line.starts_with("bazel-rs-cquery-snapshot:"))
+        .filter(|line| {
+            !line.starts_with("bazel-rs-cquery-snapshot:")
+                && !line.starts_with("INFO: Elapsed time: ")
+        })
         .map(|line| format!("{line}\n"))
         .collect()
 }

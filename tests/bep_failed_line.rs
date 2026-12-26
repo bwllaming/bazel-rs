@@ -27,10 +27,11 @@
 //!   empty progress lines of `test`); `--color=yes` rows with the attributes
 //!   stripped from every line but the bar (native colors no event line
 //!   without a terminal, nor resets the attributes at the end);
-//! * `FATAL` rows: native ends them on its fatal error path (`bazel-rs: `
-//!   and the error, docs/BAZELRC.md), with neither the completion line nor
-//!   the bar; checked to stay so (and the exit code), so that a change of
-//!   that path meets this test.
+//!
+//! The analysis and loading failures without `--keep_going` and `run`'s
+//! not-executable target are compared whole too: since B106 they end like
+//! genuine's (docs/PROGRESS.md "Failed builds"), the completion line and
+//! the bar included; native's fatal error path printed neither.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -57,10 +58,7 @@ const FULL: &[&str] = &[
     "nobuild_ok_json",
     "nobuild_ok_none",
     "run_ok_json",
-];
-
-/// Rows native ends on its fatal error path (see the module).
-const FATAL: &[&str] = &[
+    // B106: genuine's failure console (see the module).
     "analysis_fail_json",
     "analysis_fail_none",
     "loading_fail_json",
@@ -213,7 +211,7 @@ fn the_completion_bar_prints_like_genuine() {
     let scratch_text = scratch.0.path().display().to_string();
     let ws_text = ws.display().to_string();
     let rows = receipt["rows"].as_object().unwrap();
-    assert_eq!(rows.len(), FULL.len() + FATAL.len() + UNSUPPORTED.len() + 9);
+    assert_eq!(rows.len(), FULL.len() + UNSUPPORTED.len() + 9);
     let mut mismatches = Vec::new();
     for (name, row) in rows {
         if UNSUPPORTED.contains(&name.as_str()) {
@@ -266,14 +264,6 @@ fn the_completion_bar_prints_like_genuine() {
                 ));
             }
             (stderr.clone(), expected_stderr.clone())
-        } else if FATAL.contains(&name.as_str()) {
-            let bars = |lines: &[String]| {
-                lines
-                    .iter()
-                    .filter(|line| completion(line) || line.as_str() == "FAILED: ")
-                    .count()
-            };
-            (vec![bars(&stderr).to_string()], vec!["0".to_owned()])
         } else if name.ends_with("_color") {
             // The bar as it is, every other line without attributes;
             // genuine's final attribute reset is no line here.

@@ -1,0 +1,5 @@
+# A label twice once the select() resolves: an error of the package.
+filegroup(
+    name = "duplicate",
+    srcs = select({"//conditions:default": ["a.txt"]}) + ["a.txt"],
+)

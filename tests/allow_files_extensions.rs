@@ -11,6 +11,7 @@
 use std::fs;
 use std::process::{Command, Output};
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 
 struct Fixture(tempfile::TempDir);
 
@@ -172,11 +173,9 @@ impl Fixture {
             .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
             .collect::<Vec<_>>()
             .join("\n");
-        let stderr = if stderr.is_empty() {
-            stderr
-        } else {
-            stderr + "\n"
-        };
+        // The failure's error text (B106: genuine's console frames it,
+        // tests/fatal_console.rs).
+        let stderr = failure_report(&stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(output.stdout.is_empty(), "{stderr}");
         stderr.replace(&self.0.path().display().to_string(), "WS")
@@ -215,7 +214,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:bad_src"),
         format!(
-            "bazel-rs: {}{}{}",
+            "{}{}{}",
             at(
                 "12:11",
                 "go_library",
@@ -244,7 +243,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:bad_gen"),
         format!(
-            "bazel-rs: {}{}",
+            "{}{}",
             at(
                 "13:11",
                 "go_library",
@@ -266,7 +265,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:missing"),
         format!(
-            "bazel-rs: {}{}{}{}",
+            "{}{}{}{}",
             at(
                 "14:11",
                 "go_library",
@@ -300,7 +299,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:main_txt"),
         format!(
-            "bazel-rs: {}{}",
+            "{}{}",
             at(
                 "16:11",
                 "go_library",
@@ -321,7 +320,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:none"),
         format!(
-            "bazel-rs: {}{}",
+            "{}{}",
             at(
                 "20:13",
                 "none_allowed",
@@ -341,7 +340,7 @@ fn mismatched_file_prerequisites_report_both_bazel_errors() {
     assert_eq!(
         f.rejected("//:odd_bad"),
         format!(
-            "bazel-rs: {}{}",
+            "{}{}",
             at(
                 "23:4",
                 "odd",
@@ -389,7 +388,7 @@ fn rule_prerequisites_need_a_matching_file_to_build() {
     ] {
         assert_eq!(
             f.rejected(&format!("//:{target}")),
-            format!("bazel-rs: WS/BUILD.bazel:{row}: {message}\n")
+            format!("WS/BUILD.bazel:{row}: {message}\n")
         );
     }
 }
@@ -398,7 +397,7 @@ fn rule_prerequisites_need_a_matching_file_to_build() {
 fn every_prerequisite_error_is_reported_in_attribute_then_prerequisite_order() {
     let f = Fixture::new();
     let lines = |row: &str, rule: &str, target: &str, errors: &[(&str, &str)]| {
-        let mut text = "bazel-rs: ".to_owned();
+        let mut text = String::new();
         for (attr, message) in errors {
             text.push_str(&format!(
                 "WS/BUILD.bazel:{row}: in {attr} attribute of {rule} rule //:{target}: {message}\n"
@@ -504,7 +503,7 @@ fn label_dictionaries_filter_the_same_way() {
     );
     assert_eq!(
         f.rejected("//:dict_bad"),
-        "bazel-rs: WS/BUILD.bazel:25:6: in m attribute of dicts rule //:dict_bad: source file '//:a.go' is misplaced here (expected .txt)\nWS/BUILD.bazel:25:6: in m attribute of dicts rule //:dict_bad: '//:a.go' does not produce any dicts m files (expected .txt)\n"
+        "WS/BUILD.bazel:25:6: in m attribute of dicts rule //:dict_bad: source file '//:a.go' is misplaced here (expected .txt)\nWS/BUILD.bazel:25:6: in m attribute of dicts rule //:dict_bad: '//:a.go' does not produce any dicts m files (expected .txt)\n"
     );
 }
 
@@ -516,7 +515,7 @@ fn source_directories_are_file_targets_matched_by_name() {
     assert_eq!(f.built("//:dir_ok"), "srcs=godir.go main=-\n");
     assert_eq!(
         f.rejected("//:dir_bad"),
-        "bazel-rs: WS/BUILD.bazel:32:11: in srcs attribute of go_library rule //:dir_bad: source file '//:dir' is misplaced here (expected .go or .s)\nWS/BUILD.bazel:32:11: in srcs attribute of go_library rule //:dir_bad: '//:dir' does not produce any go_library srcs files (expected .go or .s)\n"
+        "WS/BUILD.bazel:32:11: in srcs attribute of go_library rule //:dir_bad: source file '//:dir' is misplaced here (expected .go or .s)\nWS/BUILD.bazel:32:11: in srcs attribute of go_library rule //:dir_bad: '//:dir' does not produce any go_library srcs files (expected .go or .s)\n"
     );
     // As an action input it builds, like Bazel's (A6 dir_used): tracked by
     // content and staged as a directory (docs/SOURCE_DIRECTORIES.md; the
@@ -610,7 +609,7 @@ rf(name = "rf_dir", data = ["godir.go"])
     let stderr = f.rejected("//:t_bad");
     assert_eq!(
         stderr,
-        "bazel-rs: WS/BUILD.bazel:42:5: in srcs attribute of tlib rule //:t_bad: alias '//:picked_bad' referring to source file '//:notes.txt' is misplaced here (expected .go)\nWS/BUILD.bazel:42:5: in srcs attribute of tlib rule //:t_bad: '//:notes.txt' does not produce any tlib srcs files (expected .go)\n"
+        "WS/BUILD.bazel:42:5: in srcs attribute of tlib rule //:t_bad: alias '//:picked_bad' referring to source file '//:notes.txt' is misplaced here (expected .go)\nWS/BUILD.bazel:42:5: in srcs attribute of tlib rule //:t_bad: '//:notes.txt' does not produce any tlib srcs files (expected .go)\n"
     );
     // Providers are those of the dependency in the transitioned
     // configuration (`:p` provides P).

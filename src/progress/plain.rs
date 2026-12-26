@@ -261,6 +261,30 @@ pub(super) fn completion_bar(ok: bool, merged: bool) -> Option<String> {
     })
 }
 
+/// The analysis failed before it reported (B106): under Skymeld the
+/// analysis line still due without the rate limit prints first, with the
+/// empty line after it (genuine prints both before the failure's events:
+/// tests/fixtures/fatal_console). The analysis stays unreported (the plain
+/// tracker's completion bar stays `Loading: …`).
+pub(super) fn analysis_failed() {
+    let mut slot = emitter();
+    let Some(emitter) = slot.as_mut() else {
+        return;
+    };
+    if emitter.analyzed {
+        return;
+    }
+    if emitter.force && emitter.receiver {
+        let view = super::sample();
+        let aspects = COUNTERS.aspects.load(Ordering::Relaxed);
+        if view.phase == Phase::Analyzing {
+            let lines = [analyzing(&view, aspects, emitter.color), String::new()];
+            emitter.write(&lines, Instant::now());
+        }
+    }
+    emitter.force = false;
+}
+
 /// The analysis is about to report `INFO: Analyzed …`: the analysis line
 /// still due without the rate limit prints first; none after it.
 pub(super) fn analysis_reported() {

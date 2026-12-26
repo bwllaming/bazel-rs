@@ -775,8 +775,11 @@ impl Coord<'_> {
             _ => None,
         };
         if let Some((index, label, error)) = ended {
-            let dependency = lin.pass.segment_active(index).unwrap_or(0) > 1
-                && !crate::engine::keep_going::own_select_failure(&error, &label);
+            let dependency = crate::engine::keep_going::dependency_failure(
+                &error,
+                &label,
+                lin.pass.segment_active(index).unwrap_or(0) > 1,
+            );
             self.effect(
                 lin,
                 super::pass2::Op::KeepGoingFailure {

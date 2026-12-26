@@ -174,8 +174,21 @@ pub(crate) trait Phase1: Host {
     }
 
     /// Phase 1 of the configured target `key` of `rule` (a `Ct1` node's
-    /// body): everything after the memo and the cycle check.
+    /// body): everything after the memo and the cycle check; a rule error
+    /// with ConfiguredTargetFunction's ConfiguredValueCreationException event
+    /// (B106, crate::engine::configured_failure).
     fn analyze_rule(
+        &mut self,
+        rule: Arc<Rule>,
+        key: ConfiguredTargetKey,
+        tracked: Option<u32>,
+    ) -> Result<(), String> {
+        let config = key.config;
+        self.analyze_rule_inner(rule.clone(), key, tracked)
+            .map_err(|error| crate::engine::configured_failure(error, &rule, config))
+    }
+
+    fn analyze_rule_inner(
         &mut self,
         rule: Arc<Rule>,
         key: ConfiguredTargetKey,
@@ -4829,9 +4842,14 @@ pub(crate) trait Phase1: Host {
             )));
         }
         self.check_platform_tree(label)?;
+        // InvalidPlatformException wraps the platform's
+        // ConfiguredValueCreationException: its rule errors are reported,
+        // its own `Analysis of target … failed` event is not (paired capture
+        // A4, tests/platforms.rs).
         self.analyze_detached(label, config).map_err(|error| {
             PlatformError::Other(format!(
-                "{error}\n{}",
+                "{}\n{}",
+                crate::failure_console::without_configured_failures(&error),
                 crate::platforms::not_a_platform(label)
             ))
         })?;

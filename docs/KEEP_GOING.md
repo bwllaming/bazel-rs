@@ -2,10 +2,10 @@
 
 `build`, `test` and `run` accept `--[no]keep_going` and `-k`
 (runtime/KeepGoingOption.java); `query` already did (docs/QUERY.md).
-`--nokeep_going` (the default) is unchanged: the first loading, analysis or
-execution failure fails the command with the native `bazel-rs: <error>`
-report and exit 1; a failed action also interrupts the actions in flight
-(docs/FAILFAST_INTERRUPT.md).
+`--nokeep_going` (the default): the first loading, analysis or execution
+failure fails the command, exit 1, with genuine's events and closing
+summary (docs/PROGRESS.md "Failed builds", B106); a failed action also
+interrupts the actions in flight (docs/FAILFAST_INTERRUPT.md).
 
 Under `--keep_going` every failure fails exactly what depends on it, and
 everything else is analyzed, built and tested, like Bazel 9.3:
@@ -82,13 +82,17 @@ SkyframeErrorProcessor.processAnalysisErrors under keepGoing
   Bazel finds conflicts after analysis, so a target above the conflicting
   one is analyzed and then not built without a warning of its own;
   natively it is skipped at its turn (warned, `Analysis failed`);
-* each distinct root-cause error is printed once, `ERROR: <message>`,
-  before execution, in the engine's sequential order;
+* each distinct root-cause error is printed once, `ERROR: <message>` per
+  event (a missing dependency's lookup error and its edge are two; a rule
+  error is followed by ConfiguredTargetFunction's `LOC: Analysis of
+  target 'L' (config: C) failed`), before execution, in the engine's
+  sequential order (genuine 9.3.1 capture tests/fixtures/fatal_console);
 * each requested target that did not analyze gets
   `WARNING: errors encountered while analyzing target 'L', it will not be
   built.`, followed by the line `Analysis failed` when a dependency (not
-  the target itself) failed (SkyframeErrorProcessor :671-685), in label
-  order (Bazel prints them in its error map's hash order);
+  the target itself) failed or is missing (a loading root cause), never for
+  a cycle (SkyframeErrorProcessor :671-685), in label order (Bazel prints
+  them in its error map's hash order);
 * a `test` request runs only the tests that analyzed: a test whose analysis
   failed is not in the test summary (genuine capture).
 
@@ -116,10 +120,13 @@ runs. After execution:
   all built;
 * the built targets' outputs (only those) and the action summary;
 * when anything failed: the failure detail (none after an execution failure,
-  else the target pattern phase's, else `command succeeded, but not all
-  targets were analyzed`), `ERROR: Build did NOT complete successfully`,
-  exit code 1 (BuildFailedException; every keep-going failure code maps to
-  exit 1).
+  else the target pattern phase's, else `command succeeded, but there were
+  loading phase errors` after a missing dependency, else `command
+  succeeded, but not all targets were analyzed`; also `build`'s
+  BuildFinished failure detail), the summary (a build whose every target
+  failed counts Skymeld's workspace status action, `INFO: 1 process: 1
+  internal.`), `ERROR: Build did NOT complete successfully`, exit code 1
+  (BuildFailedException; every keep-going failure code maps to exit 1).
 
 `test`: a test whose inputs did not build is `FAILED TO BUILD` (not run);
 the others run and are summarized. Exit 1 when the build part failed (it

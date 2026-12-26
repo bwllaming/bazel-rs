@@ -1,0 +1,8 @@
+# A load of a .bzl file that does not exist.
+load("//missing_bzl:nothere.bzl", "nothing")
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

@@ -94,6 +94,27 @@ pub fn print(summary: &BuildSummary, native: NativeLines) -> Result<(), String> 
     Ok(())
 }
 
+/// The results of a build whose `failed` requested targets failed before
+/// any of their outputs was reported (B106: a missing input without
+/// `--keep_going`, an incompatible target requested under Skymeld): `Target
+/// L failed to build` each, then the `--verbose_failures` hint.
+pub fn print_failed(failed: &[crate::label::Label]) {
+    let summary = BuildSummary {
+        failed_targets: failed.to_vec(),
+        ..BuildSummary::default()
+    };
+    let text = render(
+        &summary,
+        SHOW_RESULT.load(Ordering::Relaxed),
+        VERBOSE_FAILURES.load(Ordering::Relaxed),
+    );
+    if !text.is_empty() {
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(&text);
+        let _ = stderr.flush();
+    }
+}
+
 fn push_paths(text: &mut Vec<u8>, paths: &[PathBuf]) {
     for path in paths {
         // Through the convenience symlinks (PathPrettyPrinter).

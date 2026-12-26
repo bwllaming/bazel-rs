@@ -398,10 +398,9 @@
     "stderr": "bazel-rs: memory limit defaulted to 65536 MB (64 GB flat cap for hosts with at least 128 GB of machine memory); set BAZEL_RS_MAX_MEMORY_MB (recommended) or pass --memory-limit=<MB> to change it; the cap bounds bazel-rs itself, not child actions\nbazel-rs: <WS>/pkg/BUILD.bazel:167:10: //pkg:fg_missing: missing input file '//pkg:missing.txt'\n<WS>/pkg/BUILD.bazel:167:10: 1 input file(s) do not exist\n",
     "outputs": null
    },
-   "declared_divergence": "pre-existing: the native planner checks source inputs for existence even with --nobuild (also for `srcs`); genuine only fails when executing",
-   "native_message": "missing input file '//pkg:missing.txt'",
-   "verdict": "DECLARED_DIVERGENCE",
-   "exit_code_equal": false
+   "fixed": "B106 (docs/PROGRESS.md \"Failed builds\"): without an execution phase no input is checked, as in genuine; `native` is the capture of the receipt's time",
+   "verdict": "MATCH",
+   "exit_code_equal": true
   },
   "path": {
    "argv": [

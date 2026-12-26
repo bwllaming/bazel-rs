@@ -542,6 +542,8 @@ struct State {
     bes: Option<std::sync::Arc<bes::Uploader>>,
     /// Whether a file transport was requested.
     files: bool,
+    /// The build failed before it executed ([`failed_before_execution`]).
+    early: Option<EarlyFailure>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -720,6 +722,7 @@ pub fn install(options: &Options, header: Header) -> Result<(), (i32, String)> {
         finished: false,
         bes,
         files: options.files(),
+        early: None,
     };
     post_header(&mut state, &options.build_metadata);
     state.streamer.flush();
@@ -949,6 +952,158 @@ pub fn planned(request: &crate::request::PlannedRequest) {
         post_planned(state);
         state.streamer.flush();
     });
+}
+
+/// How a build that failed before it executed failed ([`EarlyFailure`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlyKind {
+    /// TargetParsingException: the Pattern id is aborted, LOADING_FAILURE
+    /// with the message when the pattern phase `reported` its failure
+    /// (PatternExpandingError), else without a reason (genuine `test`, whose
+    /// unfinished determineTests reports none); a pattern that does not
+    /// `parse` is a LABEL_SYNTAX_ERROR.
+    Loading { reported: bool, parse: bool },
+    /// ViewCreationFailedException: BuildFinished's exit code is
+    /// PARSING_FAILURE, the requested targets' TargetConfigured ids are
+    /// aborted ANALYSIS_FAILURE.
+    Analysis,
+    /// An action input is missing (an execution failure found before
+    /// execution): the requested targets' TargetConfigured ids are aborted
+    /// INCOMPLETE (genuine configures and completes them, failed).
+    Inputs,
+    /// RunCommand's validation rejected the target before the build: its
+    /// TargetConfigured id is aborted without a reason.
+    Unrunnable,
+}
+
+/// A build that failed before it executed (B106: its target pattern phase
+/// or its analysis without `--keep_going`, missing inputs, `run`'s
+/// validation; genuine 9.3.1 capture tests/fixtures/fatal_console).
+#[derive(Clone, Debug)]
+pub struct EarlyFailure {
+    pub kind: EarlyKind,
+    /// The loading failure's message (the Pattern id's Aborted description).
+    pub pattern_description: Option<String>,
+    /// The requested targets (Label.toString): an analysis failure's, missing
+    /// inputs' or `run`'s rejected one.
+    pub failed: Vec<String>,
+}
+
+/// The build failed before it executed ([`EarlyFailure`]): but for a
+/// loading failure the expanded Pattern (children: the requested targets'
+/// TargetConfigured ids, aborted when the stream ends) and, in every case,
+/// the events genuine posts before the failure (the workspace, the
+/// canonical command line, the workspace status), so that only what failed
+/// is aborted.
+pub fn failed_before_execution(failure: EarlyFailure) {
+    if !active() {
+        return;
+    }
+    with_state(|state| {
+        let header = &state.header;
+        let mut events = Vec::new();
+        if !matches!(failure.kind, EarlyKind::Loading { .. }) && state.planned.is_none() {
+            events.push(
+                Event::new(id::pattern(&header.patterns), (6, "expanded", Msg::new())).children(
+                    failure
+                        .failed
+                        .iter()
+                        .map(|label| id::target_configured(label))
+                        .collect(),
+                ),
+            );
+        }
+        if !state.streamer.is_posted(&id::workspace()) {
+            events.push(Event::new(
+                id::workspace(),
+                (
+                    25,
+                    "workspace_info",
+                    Msg::new().str(
+                        1,
+                        "local_exec_root",
+                        header.execution_root.display().to_string(),
+                    ),
+                ),
+            ));
+        }
+        if !state
+            .streamer
+            .is_posted(&id::structured_command_line("canonical"))
+        {
+            events.push(Event::new(
+                id::structured_command_line("canonical"),
+                (
+                    22,
+                    "structured_command_line",
+                    command_line(header, "canonical"),
+                ),
+            ));
+        }
+        if !state.streamer.is_posted(&id::workspace_status()) {
+            events.push(workspace_status_event(&state.status));
+        }
+        for event in events {
+            state.streamer.post(event);
+        }
+        state.early = Some(failure);
+        state.streamer.flush();
+    });
+}
+
+/// The FailureDetail category of an early failure's message (the captured
+/// classes: a missing target or `.bzl` file, a rule error, a cycle, an
+/// incompatible target, a toolchain resolution failure).
+fn early_failure_category(message: &str) -> Option<(u32, &'static str, (i32, &'static str))> {
+    const PACKAGE_LOADING: (u32, &str) = (175, "package_loading");
+    const ANALYSIS: (u32, &str) = (174, "analysis");
+    let (field, code) = if let Some(category) = keep_going_category(message) {
+        category
+    } else if message.ends_with(" due to cycle") {
+        (ANALYSIS, (4, "CYCLE"))
+    } else if message.contains(" is incompatible and cannot be built, but was explicitly requested")
+    {
+        (ANALYSIS, (19, "INCOMPATIBLE_TARGET_REQUESTED"))
+    } else if message.contains("No matching toolchains found for types") {
+        ((177, "toolchain"), (6, "NO_MATCHING_TOOLCHAIN"))
+    } else if message.contains("' (config: ") && message.ends_with(" failed")
+        || message.contains("errors encountered resolving select() keys for ")
+        || message.contains(" is not a valid select() condition for ")
+        || message.contains("\" in ") && message.contains(" doesn't match this configuration")
+    {
+        (ANALYSIS, (18, "CONFIGURED_VALUE_CREATION_FAILED"))
+    } else if message.contains("no such target '") {
+        (PACKAGE_LOADING, (12, "TARGET_MISSING"))
+    } else if message.starts_with("cannot load '") {
+        (PACKAGE_LOADING, (10, "IMPORT_STARLARK_FILE_ERROR"))
+    } else if message.starts_with("missing input file '") {
+        ((116, "execution"), (36, "SOURCE_INPUT_MISSING"))
+    } else {
+        return None;
+    };
+    Some((field.0, field.1, code))
+}
+
+/// A FailureDetail category: its field (number, name) and code (number,
+/// name).
+type Category = ((u32, &'static str), (i32, &'static str));
+
+/// The FailureDetail category of BuildView.createAnalysisFailureDetail's
+/// messages (a failed `--keep_going` build's).
+fn keep_going_category(message: &str) -> Option<Category> {
+    match message {
+        "command succeeded, but there were errors parsing the target pattern" => Some((
+            (142, "target_patterns"),
+            (3, "TARGET_PATTERN_PARSE_FAILURE"),
+        )),
+        "command succeeded, but there were loading phase errors" => {
+            Some(((174, "analysis"), (2, "GENERIC_LOADING_PHASE_FAILURE")))
+        }
+        "command succeeded, but not all targets were analyzed" => {
+            Some(((174, "analysis"), (3, "NOT_ALL_TARGETS_ANALYZED")))
+        }
+        _ => None,
+    }
 }
 
 /// Publish only known incompatible roots after fail-fast analysis. No ordinary
@@ -2078,6 +2233,12 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     if state.exec_request.is_some() {
         children.push(id::exec_request());
     }
+    // An analysis failure is ExitCode.PARSING_FAILURE (BuildTool's
+    // ViewCreationFailedException handler), also exit code 1.
+    let exit_name = match &state.early {
+        Some(early) if early.kind == EarlyKind::Analysis && exit_code == 1 => "PARSING_FAILURE",
+        _ => exit_code_name(exit_code),
+    };
     let mut finished = Msg::new()
         .bool(1, "overall_success", exit_code == 0)
         .i64(2, "finish_time_millis", millis(now))
@@ -2085,7 +2246,7 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             3,
             "exit_code",
             Msg::new()
-                .str(1, "name", exit_code_name(exit_code))
+                .str(1, "name", exit_name)
                 .i32(2, "code", exit_code),
         )
         .timestamp_millis(5, "finish_time", millis(now));
@@ -2102,7 +2263,26 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
                 .iter()
                 .find(|action| !action.success)
                 .map_or(1, |action| action.exit_code);
-            finished = finished.msg(6, "failure_detail", failure_detail(&message, code));
+            let mut detail = failure_detail(&message, code);
+            let parse = matches!(
+                &state.early,
+                Some(EarlyFailure {
+                    kind: EarlyKind::Loading { parse: true, .. },
+                    ..
+                })
+            );
+            if parse {
+                detail = detail.msg(
+                    142,
+                    "target_patterns",
+                    Msg::new().enumeration(1, "code", (8, "LABEL_SYNTAX_ERROR")),
+                );
+            } else if (state.early.is_some() || keep_going_category(&message).is_some())
+                && let Some((field, name, value)) = early_failure_category(&message)
+            {
+                detail = detail.msg(field, name, Msg::new().enumeration(1, "code", value));
+            }
+            finished = finished.msg(6, "failure_detail", detail);
         }
     }
     state
@@ -2135,11 +2315,55 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
         .collect();
     pending.sort();
     let pending_ids = aborted_ids(state, &pending);
+    // An early failure (B106): the failed pattern's loading failure with its
+    // message, the requested targets' analysis failure.
+    let pattern_id = id::pattern(&state.header.patterns).encode();
     for aborted in pending_ids {
-        state.streamer.post(Event::new(
-            aborted,
-            (4, "aborted", Msg::new().enumeration(1, "reason", reason)),
-        ));
+        let mut payload = Msg::new();
+        let early_target = |early: &EarlyFailure| {
+            early
+                .failed
+                .iter()
+                .any(|label| id::target_configured(label).encode() == aborted.encode())
+        };
+        match &state.early {
+            Some(EarlyFailure {
+                kind: EarlyKind::Loading { reported, .. },
+                pattern_description,
+                ..
+            }) if aborted.encode() == pattern_id => {
+                if *reported {
+                    payload = payload.enumeration(1, "reason", (5, "LOADING_FAILURE"));
+                    if let Some(description) = pattern_description {
+                        payload = payload.str(2, "description", description.clone());
+                    }
+                }
+            }
+            Some(early) if early_target(early) => match early.kind {
+                EarlyKind::Analysis => {
+                    payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
+                }
+                EarlyKind::Inputs => {
+                    payload = payload.enumeration(1, "reason", (10, "INCOMPLETE"));
+                }
+                EarlyKind::Unrunnable | EarlyKind::Loading { .. } => {}
+            },
+            // A requested target whose analysis failed under --keep_going
+            // (AnalysisFailureEvent: ANALYSIS_FAILURE, genuine 9.3.1).
+            _ if state.planned.as_ref().is_some_and(|planned| {
+                planned
+                    .analysis_failed
+                    .iter()
+                    .any(|label| id::target_configured(label).encode() == aborted.encode())
+            }) =>
+            {
+                payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
+            }
+            _ => payload = payload.enumeration(1, "reason", reason),
+        }
+        state
+            .streamer
+            .post(Event::new(aborted, (4, "aborted", payload)));
     }
     let elapsed = state.clock.elapsed();
     let mut logs = vec![
@@ -2233,6 +2457,11 @@ fn aborted_ids(state: &State, pending: &[Vec<u8>]) -> Vec<Msg> {
             known.push(id::target_completed(&target.label, configuration));
         }
         for label in &planned.analysis_failed {
+            known.push(id::target_configured(label));
+        }
+    }
+    if let Some(early) = &state.early {
+        for label in &early.failed {
             known.push(id::target_configured(label));
         }
     }

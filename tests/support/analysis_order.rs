@@ -62,9 +62,10 @@ fn canonical(text: &str) -> (Vec<String>, Vec<String>) {
 /// The genuine order's comparison of an evaluated build's stderr (`got`,
 /// its exit `success`) with the walk's (`walk`, of the same exit code):
 /// a success the same once canonicalized; a failure's other lines the
-/// walk's, or its error (`bazel-rs: <error>`) one of the walk's keep-going
-/// errors (`ERROR: <error>` in `keep_going`, the walk's `--keep_going`
-/// stderr, computed when needed).
+/// walk's, or its error one of the walk's keep-going errors (in
+/// `keep_going`, the walk's `--keep_going` stderr, computed when needed):
+/// its root-cause `ERROR:` events, without the abort message and the
+/// summary that follow them (B106, docs/PROGRESS.md "Failed builds").
 #[allow(dead_code)]
 fn assert_genuine_same(
     what: &str,
@@ -85,8 +86,16 @@ fn assert_genuine_same(
     }
     let error = rest.join("\n");
     let reported = error
-        .strip_prefix("bazel-rs: ")
-        .map_or(error.clone(), |error| format!("ERROR: {error}"));
+        .lines()
+        .skip_while(|line| !line.starts_with("ERROR: "))
+        .take_while(|line| {
+            !(line.starts_with("INFO: ")
+                || line.starts_with("ERROR: Build did NOT complete successfully")
+                || (line.starts_with("ERROR: Analysis of target '")
+                    && line.contains("' failed; build aborted")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let keep_going = keep_going();
     assert!(
         keep_going.contains(reported.trim_end()),
