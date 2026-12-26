@@ -3432,6 +3432,11 @@ pub struct BuildSummary {
     /// With [`Self::action_failed`], the failed actions' errors (`test`
     /// names the tests they failed to build, FAILED TO BUILD).
     pub action_errors: Vec<String>,
+    /// The requested targets a failed action kept from completing (B108:
+    /// their own, or a dependency's — their runfiles' included): `test`
+    /// reports such a test FAILED TO BUILD, the others it never ran NO
+    /// STATUS.
+    pub failed_to_build: BTreeSet<Label>,
 }
 
 /// A target pattern evaluation failure (`Engine::expand_pattern`).
@@ -8573,11 +8578,24 @@ impl Engine {
                     selected.retain(|label| !targets.contains(label));
                 }
                 Ok(targets) => selected.extend(targets),
-                Err(error) => failures.skipped.push(format!(
-                    "Skipping '{}': {}",
-                    pattern.original,
-                    package_error_message(pattern, error.into_message())
-                )),
+                Err(error) => {
+                    // A package's events first (as loading errors, before
+                    // the warning), the pattern's own message skipped (B107).
+                    let message = package_error_message(pattern, error.into_message());
+                    let events = crate::failure_console::events(&message);
+                    let (last, earlier) = events.split_last().expect("an error has an event");
+                    for event in earlier {
+                        let event = crate::failure_console::printed(event).to_owned();
+                        if !failures.loading.contains(&event) {
+                            failures.loading.push(event);
+                        }
+                    }
+                    failures.skipped.push(format!(
+                        "Skipping '{}': {}",
+                        pattern.original,
+                        crate::failure_console::printed(last)
+                    ));
+                }
             }
         }
         selected.into_iter().collect()
@@ -14546,6 +14564,36 @@ fn located(location: Option<&str>, message: String) -> String {
 /// messages unchanged.
 fn package_error_message(pattern: &crate::target_pattern::Pattern, message: String) -> String {
     use crate::target_pattern::Kind;
+    // A BUILD file that does not compile (B107, crate::bazel_syntax): its
+    // package has errors and no targets. A target of it is `no such
+    // target` (NoSuchTargetException); a wildcard over it reports the
+    // package's errors (RecursiveDirectoryTraversalFunction's `package
+    // contains errors: PKG`, Package's `package contains errors: PKG:
+    // MESSAGE`) and fails with BuildFileContainsErrorsException (genuine
+    // capture tests/fixtures/syntax_errors).
+    if let Some(report) = crate::bazel_syntax::build_report(&message) {
+        return match &pattern.kind {
+            Kind::SingleTarget { target } => format!(
+                "{message}\nno such target '{}': target '{target}' not declared in package '{}' defined by {}",
+                crate::bazel_syntax::package_label(&report.package, target),
+                report.package,
+                report.build_file
+            ),
+            Kind::PathAsTarget { .. } => message,
+            kind => {
+                let recursive = matches!(kind, Kind::TargetsBelowDirectory { .. });
+                let mut text = message;
+                if recursive {
+                    text.push_str(&format!("\npackage contains errors: {}", report.package));
+                }
+                text.push_str(&format!(
+                    "\npackage contains errors: {}: {}\nError evaluating '{}': error loading package '{}': Package '{}' contains errors",
+                    report.package, report.first_message, pattern.original, report.package, report.package
+                ));
+                text
+            }
+        };
+    }
     let names_package = matches!(
         pattern.kind,
         Kind::SingleTarget { .. } | Kind::TargetsInPackage { .. }

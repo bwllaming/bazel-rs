@@ -2341,8 +2341,24 @@ impl<'a> Loader<'a> {
             enable_load_reexport: false,
             ..Dialect::Standard
         };
-        let ast = AstModule::parse(&label.to_string(), source, &dialect)
-            .map_err(|e| format!("cannot parse {label}: {e}"))?;
+        let ast = AstModule::parse(&label.to_string(), source, &dialect).map_err(|e| {
+            // Bazel's errors for the module and BzlCompileFunction's
+            // `compilation of module 'PATH' failed` (B107, crate::bazel_syntax),
+            // else native's message.
+            let source = crate::host_os::latin1_text(
+                e.span()
+                    .map(|span| span.file.source().as_bytes())
+                    .unwrap_or_default(),
+            );
+            match crate::bazel_syntax::report(
+                &path.display().to_string(),
+                &source,
+                crate::bazel_syntax::FileKind::Bzl,
+            ) {
+                Some(events) => crate::bazel_syntax::bzl_failure(&events, &module_path(label)),
+                None => format!("cannot parse {label}: {e}"),
+            }
+        })?;
         crate::debug_print::record_source(&label.to_string(), &path);
         // Bazel's lexer rejects invalid escapes in every .bzl
         // (Lexer.java:389-403), whether or not the code runs.
@@ -2815,6 +2831,23 @@ fn chain(active: &[Label], next: &Label) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(" -> ")
+}
+
+/// Label.toPathFragment: the package path and name (`pkg/defs.bzl`), an
+/// external repository's under `external/REPO`.
+fn module_path(label: &Label) -> String {
+    let package = if label.repository.is_empty() {
+        label.package.to_string()
+    } else if label.package.is_empty() {
+        format!("external/{}", label.repository)
+    } else {
+        format!("external/{}/{}", label.repository, label.package)
+    };
+    if package.is_empty() {
+        label.name.to_string()
+    } else {
+        format!("{package}/{}", label.name)
+    }
 }
 
 #[cfg(test)]
@@ -3791,7 +3824,10 @@ scalar = 42
         assert_eq!(fresh("load(':uses_bad.bzl', 'x')"), failed);
         assert_eq!(FAILING_EVALUATIONS.load(Ordering::Relaxed), 2);
         let unparsable = shared("load(':unparsable.bzl', 'x')").0.unwrap_err();
-        assert!(unparsable.contains("cannot parse"), "{unparsable}");
+        assert!(
+            unparsable.ends_with("\ncompilation of module 'unparsable.bzl' failed"),
+            "{unparsable}"
+        );
         assert_eq!(
             shared("load(':unparsable.bzl', 'x')").0.unwrap_err(),
             unparsable
@@ -4131,13 +4167,27 @@ lambda_mapper = lambda value: value
     #[test]
     fn parse_evaluation_and_source_type_failures_are_not_ignored() {
         let temp = Temp::new();
-        for source in [
-            "def broken(:\n",
-            "if True:\n    x = 1\n",
-            "for x in []:\n    pass\n",
+        // Bazel's errors (crate::bazel_syntax), then BzlCompileFunction's.
+        for (source, error) in [
+            (
+                "def broken(:\n",
+                "bad.bzl:1:12: syntax error at ':': expected )",
+            ),
+            (
+                "if True:\n    x = 1\n",
+                "bad.bzl:1:1: if statements are not allowed at the top level",
+            ),
+            (
+                "for x in []:\n    pass\n",
+                "bad.bzl:1:1: for loops are not allowed at the top level",
+            ),
         ] {
             temp.file("bad.bzl", source);
-            temp.error("load(':bad.bzl', 'x')", "cannot parse //:bad.bzl");
+            temp.error("load(':bad.bzl', 'x')", error);
+            temp.error(
+                "load(':bad.bzl', 'x')",
+                "\ncompilation of module 'bad.bzl' failed",
+            );
         }
         temp.file("bad.bzl", "x = 1 // 0\n");
         temp.error("load(':bad.bzl', 'x')", "cannot evaluate //:bad.bzl");

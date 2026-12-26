@@ -30,6 +30,7 @@ mod attribute_values;
 pub mod bazel_bytes;
 mod bazel_label;
 mod bazel_options;
+pub mod bazel_syntax;
 pub mod bazelrc;
 pub mod bep;
 pub mod build_results;

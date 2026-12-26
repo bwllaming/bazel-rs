@@ -1,0 +1,5 @@
+# An unclosed call at the end of the file.
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",

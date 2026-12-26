@@ -1,0 +1,7 @@
+load(":defs.bzl", "V")
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "echo " + V + " > $@",
+)

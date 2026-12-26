@@ -51,6 +51,71 @@ cover MODULE, `.bzl` loads/macros, BUILD, `use_repo_rule`, and repository-genera
 BUILD loading, and verify that source bytes remain unchanged. General parser
 diagnostic wording (e.g. invalid escapes and non-tab dedents) is not made identical
 to Bazel here; the tab diagnostic and post-tab token positions are pinned.
+A file the vendored parser rejects is reported in Bazel's words by the port
+below ([Syntax errors](#syntax-errors-b107)).
+
+## Syntax errors (B107)
+
+A BUILD or `.bzl` file starlark-rust's parser (or native's BUILD splat
+check) rejects is reported with Bazel 9.3.1's errors, not starlark-rust's
+`error: Parse error: …` at 1:1. No vendored file changes: `src/bazel_syntax.rs`
+ports what Bazel reports for a file that does not compile, and runs only on
+a file the vendored parser rejected (a file it accepts never pays for it):
+
+* **Lexer and Parser** (`net/starlark/java/syntax/Lexer.java`,
+  `Parser.java`): the lexer's errors (`unclosed string literal`, `invalid
+  character: '$'`, `invalid escape sequence: \q. …`, `invalid octal
+  literal: 0777 (use '0o777')`, the tab and `indentation error`s, `'while'
+  not supported, use 'for' instead`, a `)` without its `(` as an
+  `indentation error`), the parser's with its recovery (`syntax error at
+  'newline': expected expression`, `missing else clause in conditional
+  expression or semicolon before if`, `Trailing comma is allowed only in
+  parenthesized tuples.`, implicit string concatenation; at most five
+  parser errors, Parser.reportError) at Bazel's offsets: columns count the
+  file's Latin-1 chars, the end of the file is the line after its last
+  newline, column 1. `.bzl` files parse with Bazel 9.3's
+  `--experimental_starlark_type_syntax` default (type annotations, `type`
+  aliases).
+* **BUILD files** (PackageFunction.compileBuildFile): when they parse,
+  DotBazelFileSyntaxChecker's errors (`functions may not be defined in
+  BUILD files. …`, `` `if` statements are not allowed in BUILD files. …``,
+  `` `for` statements …``, `*args arguments are not allowed in BUILD files.
+  …`, `**kwargs arguments …`, `**kwargs arguments must be a literal dict in
+  BUILD files.`).
+* **The Resolver, in part** (`Resolver.java`): load placement (`load
+  statements must appear before any other statement` with `\tfirst
+  non-load statement appears here`, `load statement not at top level`),
+  `return`/`break`/`continue` outside their function or loop, top-level
+  `if`/`for` in a `.bzl` file, call argument order, a function's parameter
+  order and `duplicate parameter: a`, and `contains syntax errors` for each
+  misparsed expression (Parser.makeErrorExpression) the Resolver would
+  resolve.
+
+Not ported (declared): name resolution (`name 'x' is not defined`, its
+spelling suggestions: it needs the predeclared environment) and `cannot
+assign to 'EXPR'`. When the port finds no error in a rejected file,
+starlark-rust's message stands.
+
+What follows the errors is Bazel's: a BUILD file that does not compile
+makes its package one with errors and without targets (`no such target
+'//p:x': target 'x' not declared in package 'p' defined by PATH`; a
+wildcard: `package contains errors: p`, `package contains errors: p:
+FIRST ERROR`, `Error evaluating '//p/...': error loading package 'p':
+Package 'p' contains errors`; `query` keeps the package and fails, exit 7);
+a `.bzl` file that does not compile fails its package's load with
+BzlCompileFunction's `compilation of module 'p/defs.bzl' failed`
+(`error loading package 'p': …`; `query --keep_going`: `Skipping`, the
+warning, exit 3). The build events carry the pattern's own message (the
+Pattern's abort description, BuildFinished's failure detail: `package_loading`
+TARGET_MISSING / IMPORT_STARLARK_FILE_ERROR, `target_patterns`
+PACKAGE_NOT_FOUND for a wildcard), never the file's errors before it.
+Genuine capture `tests/fixtures/syntax_errors` (50 rows: `build`, with its
+build events, and `query` of a BUILD-file and a `.bzl` error of each kind,
+patterns, `--keep_going`), `tests/syntax_errors.rs` (declared besides: a
+`--keep_going` pattern failure's Pattern, expanded natively, docs/BEP.md);
+tests/fatal_console.rs now compares its syntax rows in full; the port's own unit
+test `errors_match_genuine` holds 44 sources with the errors genuine
+reported for them.
 
 ## Interpreter vendor
 

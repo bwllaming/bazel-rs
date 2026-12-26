@@ -1,0 +1,6 @@
+# An invalid character.
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@" ? "a",
+)

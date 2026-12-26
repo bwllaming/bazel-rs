@@ -1,0 +1,1289 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "build_b_assign_eq": {
+   "argv": [
+    "build",
+    "//b_assign_eq:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_assign_eq/BUILD.bazel:5:11: missing else clause in conditional expression or semicolon before if",
+    "ERROR: <WS>/b_assign_eq/BUILD.bazel:5:20: syntax error at '=': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_assign_eq:x': no such target '//b_assign_eq:x': target 'x' not declared in package 'b_assign_eq' defined by <WS>/b_assign_eq/BUILD.bazel",
+    "ERROR: no such target '//b_assign_eq:x': target 'x' not declared in package 'b_assign_eq' defined by <WS>/b_assign_eq/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_assign_eq:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_assign_eq:x': target 'x' not declared in package 'b_assign_eq' defined by <WS>/b_assign_eq/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_assign_eq:x': target 'x' not declared in package 'b_assign_eq' defined by <WS>/b_assign_eq/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_assign_eq": {
+   "argv": [
+    "query",
+    "//b_assign_eq:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_assign_eq/BUILD.bazel:5:11: missing else clause in conditional expression or semicolon before if",
+    "ERROR: <WS>/b_assign_eq/BUILD.bazel:5:20: syntax error at '=': expected ,",
+    "ERROR: no such target '//b_assign_eq:x': target 'x' not declared in package 'b_assign_eq' defined by <WS>/b_assign_eq/BUILD.bazel"
+   ]
+  },
+  "build_b_bad_indent": {
+   "argv": [
+    "build",
+    "//b_bad_indent:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_bad_indent/BUILD.bazel:8:2: indentation error",
+    "ERROR: <WS>/b_bad_indent/BUILD.bazel:12:2: syntax error at 'outdent': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_bad_indent:x': no such target '//b_bad_indent:x': target 'x' not declared in package 'b_bad_indent' defined by <WS>/b_bad_indent/BUILD.bazel",
+    "ERROR: no such target '//b_bad_indent:x': target 'x' not declared in package 'b_bad_indent' defined by <WS>/b_bad_indent/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_bad_indent:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_bad_indent:x': target 'x' not declared in package 'b_bad_indent' defined by <WS>/b_bad_indent/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_bad_indent:x': target 'x' not declared in package 'b_bad_indent' defined by <WS>/b_bad_indent/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_bad_indent": {
+   "argv": [
+    "query",
+    "//b_bad_indent:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_bad_indent/BUILD.bazel:8:2: indentation error",
+    "ERROR: <WS>/b_bad_indent/BUILD.bazel:12:2: syntax error at 'outdent': expected expression",
+    "ERROR: no such target '//b_bad_indent:x': target 'x' not declared in package 'b_bad_indent' defined by <WS>/b_bad_indent/BUILD.bazel"
+   ]
+  },
+  "build_b_def": {
+   "argv": [
+    "build",
+    "//b_def:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_def/BUILD.bazel:2:1: functions may not be defined in BUILD files. You may move the function to a .bzl file and load it.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_def:x': no such target '//b_def:x': target 'x' not declared in package 'b_def' defined by <WS>/b_def/BUILD.bazel",
+    "ERROR: no such target '//b_def:x': target 'x' not declared in package 'b_def' defined by <WS>/b_def/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_def:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_def:x': target 'x' not declared in package 'b_def' defined by <WS>/b_def/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_def:x': target 'x' not declared in package 'b_def' defined by <WS>/b_def/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_def": {
+   "argv": [
+    "query",
+    "//b_def:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_def/BUILD.bazel:2:1: functions may not be defined in BUILD files. You may move the function to a .bzl file and load it.",
+    "ERROR: no such target '//b_def:x': target 'x' not declared in package 'b_def' defined by <WS>/b_def/BUILD.bazel"
+   ]
+  },
+  "build_b_invalid_token": {
+   "argv": [
+    "build",
+    "//b_invalid_token:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:22: invalid character: '?'",
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:24: Implicit string concatenation is forbidden, use the + operator",
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:24: syntax error at '\"a\"': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_invalid_token:x': no such target '//b_invalid_token:x': target 'x' not declared in package 'b_invalid_token' defined by <WS>/b_invalid_token/BUILD.bazel",
+    "ERROR: no such target '//b_invalid_token:x': target 'x' not declared in package 'b_invalid_token' defined by <WS>/b_invalid_token/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_invalid_token:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_invalid_token:x': target 'x' not declared in package 'b_invalid_token' defined by <WS>/b_invalid_token/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_invalid_token:x': target 'x' not declared in package 'b_invalid_token' defined by <WS>/b_invalid_token/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_invalid_token": {
+   "argv": [
+    "query",
+    "//b_invalid_token:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:22: invalid character: '?'",
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:24: Implicit string concatenation is forbidden, use the + operator",
+    "ERROR: <WS>/b_invalid_token/BUILD.bazel:5:24: syntax error at '\"a\"': expected ,",
+    "ERROR: no such target '//b_invalid_token:x': target 'x' not declared in package 'b_invalid_token' defined by <WS>/b_invalid_token/BUILD.bazel"
+   ]
+  },
+  "build_b_load_late": {
+   "argv": [
+    "build",
+    "//b_load_late:x"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //b_load_late:x up-to-date:",
+    "  bazel-bin/b_load_late/x.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //b_load_late:x"
+    },
+    {
+     "configured": "targetConfigured //b_load_late:x"
+    },
+    {
+     "completed": "targetCompleted //b_load_late:x",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "query_b_load_late": {
+   "argv": [
+    "query",
+    "//b_load_late:x"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//b_load_late:x"
+   ],
+   "stderr": []
+  },
+  "build_b_missing_comma": {
+   "argv": [
+    "build",
+    "//b_missing_comma:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_missing_comma/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_missing_comma:x': no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel",
+    "ERROR: no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_missing_comma:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_missing_comma": {
+   "argv": [
+    "query",
+    "//b_missing_comma:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_missing_comma/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel"
+   ]
+  },
+  "build_b_tab": {
+   "argv": [
+    "build",
+    "//b_tab:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_tab/BUILD.bazel:8:2: Tab characters are not allowed for indentation. Use spaces instead.",
+    "ERROR: <WS>/b_tab/BUILD.bazel:8:1: indentation error",
+    "ERROR: <WS>/b_tab/BUILD.bazel:12:2: syntax error at 'outdent': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_tab:x': no such target '//b_tab:x': target 'x' not declared in package 'b_tab' defined by <WS>/b_tab/BUILD.bazel",
+    "ERROR: no such target '//b_tab:x': target 'x' not declared in package 'b_tab' defined by <WS>/b_tab/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_tab:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_tab:x': target 'x' not declared in package 'b_tab' defined by <WS>/b_tab/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_tab:x': target 'x' not declared in package 'b_tab' defined by <WS>/b_tab/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_tab": {
+   "argv": [
+    "query",
+    "//b_tab:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_tab/BUILD.bazel:8:2: Tab characters are not allowed for indentation. Use spaces instead.",
+    "ERROR: <WS>/b_tab/BUILD.bazel:8:1: indentation error",
+    "ERROR: <WS>/b_tab/BUILD.bazel:12:2: syntax error at 'outdent': expected expression",
+    "ERROR: no such target '//b_tab:x': target 'x' not declared in package 'b_tab' defined by <WS>/b_tab/BUILD.bazel"
+   ]
+  },
+  "build_b_trailing_op": {
+   "argv": [
+    "build",
+    "//b_trailing_op:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_trailing_op/BUILD.bazel:2:17: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_trailing_op:x': no such target '//b_trailing_op:x': target 'x' not declared in package 'b_trailing_op' defined by <WS>/b_trailing_op/BUILD.bazel",
+    "ERROR: no such target '//b_trailing_op:x': target 'x' not declared in package 'b_trailing_op' defined by <WS>/b_trailing_op/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_trailing_op:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_trailing_op:x': target 'x' not declared in package 'b_trailing_op' defined by <WS>/b_trailing_op/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_trailing_op:x': target 'x' not declared in package 'b_trailing_op' defined by <WS>/b_trailing_op/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_trailing_op": {
+   "argv": [
+    "query",
+    "//b_trailing_op:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_trailing_op/BUILD.bazel:2:17: syntax error at 'newline': expected expression",
+    "ERROR: no such target '//b_trailing_op:x': target 'x' not declared in package 'b_trailing_op' defined by <WS>/b_trailing_op/BUILD.bazel"
+   ]
+  },
+  "build_b_two_errors": {
+   "argv": [
+    "build",
+    "//b_two_errors:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_two_errors/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: <WS>/b_two_errors/BUILD.bazel:11:5: syntax error at 'cmd': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_two_errors:x': no such target '//b_two_errors:x': target 'x' not declared in package 'b_two_errors' defined by <WS>/b_two_errors/BUILD.bazel",
+    "ERROR: no such target '//b_two_errors:x': target 'x' not declared in package 'b_two_errors' defined by <WS>/b_two_errors/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_two_errors:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_two_errors:x': target 'x' not declared in package 'b_two_errors' defined by <WS>/b_two_errors/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_two_errors:x': target 'x' not declared in package 'b_two_errors' defined by <WS>/b_two_errors/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_two_errors": {
+   "argv": [
+    "query",
+    "//b_two_errors:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_two_errors/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: <WS>/b_two_errors/BUILD.bazel:11:5: syntax error at 'cmd': expected ,",
+    "ERROR: no such target '//b_two_errors:x': target 'x' not declared in package 'b_two_errors' defined by <WS>/b_two_errors/BUILD.bazel"
+   ]
+  },
+  "build_b_unclosed_bracket": {
+   "argv": [
+    "build",
+    "//b_unclosed_bracket:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unclosed_bracket/BUILD.bazel:5:9: syntax error at '=': expected ]",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_unclosed_bracket:x': no such target '//b_unclosed_bracket:x': target 'x' not declared in package 'b_unclosed_bracket' defined by <WS>/b_unclosed_bracket/BUILD.bazel",
+    "ERROR: no such target '//b_unclosed_bracket:x': target 'x' not declared in package 'b_unclosed_bracket' defined by <WS>/b_unclosed_bracket/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_unclosed_bracket:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_unclosed_bracket:x': target 'x' not declared in package 'b_unclosed_bracket' defined by <WS>/b_unclosed_bracket/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_unclosed_bracket:x': target 'x' not declared in package 'b_unclosed_bracket' defined by <WS>/b_unclosed_bracket/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_unclosed_bracket": {
+   "argv": [
+    "query",
+    "//b_unclosed_bracket:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unclosed_bracket/BUILD.bazel:5:9: syntax error at '=': expected ]",
+    "ERROR: no such target '//b_unclosed_bracket:x': target 'x' not declared in package 'b_unclosed_bracket' defined by <WS>/b_unclosed_bracket/BUILD.bazel"
+   ]
+  },
+  "build_b_unclosed_paren": {
+   "argv": [
+    "build",
+    "//b_unclosed_paren:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unclosed_paren/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_unclosed_paren:x': no such target '//b_unclosed_paren:x': target 'x' not declared in package 'b_unclosed_paren' defined by <WS>/b_unclosed_paren/BUILD.bazel",
+    "ERROR: no such target '//b_unclosed_paren:x': target 'x' not declared in package 'b_unclosed_paren' defined by <WS>/b_unclosed_paren/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_unclosed_paren:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_unclosed_paren:x': target 'x' not declared in package 'b_unclosed_paren' defined by <WS>/b_unclosed_paren/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_unclosed_paren:x': target 'x' not declared in package 'b_unclosed_paren' defined by <WS>/b_unclosed_paren/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_unclosed_paren": {
+   "argv": [
+    "query",
+    "//b_unclosed_paren:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unclosed_paren/BUILD.bazel:6:1: syntax error at 'newline': expected expression",
+    "ERROR: no such target '//b_unclosed_paren:x': target 'x' not declared in package 'b_unclosed_paren' defined by <WS>/b_unclosed_paren/BUILD.bazel"
+   ]
+  },
+  "build_b_unterminated_string": {
+   "argv": [
+    "build",
+    "//b_unterminated_string:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unterminated_string/BUILD.bazel:3:12: unclosed string literal",
+    "ERROR: <WS>/b_unterminated_string/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_unterminated_string:x': no such target '//b_unterminated_string:x': target 'x' not declared in package 'b_unterminated_string' defined by <WS>/b_unterminated_string/BUILD.bazel",
+    "ERROR: no such target '//b_unterminated_string:x': target 'x' not declared in package 'b_unterminated_string' defined by <WS>/b_unterminated_string/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_unterminated_string:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_unterminated_string:x': target 'x' not declared in package 'b_unterminated_string' defined by <WS>/b_unterminated_string/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_unterminated_string:x': target 'x' not declared in package 'b_unterminated_string' defined by <WS>/b_unterminated_string/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_unterminated_string": {
+   "argv": [
+    "query",
+    "//b_unterminated_string:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_unterminated_string/BUILD.bazel:3:12: unclosed string literal",
+    "ERROR: <WS>/b_unterminated_string/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: no such target '//b_unterminated_string:x': target 'x' not declared in package 'b_unterminated_string' defined by <WS>/b_unterminated_string/BUILD.bazel"
+   ]
+  },
+  "build_z_assign_eq": {
+   "argv": [
+    "build",
+    "//z_assign_eq:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_assign_eq/defs.bzl:3:10: syntax error at '=': expected :",
+    "ERROR: <WS>/z_assign_eq/defs.bzl:3:12: contains syntax errors",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_assign_eq:x': error loading package 'z_assign_eq': compilation of module 'z_assign_eq/defs.bzl' failed",
+    "ERROR: error loading package 'z_assign_eq': compilation of module 'z_assign_eq/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_assign_eq:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_assign_eq': compilation of module 'z_assign_eq/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_assign_eq/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_assign_eq": {
+   "argv": [
+    "query",
+    "//z_assign_eq:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_assign_eq/defs.bzl:3:10: syntax error at '=': expected :",
+    "ERROR: <WS>/z_assign_eq/defs.bzl:3:12: contains syntax errors",
+    "ERROR: error loading package 'z_assign_eq': compilation of module 'z_assign_eq/defs.bzl' failed"
+   ]
+  },
+  "build_z_bad_indent": {
+   "argv": [
+    "build",
+    "//z_bad_indent:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_bad_indent/defs.bzl:4:6: indentation error",
+    "ERROR: <WS>/z_bad_indent/defs.bzl:4:6: contains syntax errors",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_bad_indent:x': error loading package 'z_bad_indent': compilation of module 'z_bad_indent/defs.bzl' failed",
+    "ERROR: error loading package 'z_bad_indent': compilation of module 'z_bad_indent/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_bad_indent:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_bad_indent': compilation of module 'z_bad_indent/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_bad_indent/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_bad_indent": {
+   "argv": [
+    "query",
+    "//z_bad_indent:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_bad_indent/defs.bzl:4:6: indentation error",
+    "ERROR: <WS>/z_bad_indent/defs.bzl:4:6: contains syntax errors",
+    "ERROR: error loading package 'z_bad_indent': compilation of module 'z_bad_indent/defs.bzl' failed"
+   ]
+  },
+  "build_z_invalid_token": {
+   "argv": [
+    "build",
+    "//z_invalid_token:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:9: invalid character: '$'",
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:11: Implicit string concatenation is forbidden, use the + operator",
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:11: syntax error at '\"b\"': expected newline",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_invalid_token:x': error loading package 'z_invalid_token': compilation of module 'z_invalid_token/defs.bzl' failed",
+    "ERROR: error loading package 'z_invalid_token': compilation of module 'z_invalid_token/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_invalid_token:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_invalid_token': compilation of module 'z_invalid_token/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_invalid_token/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_invalid_token": {
+   "argv": [
+    "query",
+    "//z_invalid_token:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:9: invalid character: '$'",
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:11: Implicit string concatenation is forbidden, use the + operator",
+    "ERROR: <WS>/z_invalid_token/defs.bzl:2:11: syntax error at '\"b\"': expected newline",
+    "ERROR: error loading package 'z_invalid_token': compilation of module 'z_invalid_token/defs.bzl' failed"
+   ]
+  },
+  "build_z_keyword": {
+   "argv": [
+    "build",
+    "//z_keyword:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_keyword/defs.bzl:4:1: 'while' not supported, use 'for' instead",
+    "ERROR: <WS>/z_keyword/defs.bzl:4:1: syntax error at 'while': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_keyword:x': error loading package 'z_keyword': compilation of module 'z_keyword/defs.bzl' failed",
+    "ERROR: error loading package 'z_keyword': compilation of module 'z_keyword/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_keyword:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_keyword': compilation of module 'z_keyword/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_keyword/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_keyword": {
+   "argv": [
+    "query",
+    "//z_keyword:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_keyword/defs.bzl:4:1: 'while' not supported, use 'for' instead",
+    "ERROR: <WS>/z_keyword/defs.bzl:4:1: syntax error at 'while': expected expression",
+    "ERROR: error loading package 'z_keyword': compilation of module 'z_keyword/defs.bzl' failed"
+   ]
+  },
+  "build_z_load_in_def": {
+   "argv": [
+    "build",
+    "//z_load_in_def:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_load_in_def/defs.bzl:3:5: load statement not at top level",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_load_in_def:x': error loading package 'z_load_in_def': compilation of module 'z_load_in_def/defs.bzl' failed",
+    "ERROR: error loading package 'z_load_in_def': compilation of module 'z_load_in_def/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_load_in_def:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_load_in_def': compilation of module 'z_load_in_def/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_load_in_def/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_load_in_def": {
+   "argv": [
+    "query",
+    "//z_load_in_def:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_load_in_def/defs.bzl:3:5: load statement not at top level",
+    "ERROR: error loading package 'z_load_in_def': compilation of module 'z_load_in_def/defs.bzl' failed"
+   ]
+  },
+  "build_z_missing_comma": {
+   "argv": [
+    "build",
+    "//z_missing_comma:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_missing_comma/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_missing_comma:x': error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed",
+    "ERROR: error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_missing_comma:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_missing_comma/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_missing_comma": {
+   "argv": [
+    "query",
+    "//z_missing_comma:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_missing_comma/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed"
+   ]
+  },
+  "build_z_tab_mix": {
+   "argv": [
+    "build",
+    "//z_tab_mix:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:2: Tab characters are not allowed for indentation. Use spaces instead.",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:1: indentation error",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:2: return statements must be inside a function",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:9: name 'x' is not defined",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_tab_mix:x': error loading package 'z_tab_mix': compilation of module 'z_tab_mix/defs.bzl' failed",
+    "ERROR: error loading package 'z_tab_mix': compilation of module 'z_tab_mix/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_tab_mix:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_tab_mix': compilation of module 'z_tab_mix/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_tab_mix/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_tab_mix": {
+   "argv": [
+    "query",
+    "//z_tab_mix:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:2: Tab characters are not allowed for indentation. Use spaces instead.",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:1: indentation error",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:2: return statements must be inside a function",
+    "ERROR: <WS>/z_tab_mix/defs.bzl:4:9: name 'x' is not defined",
+    "ERROR: error loading package 'z_tab_mix': compilation of module 'z_tab_mix/defs.bzl' failed"
+   ]
+  },
+  "build_z_trailing_op": {
+   "argv": [
+    "build",
+    "//z_trailing_op:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_trailing_op/defs.bzl:2:10: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/z_trailing_op/defs.bzl:2:10: contains syntax errors",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_trailing_op:x': error loading package 'z_trailing_op': compilation of module 'z_trailing_op/defs.bzl' failed",
+    "ERROR: error loading package 'z_trailing_op': compilation of module 'z_trailing_op/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_trailing_op:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_trailing_op': compilation of module 'z_trailing_op/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_trailing_op/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_trailing_op": {
+   "argv": [
+    "query",
+    "//z_trailing_op:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_trailing_op/defs.bzl:2:10: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/z_trailing_op/defs.bzl:2:10: contains syntax errors",
+    "ERROR: error loading package 'z_trailing_op': compilation of module 'z_trailing_op/defs.bzl' failed"
+   ]
+  },
+  "build_z_unclosed_bracket": {
+   "argv": [
+    "build",
+    "//z_unclosed_bracket:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unclosed_bracket/defs.bzl:5:1: syntax error at 'def': expected ]",
+    "ERROR: <WS>/z_unclosed_bracket/defs.bzl:2:5: contains syntax errors",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_unclosed_bracket:x': error loading package 'z_unclosed_bracket': compilation of module 'z_unclosed_bracket/defs.bzl' failed",
+    "ERROR: error loading package 'z_unclosed_bracket': compilation of module 'z_unclosed_bracket/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_unclosed_bracket:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_unclosed_bracket': compilation of module 'z_unclosed_bracket/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_unclosed_bracket/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_unclosed_bracket": {
+   "argv": [
+    "query",
+    "//z_unclosed_bracket:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unclosed_bracket/defs.bzl:5:1: syntax error at 'def': expected ]",
+    "ERROR: <WS>/z_unclosed_bracket/defs.bzl:2:5: contains syntax errors",
+    "ERROR: error loading package 'z_unclosed_bracket': compilation of module 'z_unclosed_bracket/defs.bzl' failed"
+   ]
+  },
+  "build_z_unclosed_paren": {
+   "argv": [
+    "build",
+    "//z_unclosed_paren:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unclosed_paren/defs.bzl:4:1: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/z_unclosed_paren/defs.bzl:4:1: contains syntax errors",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_unclosed_paren:x': error loading package 'z_unclosed_paren': compilation of module 'z_unclosed_paren/defs.bzl' failed",
+    "ERROR: error loading package 'z_unclosed_paren': compilation of module 'z_unclosed_paren/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_unclosed_paren:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_unclosed_paren': compilation of module 'z_unclosed_paren/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_unclosed_paren/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_unclosed_paren": {
+   "argv": [
+    "query",
+    "//z_unclosed_paren:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unclosed_paren/defs.bzl:4:1: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/z_unclosed_paren/defs.bzl:4:1: contains syntax errors",
+    "ERROR: error loading package 'z_unclosed_paren': compilation of module 'z_unclosed_paren/defs.bzl' failed"
+   ]
+  },
+  "build_z_unterminated_string": {
+   "argv": [
+    "build",
+    "//z_unterminated_string:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unterminated_string/defs.bzl:2:5: unclosed string literal",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_unterminated_string:x': error loading package 'z_unterminated_string': compilation of module 'z_unterminated_string/defs.bzl' failed",
+    "ERROR: error loading package 'z_unterminated_string': compilation of module 'z_unterminated_string/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_unterminated_string:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_unterminated_string': compilation of module 'z_unterminated_string/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_unterminated_string/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_unterminated_string": {
+   "argv": [
+    "query",
+    "//z_unterminated_string:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_unterminated_string/defs.bzl:2:5: unclosed string literal",
+    "ERROR: error loading package 'z_unterminated_string': compilation of module 'z_unterminated_string/defs.bzl' failed"
+   ]
+  },
+  "build_pattern_recursive": {
+   "argv": [
+    "build",
+    "//b_missing_comma/..."
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_missing_comma/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: package contains errors: b_missing_comma",
+    "ERROR: package contains errors: b_missing_comma: syntax error at 'outs': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_missing_comma/...': Error evaluating '//b_missing_comma/...': error loading package 'b_missing_comma': Package 'b_missing_comma' contains errors",
+    "ERROR: Error evaluating '//b_missing_comma/...': error loading package 'b_missing_comma': Package 'b_missing_comma' contains errors",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_missing_comma/...",
+     "reason": "LOADING_FAILURE",
+     "description": "Error evaluating '//b_missing_comma/...': error loading package 'b_missing_comma': Package 'b_missing_comma' contains errors"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Error evaluating '//b_missing_comma/...': error loading package 'b_missing_comma': Package 'b_missing_comma' contains errors",
+      "targetPatterns": {
+       "code": "PACKAGE_NOT_FOUND"
+      }
+     }
+    }
+   ]
+  },
+  "query_pattern_all": {
+   "argv": [
+    "query",
+    "//b_missing_comma:all"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_missing_comma/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "ERROR: package contains errors: b_missing_comma: syntax error at 'outs': expected ,",
+    "ERROR: Evaluation of query \"//b_missing_comma:all\" failed"
+   ]
+  },
+  "build_keep_going": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//b_missing_comma:x",
+    "//ok:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_missing_comma/BUILD.bazel:4:5: syntax error at 'outs': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_missing_comma:x': no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel",
+    "",
+    "Target //ok:x up-to-date:",
+    "  bazel-bin/ok/x.txt",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_missing_comma:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel"
+    },
+    {
+     "expanded": "pattern //b_missing_comma:x //ok:x"
+    },
+    {
+     "configured": "targetConfigured //ok:x"
+    },
+    {
+     "completed": "targetCompleted //ok:x",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "query_keep_going": {
+   "argv": [
+    "query",
+    "--keep_going",
+    "//z_missing_comma:x + //ok:x"
+   ],
+   "exit_code": 3,
+   "stdout": [
+    "//ok:x"
+   ],
+   "stderr": [
+    "ERROR: <WS>/z_missing_comma/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: Skipping '//z_missing_comma:x': error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed",
+    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate"
+   ]
+  }
+ }
+}

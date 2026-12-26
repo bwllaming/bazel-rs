@@ -3165,6 +3165,53 @@ fn no_build_file(root: &std::path::Path, package: &PackageId) -> Option<String> 
     })
 }
 
+/// A BUILD file Bazel does not compile (B107, crate::bazel_syntax): its
+/// errors as events, recorded with the package (crate::bazel_syntax's
+/// BuildReport), and `partial` its package with errors and without targets
+/// (`query` keeps it, Package.containsErrors). None when the port finds no
+/// error (native's message stands).
+fn build_syntax_failure(
+    repositories: &RepositorySet,
+    filename: &str,
+    package: &PackageId,
+    source: &str,
+    partial: &mut Option<Package>,
+) -> Option<String> {
+    // Bazel lexes the Latin-1 chars of the file's bytes (columns count them).
+    let source = &crate::host_os::latin1_text(source.as_bytes());
+    let events =
+        crate::bazel_syntax::report(filename, source, crate::bazel_syntax::FileKind::Build)?;
+    let first_message = crate::bazel_syntax::errors(source, crate::bazel_syntax::FileKind::Build)
+        .first()
+        .map(|error| error.message.clone())
+        .unwrap_or_default();
+    crate::bazel_syntax::record_build_report(
+        &events,
+        crate::bazel_syntax::BuildReport {
+            package: if package.repository.is_empty() {
+                package.package.to_string()
+            } else {
+                format!("@@{}//{}", package.repository, package.package)
+            },
+            build_file: filename.to_owned(),
+            first_message,
+        },
+    );
+    *partial = Some(Package {
+        rules: BTreeMap::new(),
+        exports: BTreeMap::new(),
+        default_visibility: Visibility::Private,
+        no_implicit_file_export: repositories.no_implicit_file_export(),
+        macro_names: BTreeSet::new(),
+        macro_inputs: BTreeSet::new(),
+        args: PackageArgs::default(),
+        build_file: PathBuf::from(filename),
+        direct_loads: Vec::new(),
+        load_graph: Arc::default(),
+    });
+    Some(events)
+}
+
 fn evaluate_at(
     repositories: Arc<RepositorySet>,
     filename: &str,
@@ -3181,7 +3228,23 @@ fn evaluate_at(
         ..Dialect::Standard
     };
     let timing_parse = std::time::Instant::now();
-    let ast = AstModule::parse(filename, source, &dialect).map_err(|e| format!("{e:#}"))?;
+    let ast = match AstModule::parse(filename, source, &dialect) {
+        Ok(ast) => ast,
+        Err(error) => {
+            // Bazel's errors for the file (B107, crate::bazel_syntax): its
+            // package with errors and without targets.
+            let syntax = error.span().and_then(|span| {
+                build_syntax_failure(
+                    &repositories,
+                    filename,
+                    package,
+                    span.file.source(),
+                    partial,
+                )
+            });
+            return Err(syntax.unwrap_or_else(|| format!("{error:#}")));
+        }
+    };
     // Bazel BUILD files disallow call splats even though ordinary .bzl files
     // support them. Inspect the real AST, never the textual spelling in strings.
     let mut expressions = Vec::new();
@@ -3193,10 +3256,21 @@ fn evaluate_at(
                 .iter()
                 .any(|arg| matches!(arg.node, Argument::Args(_) | Argument::KwArgs(_)))
         {
-            return Err(format!(
-                "{}: *args and **kwargs calls are not allowed in BUILD files",
-                ast.file_span(expr.span)
-            ));
+            // DotBazelFileSyntaxChecker's text (B107), else native's.
+            let span = ast.file_span(expr.span);
+            let syntax = build_syntax_failure(
+                &repositories,
+                filename,
+                package,
+                span.file.source(),
+                partial,
+            );
+            return Err(syntax.unwrap_or_else(|| {
+                format!(
+                    "{}: *args and **kwargs calls are not allowed in BUILD files",
+                    ast.file_span(expr.span)
+                )
+            }));
         }
         expr.visit_expr(|child| expressions.push(child));
     }
@@ -3212,7 +3286,16 @@ fn evaluate_at(
         &ast,
         &bzl_globals,
         prints,
-    )?;
+    )
+    .map_err(|error| {
+        // A loaded `.bzl` that does not compile (B107, crate::bazel_syntax).
+        let display = if package.repository.is_empty() {
+            package.package.to_string()
+        } else {
+            format!("@@{}//{}", package.repository, package.package)
+        };
+        crate::bazel_syntax::package_load_failure(error, &display)
+    })?;
     let timing_eval = std::time::Instant::now();
     let modules = loaded
         .modules
@@ -4239,7 +4322,10 @@ unused = [genrule(name = "make_" + n, outs = [n + ".out"], cmd = "echo " + n + "
         assert!(rules[&Label::parse(":n", "pkg").unwrap()].outs.is_empty());
         assert!(rules[&Label::parse(":o", "pkg").unwrap()].cmd.is_none());
         for (source, expected) in [
-            ("filegroup(name='x', **{'tags': []})", "*args and **kwargs"),
+            (
+                "filegroup(name='x', **{'tags': []})",
+                "pkg/BUILD:1:21: **kwargs arguments are not allowed in BUILD files.",
+            ),
             (
                 "genrule(name='x', cmd='true')",
                 "missing value for mandatory attribute 'outs' in 'genrule' rule",

@@ -27,7 +27,7 @@ pub fn events(error: &str) -> Vec<&str> {
     let mut start = 0;
     let mut offset = 0;
     for line in error.split_inclusive('\n') {
-        if offset > start && starts_event(line) {
+        if offset > start && (starts_event(line) || starts_loading_message(line)) {
             events.push(&error[start..offset - 1]);
             start = offset;
         }
@@ -35,6 +35,21 @@ pub fn events(error: &str) -> Vec<&str> {
     }
     events.push(&error[start..]);
     events
+}
+
+/// Whether `line` starts a loading failure's own message after a package's
+/// events (B107: a BUILD file's syntax errors, then the pattern's `no such
+/// target '…'`, `package contains errors: …`, `Error evaluating '…'` or
+/// `error loading package '…'`): unlocated, but its own event.
+fn starts_loading_message(line: &str) -> bool {
+    [
+        "no such target '",
+        "package contains errors: ",
+        "Error evaluating '",
+        "error loading package '",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
 }
 
 /// An event as UiEventHandler prints it after its kind: the message, then

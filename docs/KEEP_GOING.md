@@ -128,8 +128,11 @@ runs. After execution:
   internal.`), `ERROR: Build did NOT complete successfully`, exit code 1
   (BuildFailedException; every keep-going failure code maps to exit 1).
 
-`test`: a test whose inputs did not build is `FAILED TO BUILD` (not run);
-the others run and are summarized. Exit 1 when the build part failed (it
+`test`: a test whose inputs did not build is `FAILED TO BUILD` (not run) —
+its own actions', its `data` and runfiles-only dependencies' and their
+dependencies' (B108, the scheduler's `KeepGoingOutcome::blocked`; without
+`--keep_going` too, docs/PROGRESS.md "Failed builds"); the others run and
+are summarized. Exit 1 when the build part failed (it
 wins over failed tests), else 3 when a test failed, else 0;
 `All tests passed but there were other errors during the build.` when every
 test that ran passed but the build failed.
