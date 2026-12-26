@@ -149,8 +149,21 @@ impl Engine {
 
     /// Known actionless roots survive a later fail-fast analysis error. This
     /// partial reporting data is never a successful request or a saved snapshot.
-    pub fn failed_compatibility_results(&mut self) -> (Vec<Label>, crate::bep::plan::BepPlan) {
+    pub fn failed_compatibility_results(
+        &mut self,
+        configured: &[Label],
+    ) -> (Vec<Label>, crate::bep::plan::BepPlan) {
         self.bep_groups.clear();
+        // The requested targets genuine reports configured beside the one
+        // whose analysis failed (B106, main's AnalysisFailure): their
+        // TargetConfigured events, nothing built.
+        for label in configured {
+            if !self.skipped_incompatible.contains(label)
+                && !self.incompatible_errors.contains_key(label)
+            {
+                self.bep_groups.push((label.clone(), String::new(), 0, 0));
+            }
+        }
         let skipped = self.skipped_incompatible.iter().cloned().collect();
         (skipped, self.bep_plan(&[]))
     }

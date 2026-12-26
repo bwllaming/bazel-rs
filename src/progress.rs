@@ -411,7 +411,7 @@ pub fn analysis_failed() {
     }
 }
 
-/// An interactive-only `INFO: ` line, through the diagnostics stream/// An interactive-only `INFO: ` line, through the diagnostics stream
+/// An interactive-only `INFO: ` line, through the diagnostics stream
 /// (crate::snapshot::diag): ordered with what the process printed, never
 /// part of an analysis snapshot's window.
 fn info_line(text: &str) {

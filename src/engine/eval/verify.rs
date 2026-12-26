@@ -579,6 +579,8 @@ impl Engine {
             pattern_load_errors: self.pattern_load_errors.clone(),
             failed_pattern: None,
             analysis_requested: Vec::new(),
+            analysis_failed_root: None,
+            root_plan_offsets: Vec::new(),
             input_failure: None,
             keep_packages_in_error: self.keep_packages_in_error,
             packages_in_error: self.packages_in_error.clone(),

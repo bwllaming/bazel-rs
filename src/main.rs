@@ -1725,6 +1725,10 @@ fn run() -> Result<(), String> {
                 // (crate::failure_console); the snapshot session ends first.
                 let pattern = engine.take_failed_pattern();
                 let requested = engine.take_analysis_requested();
+                let failure = AnalysisFailure {
+                    root: engine.take_analysis_failed_root(),
+                    configured: Vec::new(),
+                };
                 drop(cquery_session);
                 for warning in engine.take_warnings() {
                     warn(&warning);
@@ -1736,7 +1740,7 @@ fn run() -> Result<(), String> {
                     return Err(error);
                 }
                 snapshot.failed(&error);
-                fail_analysis(EarlyTail::Cquery, &error, &requested, false)?;
+                fail_analysis(EarlyTail::Cquery, &error, &requested, &failure, false)?;
                 return Err(error);
             }
         };
@@ -2365,6 +2369,7 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
     let planned_ok = planned.request.is_ok();
     let requested = planned.requested;
     let input_failure = planned.input_failure;
+    let analysis_failure = planned.analysis_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute(
             request,
@@ -2423,7 +2428,7 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
                     fail_inputs(tail, &error, &requested, failed, &[], None)?;
                 } else {
                     let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
-                    fail_analysis(tail, &error, &requested, execute)?;
+                    fail_analysis(tail, &error, &requested, &analysis_failure, execute)?;
                 }
             }
             return Err(error);
@@ -2619,6 +2624,27 @@ struct Planned {
     /// A failed planning failed on missing action inputs (an execution
     /// failure, [`fail_inputs`]): the requested targets it fails.
     input_failure: Option<Vec<bazel_rs::label::Label>>,
+    /// A failed analysis's requested target and the others genuine reports
+    /// configured ([`fail_analysis`]).
+    analysis_failure: AnalysisFailure,
+}
+
+/// Which requested targets a failed analysis (without `--keep_going`)
+/// reports how (B106): Skymeld analyzes the requested targets together and
+/// stops at the first error; the target whose analysis failed is the one
+/// the engine was analyzing (`root`: its `Analysis of target 'L' failed;
+/// build aborted`, its TargetConfigured aborted ANALYSIS_FAILURE), and the
+/// others are the ones that finished (`configured`: their TargetConfigured,
+/// `Target L failed to build` within the `--show_result` budget, their
+/// TargetComplete aborted INCOMPLETE). Native, which analyzes them in order
+/// and stops at the error, counts every other requested target as finished
+/// (genuine captures `build_two_dep_fail`, `build_two_visibility`,
+/// `build_two_fail_first`; a test target can still be analyzing then:
+/// `test_two_impl_fail`, declared).
+#[derive(Debug, Default)]
+struct AnalysisFailure {
+    root: Option<bazel_rs::label::Label>,
+    configured: Vec<bazel_rs::label::Label>,
 }
 
 /// Update the convenience symlinks once planning configured the top-level
@@ -2676,9 +2702,38 @@ fn plan_request(
     } else {
         None
     };
+    // An analysis failure's requested target (the engine's) and the others
+    // ([`AnalysisFailure`]); not a missing input's (execution's).
+    let mut analysis_failure = AnalysisFailure {
+        root: if request.is_err() && input_failure.is_none() {
+            engine.take_analysis_failed_root()
+        } else {
+            None
+        },
+        configured: Vec::new(),
+    };
+    if let Some(root) = &analysis_failure.root {
+        analysis_failure.configured = spec_build
+            .iter()
+            .filter(|label| *label != root)
+            .cloned()
+            .collect();
+    }
     let failed_skipped = if request.is_err() {
-        let (skipped, plan) = engine.failed_compatibility_results();
-        bazel_rs::bep::failed_compatibility(plan);
+        let (skipped, plan) = engine.failed_compatibility_results(&analysis_failure.configured);
+        analysis_failure
+            .configured
+            .retain(|label| !skipped.contains(label));
+        bazel_rs::bep::failed_compatibility(
+            plan,
+            analysis_failure
+                .root
+                .iter()
+                .map(|root| {
+                    bazel_rs::failure_console::label_texts(std::slice::from_ref(root)).remove(0)
+                })
+                .collect(),
+        );
         skipped
     } else {
         Vec::new()
@@ -2715,6 +2770,7 @@ fn plan_request(
         failed_top,
         requested,
         input_failure,
+        analysis_failure,
     }
 }
 
@@ -3368,6 +3424,7 @@ fn incremental_finish(
         failed_top: None,
         requested: Vec::new(),
         input_failure: None,
+        analysis_failure: AnalysisFailure::default(),
     })
 }
 
@@ -3472,6 +3529,7 @@ fn planned_hit(
         failed_top: None,
         requested: Vec::new(),
         input_failure: None,
+        analysis_failure: AnalysisFailure::default(),
         diagnostics: printed_warnings(request.take_diagnostics()),
         status: bazel_rs::request::StatusSource::Planned(hit.status),
         request: Ok(request),
@@ -3533,7 +3591,7 @@ fn report_keep_going_errors(request: &Result<bazel_rs::request::PlannedRequest, 
         && let Some(plan) = &request.keep_going
     {
         for error in &plan.errors {
-            eprint_error_events(&located(error));
+            eprint_error_events(error);
         }
     }
 }
@@ -3546,7 +3604,7 @@ fn report_keep_going_errors(request: &Result<bazel_rs::request::PlannedRequest, 
 /// for only N of M top-level targets` (:440-448).
 fn report_keep_going(result: &bazel_rs::request::KeepGoingResult, execute: bool) {
     for error in &result.plan.input_errors {
-        eprint_error_events(&located(error));
+        eprint_error_events(error);
     }
     for (id, error) in &result.actions {
         // An action failure printed when it happened (crate::action_console).
@@ -3935,11 +3993,13 @@ fn run_target(context: RunContext<'_>) -> Result<(), String> {
                 return Err(error);
             }
             tail.snapshot.failed(&error);
+            before_early_report(&error);
             eprintln!("ERROR: {error}");
             bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
                 kind: bazel_rs::bep::EarlyKind::Unrunnable,
                 pattern_description: None,
                 failed: bazel_rs::failure_console::label_texts(&labels),
+                execution: false,
             });
             bazel_rs::progress::failed_early_summary(false);
             build_did_not_complete();
@@ -3981,6 +4041,7 @@ fn run_target(context: RunContext<'_>) -> Result<(), String> {
         if bazel_rs::exit_code::native_limitation(&error) {
             return Err(error);
         }
+        before_early_report(&error);
         write_lockfile();
         bazel_rs::digest_memo::finish();
         bazel_rs::progress::finish(0);
@@ -4068,6 +4129,7 @@ fn run_tail(
     let planned_ok = planned.request.is_ok();
     let requested = planned.requested;
     let input_failure = planned.input_failure;
+    let analysis_failure = planned.analysis_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute(
             request,
@@ -4102,7 +4164,13 @@ fn run_tail(
             fail_inputs(EarlyTail::Run, error, &requested, failed, &[], None)?;
         } else {
             let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
-            fail_analysis(EarlyTail::Run, error, &requested, execute)?;
+            fail_analysis(
+                EarlyTail::Run,
+                error,
+                &requested,
+                &analysis_failure,
+                execute,
+            )?;
         }
     }
     let bazel_rs::request::Executed {
@@ -4583,6 +4651,7 @@ fn test_tail(
     let planned_ok = planned.request.is_ok();
     let requested = planned.requested;
     let input_failure = planned.input_failure;
+    let analysis_failure = planned.analysis_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute_with_tests(
             request,
@@ -4655,7 +4724,13 @@ fn test_tail(
                     )?;
                 } else {
                     let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
-                    fail_analysis(EarlyTail::Test, &error, &requested, execute)?;
+                    fail_analysis(
+                        EarlyTail::Test,
+                        &error,
+                        &requested,
+                        &analysis_failure,
+                        execute,
+                    )?;
                 }
             }
             let tests = if !planned_ok
@@ -6887,12 +6962,9 @@ enum EarlyTail {
 /// repository mapping, module resolution, `fetch TARGET...`, an action
 /// failure already reported).
 fn genuine_failure(error: &str) -> bool {
-    !(bazel_rs::exit_code::native_limitation(error)
-        || error.contains("internal error")
-        || error.contains("limit exceeded")
-        || error.contains("not analyzed by the native profile")
-        // The explicit-module profile's own limits.
-        || error.contains("--experimental-builtin-modules=false")
+    // (Native's own words, judged by each event's first line: a rule's
+    // fail() text is no native limitation, crate::failure_console.)
+    !(bazel_rs::failure_console::native_report(error)
         || bazel_rs::exit_code::recorded().is_some()
         || bazel_rs::exit_code::main_repository_mapping_failure(error).is_some()
         || bazel_rs::exit_code::module_failure(
@@ -6914,11 +6986,21 @@ fn before_early_report(error: &str) {
 }
 
 /// Print `text` as genuine's ERROR events (crate::failure_console::events:
-/// one `ERROR: ` per event of a native error text).
+/// one `ERROR: ` per event of a native error text), each with its location
+/// as this command prints it (`--attempt_to_print_relative_paths`: the
+/// events are split at their absolute locations first).
 fn eprint_error_events(text: &str) {
     for event in bazel_rs::failure_console::events(text) {
-        eprintln!("ERROR: {}", bazel_rs::failure_console::printed(event));
+        eprint_error_event(event);
     }
+}
+
+/// One event of [`eprint_error_events`].
+fn eprint_error_event(event: &str) {
+    eprintln!(
+        "ERROR: {}",
+        located(bazel_rs::failure_console::printed(event))
+    );
 }
 
 /// The target pattern phase failed without `--keep_going` (B106; genuine:
@@ -6944,18 +7026,18 @@ fn fail_loading(
     }
     snapshot.failed(&error);
     before_early_report(&error);
-    let shown = located(&error).into_owned();
     let parse = pattern.as_ref().is_some_and(|(_, parse)| *parse);
     let warned = tail != EarlyTail::Test || parse;
     // A package's error events come first (genuine reports them as the
     // package loads, before the pattern phase's warning); the pattern's
-    // message is the last event.
-    let events = bazel_rs::failure_console::events(&shown);
+    // message is the last event. (Split at their absolute locations, then
+    // each located as printed.)
+    let events = bazel_rs::failure_console::events(&error);
     let (message, earlier) = events.split_last().expect("an error has an event");
     for event in earlier {
-        eprintln!("ERROR: {}", bazel_rs::failure_console::printed(event));
+        eprint_error_event(event);
     }
-    let message = bazel_rs::failure_console::printed(message);
+    let message = located(bazel_rs::failure_console::printed(message));
     if warned {
         warn("Target pattern parsing failed.");
     }
@@ -6978,6 +7060,7 @@ fn fail_loading(
         },
         pattern_description: Some(error.clone()),
         failed: Vec::new(),
+        execution: false,
     });
     finish_early(tail, false, false, Some(detail))
 }
@@ -6985,18 +7068,23 @@ fn fail_loading(
 /// The analysis failed without `--keep_going` (B106; genuine: the root
 /// causes' events, then SkyframeErrorProcessor's ViewCreationFailedException,
 /// `Analysis of target 'L' failed; build aborted[: CAUSE]`): Skymeld's empty
-/// progress line, the events, the abort message, the summary (`INFO: 1
-/// process: 1 internal.` with an execution phase: the workspace status
-/// action ran beside the analysis; else `INFO: 0 processes.`), `ERROR: Build
-/// did NOT complete successfully` and the command's tail; exit 1. An
-/// incompatible target requested under Skymeld is reported as a target that
-/// failed to build first; without an execution phase as its own message.
-/// `Err` (the error) when the failure keeps native's fatal report
-/// ([`genuine_failure`]).
+/// progress line, the events, the other requested targets' build results
+/// (`Target L failed to build` within the `--show_result` budget, the
+/// `--verbose_failures` hint: [`AnalysisFailure`]), the abort message, the
+/// summary (`INFO: 1 process: 1 internal.` with an execution phase: the
+/// workspace status action ran beside the analysis; else `INFO: 0
+/// processes.`), `ERROR: Build did NOT complete successfully` and the
+/// command's tail; exit 1. The abort message names the requested target
+/// whose analysis failed (`failure.root`; else the first requested label the
+/// error mentions, else the first one). An incompatible target requested
+/// under Skymeld is reported as a target that failed to build first;
+/// without an execution phase as its own message. `Err` (the error) when the
+/// failure keeps native's fatal report ([`genuine_failure`]).
 fn fail_analysis(
     tail: EarlyTail,
     error: &str,
     requested: &[bazel_rs::label::Label],
+    failure: &AnalysisFailure,
     execute: bool,
 ) -> Result<(), String> {
     // A failure that names no target (a top-level configuration's: a
@@ -7011,7 +7099,11 @@ fn fail_analysis(
     if merged {
         bazel_rs::progress::analysis_failed();
     }
-    let labels = bazel_rs::failure_console::label_texts(requested);
+    // The target the abort message names and the BEP fails.
+    let failed: Vec<String> = match &failure.root {
+        Some(root) => bazel_rs::failure_console::label_texts(std::slice::from_ref(root)),
+        None => bazel_rs::failure_console::label_texts(requested),
+    };
     let incompatible = bazel_rs::failure_console::is_abort_message(error)
         && error.contains(" is incompatible and cannot be built, but was explicitly requested.");
     // Without Skymeld the incompatible target's own error is reported
@@ -7023,16 +7115,26 @@ fn fail_analysis(
     } else {
         error
     };
-    let shown = located(unwrapped).into_owned();
-    if incompatible && merged {
-        bazel_rs::build_results::print_failed(requested);
-    }
+    // (The events are split at their absolute locations, then each printed
+    // located: --attempt_to_print_relative_paths.)
     let aborted = if incompatible && !merged {
         None
     } else {
-        bazel_rs::failure_console::analysis_aborted(&shown, &labels)
+        bazel_rs::failure_console::analysis_aborted(unwrapped, &failed)
     };
-    eprint_error_events(&shown);
+    if incompatible && merged {
+        // The incompatible target is configured (as the others).
+        let mut results: Vec<bazel_rs::label::Label> = failure.root.iter().cloned().collect();
+        if results.is_empty() {
+            results = requested.to_vec();
+        }
+        results.extend(failure.configured.iter().cloned());
+        bazel_rs::build_results::print_failed(&results);
+    }
+    eprint_error_events(unwrapped);
+    if merged && !incompatible {
+        bazel_rs::build_results::print_failed(&failure.configured);
+    }
     if let Some(aborted) = &aborted {
         eprintln!("ERROR: {aborted}");
     }
@@ -7043,8 +7145,9 @@ fn fail_analysis(
         failed: if incompatible && !merged {
             Vec::new()
         } else {
-            labels
+            failed
         },
+        execution: merged,
     });
     finish_early(tail, true, execute, Some(&detail))
 }
@@ -7073,17 +7176,19 @@ fn fail_inputs(
     bazel_rs::snapshot::hit::heal_after_failure(Some(error));
     before_early_report(error);
     bazel_rs::progress::analysis_failed();
-    let shown = located(error).into_owned();
-    eprint_error_events(&shown);
+    eprint_error_events(error);
     bazel_rs::build_results::print_failed(requested);
     bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
         kind: bazel_rs::bep::EarlyKind::Inputs,
         pattern_description: None,
         failed: bazel_rs::failure_console::label_texts(requested),
+        execution: true,
     });
     // BuildFailedException's message: the last event, its location
-    // followed by a space (ActionExecutionException.getMessage).
-    if let Some(last) = bazel_rs::failure_console::events(&shown).last() {
+    // followed by a space (ActionExecutionException.getMessage; part of the
+    // message, so absolute under --attempt_to_print_relative_paths too:
+    // genuine capture `build_rel_missing_src`).
+    if let Some(last) = bazel_rs::failure_console::events(error).last() {
         let message = bazel_rs::failure_console::unlocated(last);
         match last
             .strip_suffix(message)

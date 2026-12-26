@@ -166,12 +166,18 @@ aborts it without a reason when its determineTests reported no `Skipping`
 line, docs/PROGRESS.md "Failed builds"; a pattern that does not parse is a
 `target_patterns` LABEL_SYNTAX_ERROR); an analysis failure posts the
 Pattern expanded with the requested targets' TargetConfigured ids as
-children, aborted `ANALYSIS_FAILURE`, and BuildFinished's exit code is
-`PARSING_FAILURE` (code 1); missing inputs abort them `INCOMPLETE`; `run`'s
+children — the one whose analysis failed aborted `ANALYSIS_FAILURE`, the
+others configured (`bep::failed_compatibility`: Skymeld finished analyzing
+them; their TargetComplete aborted `INCOMPLETE` by `build`, without a
+reason by `test` and `run`), an incompatible one configured too, its
+TargetConfigured also aborted `ANALYSIS_FAILURE` beside an execution phase
+— and BuildFinished's exit code is `PARSING_FAILURE` (code 1); missing
+inputs abort the requested targets' TargetConfigured `INCOMPLETE`; `run`'s
 rejected target without a reason. BuildFinished's failure detail is
 genuine's for `build` (`test` and `run` report none): the message
-(`Analysis of target 'L' failed; build aborted: CAUSE`, a cycle's `… due to
-cycle`) with its category (`package_loading` TARGET_MISSING /
+(`Analysis of target 'L' failed; build aborted: CAUSE`, CAUSE the target's
+own ConfiguredTargetFunction event or a dependency's first event, a
+cycle's `… due to cycle`) with its category (`package_loading` TARGET_MISSING /
 IMPORT_STARLARK_FILE_ERROR, `analysis` CONFIGURED_VALUE_CREATION_FAILED /
 CYCLE / INCOMPATIBLE_TARGET_REQUESTED, `toolchain` NO_MATCHING_TOOLCHAIN,
 `execution` SOURCE_INPUT_MISSING). A failed `--keep_going` build reports
@@ -180,7 +186,9 @@ BuildView's detail (`target_patterns` TARGET_PATTERN_PARSE_FAILURE,
 aborts its failed targets' TargetConfigured `ANALYSIS_FAILURE`. Declared:
 the root-cause ids genuine aborts (`configuredLabel`, `unconfiguredLabel`),
 a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
-TargetConfigured/TargetComplete events of missing inputs.
+TargetConfigured/TargetComplete events of missing inputs, and which other
+requested targets count as configured (a race in genuine: native counts
+all of them).
 
 ## The stream
 

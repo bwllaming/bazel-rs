@@ -4027,6 +4027,14 @@ pub struct Engine {
     /// The labels the last analysis requested (a failed `cquery`'s `Analysis
     /// of target 'L' failed; build aborted`, crate::failure_console).
     analysis_requested: Vec<Label>,
+    /// The requested label whose analysis failed (without `--keep_going`):
+    /// the one phase 1 was analyzing, or whose plan entries hold phase 2's
+    /// failing target (B106: the abort message's and the build events'
+    /// failed target, crate::failure_console).
+    analysis_failed_root: Option<Label>,
+    /// The plan's length as each requested label's phase 1 began (its plan
+    /// entries follow: [`Self::analysis_failed_root`] of a phase 2 failure).
+    root_plan_offsets: Vec<usize>,
     /// The last planning failed on missing (or unreadable) action inputs: an
     /// execution failure Bazel reports when the action runs
     /// (crate::failure_console); the requested targets it fails.
@@ -4185,6 +4193,8 @@ impl Engine {
             pattern_load_errors: None,
             failed_pattern: None,
             analysis_requested: Vec::new(),
+            analysis_failed_root: None,
+            root_plan_offsets: Vec::new(),
             input_failure: None,
             keep_packages_in_error: false,
             packages_in_error: HashMap::new(),
@@ -4667,6 +4677,44 @@ impl Engine {
     /// The labels the last analysis requested (taken).
     pub fn take_analysis_requested(&mut self) -> Vec<Label> {
         std::mem::take(&mut self.analysis_requested)
+    }
+
+    /// The requested label whose analysis failed, taken (None when unknown:
+    /// a top-level aspect's failure, a failure before the requested
+    /// targets' analysis).
+    pub fn take_analysis_failed_root(&mut self) -> Option<Label> {
+        self.analysis_failed_root.take()
+    }
+
+    /// Phase 2's failure `error` of the requested `labels`: the requested
+    /// label whose phase 1 planned the failing target (its first plan entry:
+    /// phase 1 plans a shared dependency in the first requested label's
+    /// segment that reaches it). Phase 1's own failure was recorded where it
+    /// happened.
+    fn note_phase2_failure(&mut self, labels: &[Label], plan: &Plan, error: &str) {
+        if self.keep_going || self.analysis_failed_root.is_some() {
+            return;
+        }
+        let Some(failing) = crate::failure_console::events(error)
+            .iter()
+            .rev()
+            .find_map(|event| crate::failure_console::failing_target(event))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(position) = plan
+            .iter()
+            .position(|(key, _)| crate::rule_declarations::canonical_form(&key.label) == failing)
+        else {
+            return;
+        };
+        self.analysis_failed_root = self
+            .root_plan_offsets
+            .iter()
+            .rposition(|offset| *offset <= position)
+            .and_then(|root| labels.get(root))
+            .cloned();
     }
 
     /// Whether the last planning failed on missing (or unreadable) action
@@ -11711,6 +11759,7 @@ impl Engine {
                 self.keep_going_state.current = Some(label.clone());
             }
             self.track_root_entry(position, plan.len());
+            self.root_plan_offsets.push(plan.len());
             self.track_root_analysis(Some(position));
             let analyzed = self.analyze(label, top, &mut active, configured, plan);
             self.track_root_analysis(None);
@@ -11741,6 +11790,9 @@ impl Engine {
                         .insert(label.clone(), dependency);
                 }
                 analyzed => {
+                    if analyzed.is_err() {
+                        self.analysis_failed_root = Some(label.clone());
+                    }
                     analyzed?;
                     if let Some(callback) = checkpoint.as_deref_mut()
                         && let root_checkpoint::Outcome::AcceptedQuery(graph) = self.root_cut(
@@ -12190,6 +12242,8 @@ impl Engine {
         self.keep_going_plan = None;
         self.input_failure = None;
         self.analysis_requested = labels.to_vec();
+        self.analysis_failed_root = None;
+        self.root_plan_offsets.clear();
         self.skipped_incompatible.clear();
         self.incompatible_errors.clear();
         // TargetPatternPhaseFunction.maybeReportDeprecation
@@ -12325,7 +12379,11 @@ impl Engine {
         // early (a Starlark flag_values key, Self::plan_pending) are kept.
         let mut state = self.action_planning.take().unwrap_or_default();
         state.presize(&plan);
-        self.plan_targets(&mut state, &mut plan, &mut configured, true)?;
+        let walked = self.plan_targets(&mut state, &mut plan, &mut configured, true);
+        if let Err(error) = &walked {
+            self.note_phase2_failure(labels, &plan, error);
+        }
+        walked?;
         crate::perf_mark("plan.tail.walked");
         // --keep_going: the requested targets whose analysis failed in
         // either phase (docs/KEEP_GOING.md), skipped from here on.
@@ -13987,43 +14045,65 @@ impl Engine {
         if !errors.is_empty() {
             // An execution failure of the actions they name, found here
             // (crate::failure_console: the CLI reports it like Bazel's
-            // failed action), of the requested targets that need them.
-            let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
-            for (position, node) in nodes.iter().enumerate() {
-                for dependency in node.all_dependencies() {
-                    index
-                        .entry(dependency.action_id.as_str())
-                        .or_default()
-                        .push(position);
+            // failed action), of the requested targets that need them: the
+            // failing actions and every action above them (a reverse
+            // worklist), then the requested targets whose requested, hidden
+            // or aspect artifacts they produce (once each: an owner mask, a
+            // set; the keep-going path's artifacts).
+            let mut failed: crate::fast_hash::FxHashSet<&str> =
+                missing_nodes.iter().map(String::as_str).collect();
+            if !failed.is_empty() {
+                let mut index: crate::fast_hash::FxHashMap<&str, Vec<usize>> =
+                    crate::fast_hash::FxHashMap::default();
+                for (position, node) in nodes.iter().enumerate() {
+                    for dependency in node.all_dependencies() {
+                        index
+                            .entry(dependency.action_id.as_str())
+                            .or_default()
+                            .push(position);
+                    }
                 }
-            }
-            let mut failed: HashSet<&str> = missing_nodes.iter().map(String::as_str).collect();
-            let mut queue: Vec<&str> = failed.iter().copied().collect();
-            while let Some(id) = queue.pop() {
-                for position in index.get(id).into_iter().flatten() {
-                    let dependent = nodes[*position].action.id.as_str();
-                    if failed.insert(dependent) {
-                        queue.push(dependent);
+                let mut queue: Vec<&str> = failed.iter().copied().collect();
+                while let Some(id) = queue.pop() {
+                    for position in index.get(id).into_iter().flatten() {
+                        let dependent = nodes[*position].action.id.as_str();
+                        if failed.insert(dependent) {
+                            queue.push(dependent);
+                        }
                     }
                 }
             }
             let mut failed_labels: Vec<Label> =
                 by_target.iter().map(|(label, _)| label.clone()).collect();
-            let artifacts = requested
-                .iter()
-                .map(|(key, artifact)| (&key.label, artifact))
-                .chain(
-                    hidden
-                        .iter()
-                        .map(|(owner, artifact)| (&owners.keys[*owner].label, artifact)),
-                );
-            for (label, artifact) in artifacts {
-                if let Some((id, _)) = &artifact.producer
-                    && failed.contains(id.as_str())
-                    && !failed_labels.contains(label)
-                {
-                    failed_labels.push(label.clone());
+            if !failed.is_empty() {
+                let produced_failed = |artifact: &Artifact| {
+                    artifact
+                        .producer
+                        .as_ref()
+                        .is_some_and(|(id, _)| failed.contains(id.as_str()))
+                };
+                let mut seen: crate::fast_hash::FxHashSet<&Label> = failed_labels.iter().collect();
+                let mut found: Vec<&Label> = Vec::new();
+                for (key, artifact) in &requested {
+                    if produced_failed(artifact) && seen.insert(&key.label) {
+                        found.push(&key.label);
+                    }
                 }
+                let mut owner_failed = vec![false; owners.keys.len()];
+                for (owner, artifact) in &hidden {
+                    if !owner_failed[*owner] && produced_failed(artifact) {
+                        owner_failed[*owner] = true;
+                        if seen.insert(&owners.keys[*owner].label) {
+                            found.push(&owners.keys[*owner].label);
+                        }
+                    }
+                }
+                for (_, label, artifacts) in &aspect_reports {
+                    if artifacts.iter().any(produced_failed) && seen.insert(label) {
+                        found.push(label);
+                    }
+                }
+                failed_labels.extend(found.into_iter().cloned());
             }
             self.input_failure = Some(failed_labels);
             return Err(errors.join("\n"));

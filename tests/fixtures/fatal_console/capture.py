@@ -21,7 +21,9 @@ label, a config_setting whose flag is missing), a missing `--platforms`
 target and a pattern that does not parse. Each runs
 under `build` with and without `--keep_going` and with `--nobuild`, the
 relevant ones under `test`, `run` and `cquery`, three with `--color=yes`
-(no terminal).
+(no terminal), five with `--attempt_to_print_relative_paths=true`; four
+request two targets, one of which fails (which one the abort message
+names, which ones are configured).
 
 Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` and, but for `cquery`, a build event JSON file; a row records the exit code,
@@ -41,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KG = "--keep_going"
 NOBUILD = "--nobuild"
 COLOR = "--color=yes"
+REL = "--attempt_to_print_relative_paths=true"
 
 # (failure kind, target) under build, build --keep_going and build --nobuild.
 FAILURES = [
@@ -76,6 +79,18 @@ CASES += [
     ("test_missing_src", "test", [], ["//:missing_src_test"]),
     ("test_missing_src_kg", "test", [KG], ["//:missing_src_test", "//:pass_test"]),
     ("test_missing_src_two", "test", [], ["//:missing_src_test", "//:pass_test"]),
+    # Two requested targets: the failing one is named, whichever comes
+    # first (a dependency's rule error; a visibility error between them).
+    ("build_two_dep_fail", "build", [], ["//:ok", "//:uses_invisible"]),
+    ("build_two_visibility", "build", [], ["//sub:private", "//:invisible"]),
+    ("build_two_fail_first", "build", [], ["//:uses_invisible", "//:ok"]),
+    ("test_two_impl_fail", "test", [], ["//:pass_test", "//:impl_fail_test"]),
+    # Event locations relative to the workspace.
+    ("build_rel_dep_other_pkg", "build", [REL], ["//:dep_other_pkg"]),
+    ("build_rel_visibility", "build", [REL], ["//:invisible"]),
+    ("build_rel_missing_src", "build", [REL], ["//:missing_src"]),
+    ("build_rel_unknown_target", "build", [REL], ["//sub:nothere"]),
+    ("build_rel_select_bad_keys", "build", [REL], ["//select_errors:bad_keys"]),
     ("test_incompatible", "test", [], ["//:incompatible_test"]),
     ("test_toolchain", "test", [], ["//:no_toolchain"]),
     ("test_nobuild_impl_fail", "test", [NOBUILD], ["//:impl_fail_test"]),

@@ -186,10 +186,19 @@ tests/fixtures/fatal_console, tests/fatal_console.rs):
   native rule factory error; C is the native ConfigId's short id), then
   `ERROR: Analysis of target 'L' failed; build aborted`, with `: Analysis
   failed` when a dependency failed or is missing, nothing for the target's
-  own error or a cycle (L: the first requested target the error names,
-  else the first requested). An incompatible target requested explicitly:
-  `Target L failed to build` and the `--verbose_failures` hint first; under
-  `--nobuild` its own message without the abort prefix. The failing
+  own error or a cycle. L is the requested target whose analysis failed:
+  the engine records the one phase 1 was analyzing, or, for phase 2's
+  failure, the one whose phase 1 planned the failing target (the first
+  requested target that reaches a shared dependency); else the first
+  requested target the error names, else the first requested. Skymeld
+  analyzes the requested targets together: the others that finished are
+  configured, `Target L failed to build` (within the `--show_result`
+  budget) and the `--verbose_failures` hint print before the abort
+  message; native counts every other requested target finished (captures
+  `build_two_dep_fail`, `build_two_visibility`, `build_two_fail_first`).
+  An incompatible target requested explicitly: `Target L failed to build`
+  and the `--verbose_failures` hint first; under `--nobuild` its own
+  message without the abort prefix. The failing
   target is the last event's that names one: a select() key's failure is
   the requested target's own (`errors encountered resolving select() keys
   for L`), as are a select() that matches no condition and a condition
@@ -201,6 +210,11 @@ tests/fixtures/fatal_console, tests/fatal_console.rs):
   BuildFailedException's `LOC DESCRIPTION failed: N input file(s) do not
   exist` (`test`: the tests that need the failing input `FAILED TO BUILD`,
   the others `NO STATUS`). `--nobuild` reads no input: the build succeeds.
+* **Relative locations** (`--attempt_to_print_relative_paths=true`): the
+  error's events are split at their absolute locations, then each prints
+  with its location relative to the workspace (paths inside a message stay
+  absolute, as does BuildFailedException's `LOC DESCRIPTION failed: …`,
+  part of its message; captures `build_rel_*`).
 * **`run` of a target that cannot run** (RunCommand.validateTargets):
   `ERROR: Cannot run target //x: Not executable` (or the other validation
   errors), then the tail, exit 2; with `--keep_going` after the build's
@@ -217,11 +231,17 @@ tests/fixtures/fatal_console, tests/fatal_console.rs):
 * **Build events** (docs/BEP.md "Failed builds"): BuildFinished with
   `PARSING_FAILURE` for an analysis failure and genuine's failure detail
   (`build` only: `test` and `run` report none), the Pattern aborted
-  `LOADING_FAILURE` with the message, or expanded with the requested
-  targets' TargetConfigured aborted `ANALYSIS_FAILURE`.
+  `LOADING_FAILURE` with the message, or expanded with the failed requested
+  target's TargetConfigured aborted `ANALYSIS_FAILURE`, the others'
+  configured, their TargetComplete aborted `INCOMPLETE` (`build`; without a
+  reason for `test` and `run`). An incompatible target requested
+  explicitly is configured, its TargetConfigured aborted `ANALYSIS_FAILURE`
+  only beside an execution phase (not under `--nobuild`).
 * **Kept native** (`bazel-rs: <error>`): native limitations (`… not
   implemented in the native profile`, the explicit-module profile's limits,
-  internal errors, host budgets), failures with an exit path of their own
+  internal errors, host budgets: native's own words in an event's first
+  line, never a rule's fail() text below a traceback's,
+  crate::failure_console::native_report), failures with an exit path of their own
   (module resolution, the main repository mapping, a recorded exit code,
   `fetch TARGET...`), and an analysis failure that names no target: a
   target platform that fails to resolve (genuine's
@@ -259,6 +279,14 @@ Declared differences (tests/fatal_console.rs compares around them):
   `unconfiguredLabel`), a `--keep_going` pattern failure's aborted Pattern
   (native: expanded), the TargetConfigured and TargetComplete events of
   missing inputs.
+* Which other requested targets genuine's Skymeld finished analyzing
+  before the failure is a race: native counts all of them configured, where
+  genuine was still analyzing a test target (`test_two_impl_fail`: no
+  `Target //:pass_test failed to build`, its TargetConfigured aborted).
+* A lockfile that cannot be written: native warns (`WARNING: Error while
+  updating MODULE.bazel.lock file: …`) after the completion and the
+  command's tail, where genuine's BazelLockFileModule.afterCommand runs;
+  genuine only logs it (java.log), printing nothing.
 * `--color=yes` without a terminal: native colors no event line (the bar
   is colored) and does not reset the attributes at the end.
 * Successful commands keep their console: an empty build counts no

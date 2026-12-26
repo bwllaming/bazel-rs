@@ -113,3 +113,12 @@ script_binary(
     name = "invisible_bin",
     data = ["//sub:private"],
 )
+
+# A requested target whose dependency's analysis fails, requested beside
+# one that builds: the abort message names the one that failed.
+genrule(
+    name = "uses_invisible",
+    srcs = [":invisible"],
+    outs = ["uses_invisible.txt"],
+    cmd = "touch $@",
+)

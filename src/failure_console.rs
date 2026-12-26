@@ -162,9 +162,41 @@ pub fn missing_edge(error: &str) -> bool {
 }
 
 /// Whether the analysis error is a dependency cycle (genuine reports the
-/// cycle and aborts without a cause: `build aborted`).
+/// cycle and aborts without a cause: `build aborted`): an event whose first
+/// line ends with native's `cycle in dependency graph:` (the cycle's lines
+/// follow), not a message that merely contains the words.
 pub fn cycle(error: &str) -> bool {
-    error.contains("cycle in dependency graph:")
+    heads(error).any(|head| head.ends_with("cycle in dependency graph:"))
+}
+
+/// The first line of each event of `error` without its location: what
+/// native words itself, where a rule's or macro's own text (a fail()
+/// message in a traceback, a print) never starts.
+fn heads(error: &str) -> impl Iterator<Item = &str> {
+    events(error)
+        .into_iter()
+        .map(|event| unlocated(event).lines().next().unwrap_or(""))
+}
+
+/// Whether `error` keeps native's fatal `bazel-rs: <error>` report rather
+/// than genuine's console (main's `genuine_failure`): one of its events
+/// says, in its own first line, that it is a native limitation (`unsupported
+/// …`, `… options are never silently ignored`, `… is not implemented in the
+/// native profile`, `… accepted at load time but not analyzed by the native
+/// profile`, the explicit-module profile's `--experimental-builtin-modules
+/// =false`), an internal error (`internal error: …`) or a host budget's
+/// (`… limit exceeded`). A rule's fail() text below a traceback's first
+/// line (`fail("rate limit exceeded")`) is no such report.
+pub fn native_report(error: &str) -> bool {
+    heads(error).any(|head| {
+        head.starts_with("unsupported ")
+            || head.contains("options are never silently ignored")
+            || head.contains("not implemented in the native profile")
+            || head.contains("not analyzed by the native profile")
+            || head.contains("--experimental-builtin-modules=false")
+            || head.contains("internal error")
+            || head.contains("limit exceeded")
+    })
 }
 
 /// Whether `error` names where it happened: one of its events is located at
@@ -176,10 +208,12 @@ pub fn names_a_target(error: &str) -> bool {
     // A target platform that failed to resolve (PlatformLookupUtil's
     // InvalidPlatformException, the loading exception of a missing one) is
     // the top-level configuration's failure, whatever events precede it.
+    // (Native's own last lines: the NoSuchThingException's class name, or
+    // crate::platforms::not_a_platform's sentence.)
     let last_line = error.trim_end().lines().last().unwrap_or("");
-    if !starts_event(last_line)
-        && (last_line.starts_with("com.google.devtools.build.lib.packages.")
-            || last_line
+    if last_line.starts_with("com.google.devtools.build.lib.packages.")
+        || (last_line.starts_with("Target ")
+            && last_line
                 .ends_with(" was referenced as a platform, but does not provide PlatformInfo"))
     {
         return false;
@@ -317,8 +351,8 @@ pub fn analysis_failure_detail(error: &str, aborted: Option<&str>) -> String {
     }
     // The requested target's own cause: its ConfiguredValueCreationException
     // (a rule error), else its last own event (a select() key's failure);
-    // else another target's ConfiguredValueCreationException, else the
-    // first event (a missing dependency's lookup error).
+    // a dependency's failure is the first event (a missing dependency's
+    // lookup error, a dependency's rule error: genuine `build_two_dep_fail`).
     let requested = aborted
         .strip_prefix("Analysis of target '")
         .and_then(|rest| rest.split_once("' failed"))
@@ -333,7 +367,6 @@ pub fn analysis_failure_detail(error: &str, aborted: Option<&str>) -> String {
         .find(|message| configured(message))
         .or(own.last())
         .copied()
-        .or_else(|| events.iter().map(|event| unlocated(event)).find(configured))
         .or_else(|| events.first().map(|event| unlocated(event)))
         .unwrap_or(error);
     let cause = match cause.strip_prefix("While resolving toolchains for target ") {
@@ -488,5 +521,46 @@ mod tests {
         // `//:a` is not mentioned by `//:ab`.
         assert!(!mentions("rule //:ab: x", "//:a"));
         assert!(mentions("rule //:a: x", "//:a"));
+        // A dependency's rule error: the cause is its first event.
+        assert_eq!(
+            analysis_failure_detail(
+                &with,
+                Some("Analysis of target '//:uses' failed; build aborted: Analysis failed")
+            ),
+            "Analysis of target '//:uses' failed; build aborted: in genrule rule //:invisible: Visibility error:\n\
+             target '//sub:private' is not visible from\ntarget '//:invisible'\n\
+             Recommendation: modify the visibility declaration"
+        );
+    }
+
+    #[test]
+    fn native_reports_are_native_words_not_rule_text() {
+        assert!(native_report(
+            "/w/BUILD.bazel:3:1: Starlark transition on '//command_line_option:objccopt' is not implemented in the native profile (modelled native options: …)"
+        ));
+        assert!(native_report("unsupported option --foo"));
+        assert!(native_report(
+            "internal error: BAZEL_RS_ANALYSIS=eval: a root with another value"
+        ));
+        assert!(native_report(
+            "/w/BUILD:1:1: a\n/w/b/BUILD:2:2: host preparation node limit exceeded (100)"
+        ));
+        // A rule's or macro's fail() text sits below a traceback's first line.
+        let traceback = "analysis of //:x: Traceback (most recent call last):\n  * //:defs.bzl:3, in _impl\n      fail(\"rate limit exceeded\")\nerror: fail: rate limit exceeded";
+        assert!(!native_report(traceback));
+        assert!(!native_report(
+            "/w/BUILD.bazel:36:13: in r rule //:x: \nTraceback (most recent call last):\n\tFile \"/w/defs.bzl\", line 3\nError in fail: internal error"
+        ));
+        // A cycle is native's own line, not a message containing the words.
+        assert!(cycle(
+            "/w/BUILD:1:1: in genrule rule //:a: cycle in dependency graph:\n.-> //:a (1)\n`-- //:a (1)"
+        ));
+        assert!(!cycle(
+            "analysis of //:x: Traceback\nerror: fail: cycle in dependency graph: here"
+        ));
+        // Only native's own platform sentence names no target.
+        assert!(names_a_target(
+            "/w/BUILD:1:1: in r rule //:x: \nTraceback\nError in fail: this was referenced as a platform, but does not provide PlatformInfo"
+        ));
     }
 }

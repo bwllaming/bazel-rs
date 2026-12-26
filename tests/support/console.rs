@@ -74,12 +74,15 @@ fn print_text(line: &str) -> &str {
 /// that console adds around them: `WARNING: Target pattern parsing failed.`
 /// and `Skipping 'P': …` (the message follows), a rule error's
 /// ConfiguredTargetFunction event (`LOC: Analysis of target 'L' (config: C)
-/// failed`), SkyframeErrorProcessor's abort message (kept when it is the
-/// error: an incompatible target's), the build results, BuildFailedException's
-/// repetition of a missing input's event, the summary, `Build did NOT
-/// complete successfully` and the command's tail. The lines before the
-/// first `ERROR:` line (warnings, prints) stay as they are; a fatal
-/// `bazel-rs: ` report (a native limitation) too.
+/// failed`, one line), SkyframeErrorProcessor's abort message (kept when it
+/// is the error: an incompatible target's), the build results,
+/// BuildFailedException's repetition of a missing input's event, the
+/// summary, `Build did NOT complete successfully` and the command's tail.
+/// The lines before the first `ERROR:` line (warnings, prints) stay as they
+/// are; a fatal `bazel-rs: ` report (a native limitation) too. Past the
+/// first closing line (the abort message, the summary's elapsed time, the
+/// completion) no root-cause event may follow: an event printed out of its
+/// place fails the caller's test rather than joining the report.
 #[allow(dead_code)]
 fn failure_report(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().collect();
@@ -99,17 +102,29 @@ fn failure_report(stderr: &str) -> String {
             || text == "Couldn't start the build. Unable to run tests"
             || text == "No test targets were found, yet testing was requested"
             || text == "Build failed. Not running target"
+            || text.starts_with("command succeeded, but ")
             || (text.starts_with("Analysis of target '")
                 && (text.ends_with("' failed; build aborted")
                     || text.ends_with("' failed; build aborted: Analysis failed")))
     };
     let mut events: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
+    let mut closed = false;
     for line in &lines[first_error..] {
+        if closed {
+            if let Some(text) = line.strip_prefix("ERROR: ") {
+                assert!(
+                    structural(text),
+                    "an ERROR event after the failure's closing lines: {line:?} in\n{stderr}"
+                );
+            }
+            continue;
+        }
         if let Some(text) = line.strip_prefix("ERROR: ") {
             events.extend(current.take());
             if structural(text) {
-                break;
+                closed = true;
+                continue;
             }
             current = Some(text.to_owned());
         } else if line.starts_with("INFO: ")
@@ -122,9 +137,7 @@ fn failure_report(stderr: &str) -> String {
             || *line == "FAILED: "
         {
             events.extend(current.take());
-            if line.starts_with("INFO: Elapsed time") {
-                break;
-            }
+            closed |= line.starts_with("INFO: Elapsed time");
         } else if let Some(event) = &mut current {
             event.push('\n');
             event.push_str(line);
@@ -132,7 +145,8 @@ fn failure_report(stderr: &str) -> String {
     }
     events.extend(current.take());
     let configured = |event: &str| {
-        event.contains("Analysis of target '")
+        !event.contains('\n')
+            && event.contains("Analysis of target '")
             && event.contains("' (config: ")
             && event.ends_with(") failed")
     };

@@ -338,6 +338,9 @@ pub(crate) struct Linearizer {
     /// `--keep_going` (docs/KEEP_GOING.md): the walk's keep-going
     /// bookkeeping from the tape ([`KeepGoing`]); `None` without it.
     keep_going: Option<KeepGoing>,
+    /// The plan's length as each requested label's segment began
+    /// (Engine::root_plan_offsets, the walk's).
+    root_offsets: Vec<usize>,
 }
 
 /// `--keep_going` on the tape: the walk's `keep_going_state` writes of
@@ -619,6 +622,12 @@ impl Coord<'_> {
             // runs it (S2, a pooled evaluation's attempt frames): a
             // configured target where it is entered, a memo at its first
             // use.
+            // Engine::analyze_requested's plan offset of each requested label.
+            if let TapeOp::Segment(SegmentKind::Root { position, .. }) = &op
+                && lin.root_offsets.len() == *position
+            {
+                lin.root_offsets.push(lin.plan.len());
+            }
             match &op {
                 TapeOp::Reach {
                     node, enter: true, ..
@@ -2207,6 +2216,7 @@ impl Engine {
             target_platforms: FxHashMap::default(),
             unrecorded_sources: Vec::new(),
             keep_going: self.keep_going.then(KeepGoing::default),
+            root_offsets: Vec::new(),
         };
         let (result, lin) = {
             let mut bodies = Phase1Bodies::new(&shared, self, tracking, true);
@@ -2516,10 +2526,17 @@ impl Engine {
             // flush's, worded by the walk.
             let walks = std::time::Instant::now();
             let finished = match coord.linearize_all(&shared) {
-                Err(error) if result.is_ok() => Err(coord
-                    .flush_failure(&shared, top)
-                    .map(|error| aborted_report(&coord, &error))
-                    .unwrap_or(error)),
+                Err(error) if result.is_ok() => {
+                    // (B106: the requested label of the flush's segment.)
+                    let root = failure_root(&coord);
+                    if !shared.options.keep_going {
+                        coord.engine.analysis_failed_root = root;
+                    }
+                    Err(coord
+                        .flush_failure(&shared, top)
+                        .map(|error| aborted_report(&coord, &error))
+                        .unwrap_or(error))
+                }
                 finished => finished,
             };
             super::super::timeline::mark(|| {
@@ -2610,8 +2627,10 @@ impl Engine {
             replay,
             configured: done,
             plan: planned,
+            root_offsets,
             ..
         } = *lin;
+        self.root_plan_offsets = root_offsets;
         if let Some(mut tracker) = tracker {
             replay.finish(&mut tracker);
             self.incremental = Some(tracker);
@@ -3456,6 +3475,13 @@ fn drive(
                 bodies.coord().keep_going_failed(position, error);
             }
             analyzed => {
+                if analyzed.is_err() {
+                    // Engine::analyze_requested's failed requested label
+                    // (B106): a deferred flush's failure is its segment's.
+                    let mut coord = bodies.coord();
+                    let root = failure_root(&coord).unwrap_or_else(|| label.clone());
+                    coord.engine.analysis_failed_root = Some(root);
+                }
                 analyzed?;
                 // Engine::analyze_requested: the cquery root checkpoint
                 // after a completed requested target (its first successful
@@ -3518,17 +3544,23 @@ fn mismatch_error(mismatch: &str) -> String {
     }
 }
 
-/// Engine::analyze_requested's report of an aborted analysis, for a
-/// flush failure found by the end of phase 1's walk (its requested
-/// target's).
-fn aborted_report(coord: &Coord<'_>, error: &str) -> String {
-    let label = coord.lin.as_ref().and_then(|lin| {
+/// The requested label of the segment whose flush failed (the walk's
+/// failing requested target), if a flush failed in one.
+fn failure_root(coord: &Coord<'_>) -> Option<Label> {
+    coord.lin.as_ref().and_then(|lin| {
         let point = lin.failure.as_ref()?.point.as_ref()?;
         match point.kind.as_ref()? {
             SegmentKind::Root { label, .. } => Some(label.clone()),
             _ => None,
         }
-    });
+    })
+}
+
+/// Engine::analyze_requested's report of an aborted analysis, for a
+/// flush failure found by the end of phase 1's walk (its requested
+/// target's).
+fn aborted_report(coord: &Coord<'_>, error: &str) -> String {
+    let label = failure_root(coord);
     match (
         error.split_once(super::super::super::ANALYSIS_ABORTED),
         label,

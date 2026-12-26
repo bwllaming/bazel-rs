@@ -984,9 +984,14 @@ pub struct EarlyFailure {
     pub kind: EarlyKind,
     /// The loading failure's message (the Pattern id's Aborted description).
     pub pattern_description: Option<String>,
-    /// The requested targets (Label.toString): an analysis failure's, missing
-    /// inputs' or `run`'s rejected one.
+    /// The requested targets (Label.toString): an analysis failure's (the
+    /// one whose analysis failed), missing inputs' or `run`'s rejected one.
     pub failed: Vec<String>,
+    /// Skymeld's execution phase ran beside the analysis (not `--nobuild`,
+    /// not `cquery`): an incompatible requested target's TargetConfigured is
+    /// aborted ANALYSIS_FAILURE after its configured event only then
+    /// (genuine `build_incompatible`, `nobuild_incompatible`).
+    pub execution: bool,
 }
 
 /// The build failed before it executed ([`EarlyFailure`]): but for a
@@ -1070,6 +1075,13 @@ fn early_failure_category(message: &str) -> Option<(u32, &'static str, (i32, &'s
         || message.contains("errors encountered resolving select() keys for ")
         || message.contains(" is not a valid select() condition for ")
         || message.contains("\" in ") && message.contains(" doesn't match this configuration")
+        // A dependency's rule error as the cause (genuine `build_two_dep_fail`).
+        || message
+            .split_once("' failed; build aborted: ")
+            .is_some_and(|(_, cause)| {
+                cause.starts_with("in ")
+                    && crate::failure_console::failing_target(cause).is_some()
+            })
     {
         (ANALYSIS, (18, "CONFIGURED_VALUE_CREATION_FAILED"))
     } else if message.contains("no such target '") {
@@ -1106,9 +1118,12 @@ fn keep_going_category(message: &str) -> Option<Category> {
     }
 }
 
-/// Publish only known incompatible roots after fail-fast analysis. No ordinary
-/// target completion, output files or actions are fabricated for a failed plan.
-pub fn failed_compatibility(plan: plan::BepPlan) {
+/// Publish only known incompatible roots after fail-fast analysis, and the
+/// requested targets genuine reports configured beside the one whose
+/// analysis failed (`analysis_failed`, its TargetConfigured announced to be
+/// aborted ANALYSIS_FAILURE; B106). No ordinary target completion, output
+/// files or actions are fabricated for a failed plan.
+pub fn failed_compatibility(plan: plan::BepPlan, analysis_failed: Vec<String>) {
     if !active() || plan.targets.is_empty() {
         return;
     }
@@ -1117,7 +1132,7 @@ pub fn failed_compatibility(plan: plan::BepPlan) {
             plan,
             requested: Vec::new(),
             execute: false,
-            analysis_failed: Vec::new(),
+            analysis_failed,
             actions_created: 0,
             created_by_mnemonic: BTreeMap::new(),
         });
@@ -1860,15 +1875,33 @@ fn post_execution(state: &mut State, exit_code: i32) {
                 continue;
             }
             plan::Compatibility::Rejected => {
-                events.push(Event::new(
-                    id::target_configured(&target.label),
-                    (
-                        4,
-                        "aborted",
-                        Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE")),
-                    ),
-                ));
-                events.push(Event::new(completed_id, (4, "aborted", Msg::new())));
+                // An early analysis failure (B106, genuine
+                // `build_incompatible`, `nobuild_incompatible`): the
+                // TargetConfigured abort only beside an execution phase, the
+                // TargetComplete aborted INCOMPLETE by `build` (`test` and
+                // `run`, whose BuildFinished has no failure detail, abort it
+                // without a reason: `test_incompatible`, `run_incompatible`).
+                let early = state
+                    .early
+                    .as_ref()
+                    .filter(|early| matches!(early.kind, EarlyKind::Analysis));
+                if early.is_none_or(|early| early.execution) {
+                    events.push(Event::new(
+                        id::target_configured(&target.label),
+                        (
+                            4,
+                            "aborted",
+                            Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE")),
+                        ),
+                    ));
+                }
+                let payload = match early {
+                    Some(_) if state.header.command == "build" => {
+                        Msg::new().enumeration(1, "reason", (10, "INCOMPLETE"))
+                    }
+                    _ => Msg::new(),
+                };
+                events.push(Event::new(completed_id, (4, "aborted", payload)));
                 continue;
             }
             plan::Compatibility::Compatible => {}
@@ -2348,6 +2381,28 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
                 }
                 EarlyKind::Unrunnable | EarlyKind::Loading { .. } => {}
             },
+            // The TargetComplete of a requested target that was configured
+            // when another one's analysis failed (B106, genuine
+            // `build_two_dep_fail`; `test` and `run` abort it without a
+            // reason, as an incompatible target's).
+            Some(EarlyFailure {
+                kind: EarlyKind::Analysis,
+                ..
+            }) if state.planned.as_ref().is_some_and(|planned| {
+                planned.plan.targets.iter().any(|target| {
+                    let configuration = planned
+                        .plan
+                        .configurations
+                        .get(target.configuration)
+                        .map_or("none", |configuration| configuration.id.as_str());
+                    id::target_completed(&target.label, configuration).encode() == aborted.encode()
+                })
+            }) =>
+            {
+                if state.header.command == "build" {
+                    payload = payload.enumeration(1, "reason", (10, "INCOMPLETE"));
+                }
+            }
             // A requested target whose analysis failed under --keep_going
             // (AnalysisFailureEvent: ANALYSIS_FAILURE, genuine 9.3.1).
             _ if state.planned.as_ref().is_some_and(|planned| {

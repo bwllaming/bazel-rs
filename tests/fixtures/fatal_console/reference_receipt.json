@@ -2195,6 +2195,475 @@
     }
    ]
   },
+  "build_two_dep_fail": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:uses_invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "Target //:ok failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:uses_invisible' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:uses_invisible"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:uses_invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:uses_invisible' failed; build aborted: in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_two_visibility": {
+   "argv": [
+    "build",
+    "//sub:private",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "Target //sub:private failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:invisible' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //sub:private //:invisible"
+    },
+    {
+     "configured": "targetConfigured //sub:private"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:invisible' failed; build aborted: Analysis of target '//:invisible' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //sub:private",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_two_fail_first": {
+   "argv": [
+    "build",
+    "//:uses_invisible",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: <WS>/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "Target //:ok failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: Analysis of target '//:uses_invisible' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:uses_invisible //:ok"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:uses_invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:uses_invisible' failed; build aborted: in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    },
+    {
+     "aborted": "targetCompleted //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "test_two_impl_fail": {
+   "argv": [
+    "test",
+    "//:pass_test",
+    "//:impl_fail_test"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "",
+    "ERROR: <WS>/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl",
+    "\t\tfail(\"the rule implementation failed\")",
+    "Error in fail: the rule implementation failed",
+    "ERROR: <WS>/BUILD.bazel:36:13: Analysis of target '//:impl_fail' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_fail_test' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:pass_test //:impl_fail_test"
+    },
+    {
+     "aborted": "configuredLabel //:impl_fail",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in failing_rule rule //:impl_fail: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 30, column 9, in _failing_impl\n\t\tfail(\"the rule implementation failed\")\nError in fail: the rule implementation failed"
+    },
+    {
+     "aborted": "targetConfigured //:impl_fail_test",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetConfigured //:pass_test",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "build_rel_dep_other_pkg": {
+   "argv": [
+    "build",
+    "--attempt_to_print_relative_paths=true",
+    "//:dep_other_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel and referenced by '//:dep_other_pkg'",
+    "ERROR: Analysis of target '//:dep_other_pkg' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:dep_other_pkg"
+    },
+    {
+     "aborted": "targetConfigured //:dep_other_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_other_pkg' failed; build aborted: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //sub:missing",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ]
+  },
+  "build_rel_visibility": {
+   "argv": [
+    "build",
+    "--attempt_to_print_relative_paths=true",
+    "//:invisible"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:",
+    "target '//sub:private' is not visible from",
+    "target '//:invisible'",
+    "Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility",
+    "ERROR: BUILD.bazel:28:8: Analysis of target '//:invisible' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:invisible' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:invisible"
+    },
+    {
+     "aborted": "configuredLabel //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in genrule rule //:invisible: Visibility error:\ntarget '//sub:private' is not visible from\ntarget '//:invisible'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility"
+    },
+    {
+     "aborted": "targetConfigured //:invisible",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:invisible' failed; build aborted: Analysis of target '//:invisible' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
+  "build_rel_missing_src": {
+   "argv": [
+    "build",
+    "--attempt_to_print_relative_paths=true",
+    "//:missing_src"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: BUILD.bazel:39:8: Executing genrule //:missing_src failed: missing input file '//:missing.txt'",
+    "ERROR: BUILD.bazel:39:8: Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "Target //:missing_src failed to build",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "ERROR: <WS>/BUILD.bazel:39:8 Executing genrule //:missing_src failed: 1 input file(s) do not exist",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:missing_src"
+    },
+    {
+     "configured": "targetConfigured //:missing_src"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //:missing.txt",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "completed": "targetCompleted //:missing_src",
+     "success": false,
+     "failureDetail": {
+      "message": "missing input file '//:missing.txt'",
+      "execution": {
+       "code": "SOURCE_INPUT_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_rel_unknown_target": {
+   "argv": [
+    "build",
+    "--attempt_to_print_relative_paths=true",
+    "//sub:nothere"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//sub:nothere': no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "ERROR: no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //sub:nothere",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//sub:nothere': target 'nothere' not declared in package 'sub' defined by <WS>/sub/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "build_rel_select_bad_keys": {
+   "argv": [
+    "build",
+    "--attempt_to_print_relative_paths=true",
+    "//select_errors:bad_keys"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: select_errors/BUILD.bazel:38:15: in flag_values attribute of config_setting rule //select_errors:missing_flag: rule '//select_errors:nothere' does not exist",
+    "ERROR: select_errors/BUILD.bazel:38:15: Analysis of target '//select_errors:missing_flag' (config: a7a71fd) failed",
+    "ERROR: select_errors/BUILD.bazel:43:8: errors encountered resolving select() keys for //select_errors:bad_keys",
+    "ERROR: Analysis of target '//select_errors:bad_keys' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //select_errors:bad_keys"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:missing_flag",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in flag_values attribute of config_setting rule //select_errors:missing_flag: rule '//select_errors:nothere' does not exist"
+    },
+    {
+     "aborted": "configuredLabel //select_errors:bad_keys",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "errors encountered resolving select() keys for //select_errors:bad_keys"
+    },
+    {
+     "aborted": "targetConfigured //select_errors:bad_keys",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//select_errors:bad_keys' failed; build aborted: errors encountered resolving select() keys for //select_errors:bad_keys",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ]
+  },
   "test_incompatible": {
    "argv": [
     "test",

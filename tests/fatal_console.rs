@@ -53,8 +53,7 @@ enum Mode {
     Full,
     /// stderr, stdout and exit code; of the build events BuildFinished's
     /// exit code (a `--keep_going` pattern failure's Pattern event, the
-    /// TargetConfigured/TargetComplete events of missing inputs, an
-    /// incompatible target's TargetComplete: declared).
+    /// TargetConfigured/TargetComplete events of missing inputs: declared).
     Console,
     /// stdout, exit code and stderr from the first line starting with the
     /// prefix on (the error's own text differs: a Starlark traceback's
@@ -117,13 +116,17 @@ const MODES: &[(&str, Mode)] = &[
     // --show_result budget; the other test NO STATUS (genuine's process
     // count varies with what ran before the failure: 9 or 10).
     ("test_missing_src_two", Mode::WithoutProcesses),
+    // The traceback's text; and genuine's Skymeld was still analyzing the
+    // other test (native counts every other requested target finished: its
+    // `Target L failed to build` before the abort message, its
+    // TargetConfigured).
+    ("test_two_impl_fail", Mode::From(ABORT)),
+    ("build_rel_missing_src", Mode::Console),
     ("build_missing_bzl_kg", Mode::Console),
     ("build_unknown_target_kg", Mode::Console),
     ("build_missing_src", Mode::Console),
     ("color_missing_src", Mode::Console),
     ("build_missing_src_kg", Mode::Console),
-    ("build_incompatible", Mode::Console),
-    ("nobuild_incompatible", Mode::Console),
     ("build_no_match", Mode::ExitOnly),
     ("build_no_match_kg", Mode::ExitOnly),
     ("build_no_match_all", Mode::ExitOnly),
@@ -453,7 +456,7 @@ fn failures_before_execution_print_like_genuine() {
         .iter()
         .map(|(name, row)| (name.clone(), row.clone()))
         .collect();
-    assert_eq!(rows.len(), 83);
+    assert_eq!(rows.len(), 92);
     for (name, _) in MODES {
         assert!(
             rows.iter().any(|(row, _)| row == name),
