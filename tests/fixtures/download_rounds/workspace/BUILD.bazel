@@ -1,0 +1,2 @@
+# B100: a download from refused (and missing) URLs (repo.bzl, MODULE.bazel
+# written per case by capture.py / tests/download_rounds.rs).

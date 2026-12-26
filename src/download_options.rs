@@ -3,6 +3,10 @@
 //! (crate::download_proxy). Pinned source: `/tmp/opencode/bazel-9.3.1-reference`;
 //! paths are relative to `src/main/java/com/google/devtools/build/lib/`.
 //!
+//! * `--experimental_repository_downloader_retries`
+//!   (bazel/repository/RepositoryOptions.java:180-187, DownloadManager
+//!   .java:339-394): the rounds of a whole download after a socket-level
+//!   failure (crate::extension_download::next_round).
 //! * `--http_connector_attempts`, `--http_timeout_scaling`
 //!   (runtime/CommonCommandOptions.java:667-681, CommandEnvironment.java
 //!   :302-325): the attempts per URL and the scaled connect and read
@@ -39,6 +43,10 @@ pub struct Settings {
     /// `--module_mirrors` per normalized registry URL
     /// (BazelRepositoryModule.java:623-652); empty without the option.
     pub module_mirrors: BTreeMap<String, Vec<String>>,
+    /// `--experimental_repository_downloader_retries` as given (a
+    /// non-positive value retries nothing: DownloadManager
+    /// .shouldRetryDownload's `attempt >= retries`).
+    pub retries: Option<i32>,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -76,6 +84,17 @@ pub fn parse_java_double(text: &str) -> Option<f64> {
         return None;
     }
     unsuffixed.parse::<f64>().ok()
+}
+
+/// `--experimental_repository_downloader_retries` (default 5,
+/// RepositoryOptions.java:180-187): how many more times DownloadManager
+/// tries a whole download after a socket-level failure.
+pub fn download_retries() -> u32 {
+    settings()
+        .and_then(|settings| settings.retries)
+        .map_or(crate::extension_download::DOWNLOAD_RETRIES, |retries| {
+            retries.max(0) as u32
+        })
 }
 
 /// HttpConnector.MAX_ATTEMPTS (java:56), or `--http_connector_attempts`.

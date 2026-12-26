@@ -675,6 +675,7 @@ fn run() -> Result<(), String> {
             rc_options.http_connector_attempts,
             rc_options.http_timeout_scaling,
         );
+        settings.retries = rc_options.repository_downloader_retries;
         if let Some(config) = &rc_options.downloader_config {
             settings.rewriter = Some(
                 bazel_rs::download_options::UrlRewriter::load(&root, config)

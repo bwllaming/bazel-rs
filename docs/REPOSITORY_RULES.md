@@ -177,7 +177,7 @@ stays a mutable directory (absolute links into it are replanted, below).
   decompressors and 7z, and for zip and tar `strip_components > 0`, fail
   explicitly; `rename_files` replaces an entry's archive name before the
   prefix is stripped, as CompressedTarFunction/ZipDecompressor do (B35). Downloads reuse the module-extension transport
-  (verified TLS, redirect/retry policy — HttpConnector's 8 attempts with backoff and DownloadManager's 5 retries of a transfer cut at the socket, docs/COLD_FETCH.md —, Bazel's connect timeout of 1 s doubling to 10 s after each timed-out attempt (no backoff then, B98) and 20 s read
+  (verified TLS, redirect/retry policy — HttpConnector's 8 attempts with backoff and DownloadManager's 5 rounds of a download refused or cut at the socket, docs/COLD_FETCH.md —, Bazel's connect timeout of 1 s doubling to 10 s after each timed-out attempt (no backoff then, B98) and 20 s read
   timeout, `--repository_disable_download` policy) and **stream** into a
   private temporary directory of the repository while hashing; extraction then
   streams through the decompressor (constant memory, no size caps; see

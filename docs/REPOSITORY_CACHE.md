@@ -17,7 +17,7 @@ paths below are relative to `src/main/java/com/google/devtools/build/lib/`.
 | `--repo_contents_cache=PATH` (old name `--repository_contents_cache`) | `RepositoryOptions.java:56-72`; default `<repository_cache>/contents`; checked at command start (`BazelRepositoryModule.java:338-401`) | accepted, the checks are genuine's (below); nothing is written there (see "Repo contents cache") |
 | `--[no]experimental_remote_repo_contents_cache` (startup) | `remote/options/RemoteStartupOptions.java:27-39`, `remote/RemoteRepoContentsCacheImpl.java` | implemented: docs/REPO_CONTENTS_CACHE.md |
 | `--experimental_repository_cache_hardlinks` | `RepositoryOptions.java:155-163`, `DownloadCache.get`: a hit is hard-linked instead of copied, to save disk space | accepted; hits are copied (see "Hard links") |
-| `--experimental_repository_downloader_retries=N` | `RepositoryOptions.java:179-188` (default 5), `DownloadManager.shouldRetryDownload`: whole-download retries after `SocketException`, `UnknownHostException`, `ContentLengthMismatchException` | validated (`Converters.IntegerConverter`: `'x' is not an int`) and accepted; see "Known differences" |
+| `--experimental_repository_downloader_retries=N` | `RepositoryOptions.java:179-188` (default 5), `DownloadManager.shouldRetryDownload`: whole-download retries after `SocketException`, `UnknownHostException`, `ContentLengthMismatchException` | validated (`Converters.IntegerConverter`: `'x' is not an int`) and modelled: the rounds after a refused connection or a cut transfer (docs/COLD_FETCH.md, B100); a non-positive value retries nothing |
 | `--experimental_remote_downloader` | `remote/options/RemoteOptions.java:145-155`, a Remote Asset API download proxy | the empty (default) value is accepted; any other value fails explicitly (it changes where downloads come from) |
 | `--[no]experimental_remote_downloader_local_fallback`, `--[no]experimental_remote_downloader_propagate_credentials` | read only with a remote downloader | accepted (no remote downloader can be set) |
 | `--disk_cache=PATH` | `RemoteOptions.java:400-406`, `remote/disk/DiskCacheClient.java`, `remote/CombinedCache.java` | implemented (below), alone or with an HTTP or gRPC `--remote_cache` |
@@ -149,12 +149,6 @@ the --disk_cache directory [D]` (exit 2).
   `--experimental_disk_cache_gc_*` options keep collecting the native cache,
   docs/CACHE_GC.md). A disk cache shared with a genuine server is collected by
   that server.
-* `--experimental_repository_downloader_retries`: bazel-rs's downloader keeps
-  its own transient-failure handling (one retry of a connection failure or a
-  retryable HTTP status per URL, like `HttpConnector`) and does not add
-  genuine's whole-download retries; a transient failure that genuine's retries
-  would mask fails the download visibly. Downloaded contents are always
-  verified, so the option never changes a result.
 * Remote execution with `--disk_cache`: remotely executed spawns' results are
   not written into the disk cache (`RemoteExecutionService.java:1443`), and
   their lookups ask only the remote cache.

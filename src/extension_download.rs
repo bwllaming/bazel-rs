@@ -188,9 +188,36 @@ pub(crate) fn connect_attempts() -> u32 {
 /// DownloadManager's default `--experimental_repository_downloader_retries`
 /// (RepositoryOptions.java:180-187; DownloadManager.shouldRetryDownload,
 /// :372-393): a whole download whose transfer failed with a socket-level
-/// error (a reset, a closed pooled keep-alive connection, a truncated body)
-/// is tried again this many times.
+/// error (a refused connection, a reset, a closed pooled keep-alive
+/// connection, a truncated body) is tried again this many times
+/// ([`next_round`]).
 pub(crate) const DOWNLOAD_RETRIES: u32 = 5;
+
+/// Whether DownloadManager starts round `round + 1` of a whole download
+/// whose round `round` (from 0) failed with a socket-level error
+/// ([`socket_failure_class`], [`socket_error`]): while `round` is below
+/// `--experimental_repository_downloader_retries` (default
+/// [`DOWNLOAD_RETRIES`]), at once — its loop (DownloadManager.java:339-358
+/// for repository downloads, :467-480 for registry files) has no pause
+/// between rounds; each round's mirrors make their own HttpConnector
+/// attempts with its backoff. Not once the speculation this thread works
+/// for was cancelled.
+pub(crate) fn next_round(round: u32) -> bool {
+    round < crate::download_options::download_retries()
+        && !crate::repository_speculation::cancelled()
+}
+
+/// Whether a mirror failure of Bazel's class `class` makes DownloadManager
+/// try the whole download again (isRetryableException, DownloadManager
+/// .java:384-388: a SocketException — java.net.ConnectException is one —,
+/// an UnknownHostException or a ContentLengthMismatchException, also as a
+/// suppressed cause of the aggregated failure, :376-382). HttpConnector
+/// wraps an unknown host into an UnrecoverableHttpException (java:181-187),
+/// so only a refused connection reaches it here; a body cut is
+/// [`socket_error`].
+pub(crate) fn socket_failure_class(class: &str) -> bool {
+    class == "java.net.ConnectException"
+}
 
 /// HttpConnector's wait before retry `retries` (java:256-263): 100 ms
 /// doubled per retry, jittered by [0.75, 1.25). Microseconds instead of
@@ -1139,8 +1166,11 @@ pub(crate) fn fetch_to_file(
     }
     let algorithm = expected.map_or(Algorithm::Sha256, |checksum| checksum.algorithm);
     let mut last = TypedIoError::Completion("no mirror succeeded".into());
-    for round in 0..=DOWNLOAD_RETRIES {
-        // Whether a mirror's transfer failed at the socket this round.
+    // DownloadManager's rounds ([`next_round`]): every mirror again, each
+    // failure reported again (HttpDownloader's warning per mirror and round).
+    for round in 0.. {
+        // Whether a mirror failed at the socket this round (a refused
+        // connection, a body cut).
         let mut socket_failure = false;
         for url in urls {
             // HttpDownloader.downloadFromUrls (java:184-209): one of
@@ -1218,6 +1248,9 @@ pub(crate) fn fetch_to_file(
                     }
                     match failure.error {
                         TypedIoError::Completion(_) => {
+                            if socket_failure_class(failure.bazel.class) {
+                                socket_failure = true;
+                            }
                             on_failure(url, &failure.bazel);
                             last = failure.error;
                         }
@@ -1226,7 +1259,7 @@ pub(crate) fn fetch_to_file(
                 }
             }
         }
-        if !socket_failure || round == DOWNLOAD_RETRIES || !wait_before_retry(round) {
+        if !socket_failure || !next_round(round) {
             break;
         }
     }
@@ -2006,6 +2039,68 @@ pub(crate) mod tests {
             io::ErrorKind::AddrInUse
         );
         ((listener, stream), port)
+    }
+
+    /// B100: a refused connection (java.net.ConnectException) makes
+    /// DownloadManager try the whole download again
+    /// `--experimental_repository_downloader_retries` (5) more times, every
+    /// mirror in every round, each failure reported; so does a round in
+    /// which one mirror was refused and another answered 404 (the
+    /// aggregated failure's suppressed causes count); a 404 alone is final.
+    /// (Linux only: refused_port.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refused_connections_make_the_whole_download_try_again() {
+        let (_held, port) = refused_port();
+        let refused = Url::parse(&format!("http://127.0.0.1:{port}/f")).unwrap();
+        let rounds = DOWNLOAD_RETRIES as usize + 1;
+        for (missing_mirror, refused_mirror, reports) in [
+            (false, true, rounds),
+            (true, true, 2 * rounds),
+            (true, false, 1),
+        ] {
+            let server = Server::new((0..rounds).map(|_| response(404, b"", "")).collect());
+            let mut urls = Vec::new();
+            if refused_mirror {
+                urls.push(refused.clone());
+            }
+            if missing_mirror {
+                urls.push(Url::parse(&format!("{}/missing", server.url)).unwrap());
+            }
+            let directory = tempfile::tempdir().unwrap();
+            let mut failures = Vec::new();
+            let error = fetch_to_file(
+                &client().unwrap(),
+                &urls,
+                None,
+                false,
+                &RequestHeaders::default(),
+                &mut |_| directory.path().join("f"),
+                false,
+                &mut |url, failure| failures.push((url.clone(), failure.class)),
+            )
+            .unwrap_err();
+            assert_eq!(failures.len(), reports, "{urls:?}");
+            // Every round tries the mirrors in order.
+            for (index, (url, class)) in failures.iter().enumerate() {
+                assert_eq!(*url, urls[index % urls.len()]);
+                assert_eq!(
+                    *class,
+                    if *url == refused {
+                        "java.net.ConnectException"
+                    } else {
+                        "java.io.FileNotFoundException"
+                    }
+                );
+            }
+            // The last round's last mirror's failure is the error.
+            let last = if missing_mirror {
+                "HTTP status 404"
+            } else {
+                "HTTP connection failed: Connection refused"
+            };
+            assert_eq!(error, TypedIoError::Completion(last.into()));
+        }
     }
 
     // Linux only: Linux's refusal to bind a port held by a connected socket.

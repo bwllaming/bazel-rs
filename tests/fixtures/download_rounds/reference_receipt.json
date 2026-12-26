@@ -1,0 +1,199 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "refused_attempts1": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 6.6
+  },
+  "refused_retries2": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [
+    "--http_connector_attempts=2",
+    "--experimental_repository_downloader_retries=2"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 6.1
+  },
+  "refused_retries0": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1",
+    "--experimental_repository_downloader_retries=0"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 6.0
+  },
+  "refused_retries_negative": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1",
+    "--experimental_repository_downloader_retries=-1"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 5.8
+  },
+  "two_refused_mirrors": {
+   "urls": [
+    "<PORT1>",
+    "<PORT2>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT2>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f, http://127.0.0.1:<PORT2>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 6.0
+  },
+  "refused_then_missing": {
+   "urls": [
+    "<PORT1>",
+    "<PORT404>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f, http://127.0.0.1:<PORT404>/f] to <OUT>/external/+r+x/f: GET returned 404 Not Found"
+   ],
+   "elapsed_s": 6.1
+  },
+  "missing_only": {
+   "urls": [
+    "<PORT404>"
+   ],
+   "flags": [
+    "--http_connector_attempts=1"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT404>/f failed: class java.io.FileNotFoundException GET returned 404 Not Found"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT404>/f] to <OUT>/external/+r+x/f: GET returned 404 Not Found"
+   ],
+   "elapsed_s": 6.2
+  },
+  "refused_backoff": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [
+    "--http_connector_attempts=3",
+    "--experimental_repository_downloader_retries=3"
+   ],
+   "replayed": true,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 7.1
+  },
+  "refused_defaults": {
+   "urls": [
+    "<PORT1>"
+   ],
+   "flags": [],
+   "replayed": false,
+   "exit_code": 1,
+   "warnings": [
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused",
+    "WARNING: Download from http://127.0.0.1:<PORT1>/f failed: class java.net.ConnectException Connection refused"
+   ],
+   "errors": [
+    "Error downloading [http://127.0.0.1:<PORT1>/f] to <OUT>/external/+r+x/f: Connection refused"
+   ],
+   "elapsed_s": 81.6
+  }
+ }
+}

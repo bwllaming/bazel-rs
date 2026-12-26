@@ -89,11 +89,21 @@ repositories executed, the lockfile and every published tree are the same.
   403/408/429/5xx but 501/505, are tried up to 8 times per URL after
   HttpConnector's backoff (100 ms doubling, ×0.75–1.25; HttpConnector.java
   :118-300); unknown hosts, certificate failures, 404/410 and other 4xx are
-  final. A transfer cut at the socket (reset, truncated body) is downloaded
-  again up to 5 times (`--experimental_repository_downloader_retries`'
-  default; DownloadManager.shouldRetryDownload, :372-393; the option itself
-  is still accepted and ignored). Both for repository downloads and registry
-  files (`registry::open_http_with`, `read_http`). Before, registry files had
+  final. A download whose mirrors failed at the socket — a refused
+  connection (java.net.ConnectException), a transfer cut (reset, truncated
+  body) — is downloaded again as a whole, every mirror in turn,
+  `--experimental_repository_downloader_retries` (default 5) more times,
+  at once (DownloadManager.java:339-394, shouldRetryDownload :372-393; the
+  aggregated failure's suppressed per-mirror failures count, so one refused
+  mirror beside a 404 retries too; B100, genuine capture
+  tests/fixtures/download_rounds). Each round's mirrors make their
+  HttpConnector attempts and report their `WARNING: Download from … failed`
+  again (a refused host with the defaults: 6 warnings in about 76 s, like
+  genuine's 81.6 s with its 6 s start; before, one warning in 16 s, and a
+  pause between the rounds of a cut transfer). Repository downloads
+  (crate::extension_download::fetch_to_file), registry files
+  (`registry::read_rounds`, silent like downloadAndRead) and registry
+  source archives (crate::materializer's downloads). Before, registry files had
   no retry at all and downloads one, for connect errors only; with pooled
   connections a closed idle connection surfaced as `HTTP request failed`.
   Pooled connections are dropped after 30 s idle (registry and download

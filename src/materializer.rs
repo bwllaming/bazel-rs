@@ -925,26 +925,37 @@ fn unverified_download(
     let directory = download_cache_dir(cache, "sha256");
     ensure_directory(&directory)?;
     let mut failures = Vec::new();
-    for url in urls {
-        let mut temp = tempfile::NamedTempFile::new_in(&directory)
-            .map_err(|e| format!("cannot create download file: {e}"))?;
-        let mut hash = Hash::new(Algorithm::Sha256);
-        match registry::download_to(
-            url,
-            &mut HashingWriter {
-                inner: temp.as_file_mut(),
-                hash: &mut hash,
-            },
-        ) {
-            Ok(_) => {
-                let digest = hash.finish();
-                let path = directory.join(hex(&digest));
-                reject_symlink(&path)?;
-                temp.persist(&path)
-                    .map_err(|e| format!("cannot publish cache file: {e}"))?;
-                return Ok((path, digest));
+    // DownloadManager's rounds (crate::extension_download::next_round).
+    for round in 0.. {
+        failures.clear();
+        let mut socket = false;
+        for url in urls {
+            let mut temp = tempfile::NamedTempFile::new_in(&directory)
+                .map_err(|e| format!("cannot create download file: {e}"))?;
+            let mut hash = Hash::new(Algorithm::Sha256);
+            match registry::download_to_once(
+                url,
+                &mut HashingWriter {
+                    inner: temp.as_file_mut(),
+                    hash: &mut hash,
+                },
+            ) {
+                Ok(_) => {
+                    let digest = hash.finish();
+                    let path = directory.join(hex(&digest));
+                    reject_symlink(&path)?;
+                    temp.persist(&path)
+                        .map_err(|e| format!("cannot publish cache file: {e}"))?;
+                    return Ok((path, digest));
+                }
+                Err(failure) => {
+                    socket |= failure.socket;
+                    failures.push(failure.message);
+                }
             }
-            Err(error) => failures.push(error),
+        }
+        if !socket || !crate::extension_download::next_round(round) {
+            break;
         }
     }
     Err(format!(
@@ -1111,35 +1122,46 @@ fn cached_download(
         return Err("repository downloads are disabled by --repository_disable_download; no verified cached blob is available".into());
     }
     let mut failures = Vec::new();
-    for url in &urls {
-        crate::module_root_warm::check()?;
-        let mut temp = tempfile::NamedTempFile::new_in(&directory)
-            .map_err(|e| format!("cannot create download file: {e}"))?;
-        let mut hash = Hash::new(integrity.kind());
-        let fetched = registry::download_to(
-            url,
-            &mut HashingWriter {
-                inner: temp.as_file_mut(),
-                hash: &mut hash,
-            },
-        )
-        .and_then(|_| integrity.check(hash.finish()));
-        match fetched {
-            Ok(()) => {
-                crate::module_root_warm::check()?;
-                reject_symlink(&path)?;
-                temp.persist(&path)
-                    .map_err(|e| format!("cannot publish cache file: {e}"))?;
-                crate::repository_cache::put(
-                    integrity.kind(),
-                    &integrity.digest,
-                    canonical_id,
-                    &path,
-                )
-                .map_err(|e| format!("cannot store the download in --repository_cache: {e}"))?;
-                return Ok(path);
+    // DownloadManager's rounds (crate::extension_download::next_round).
+    for round in 0.. {
+        failures.clear();
+        let mut socket = false;
+        for url in &urls {
+            crate::module_root_warm::check()?;
+            let mut temp = tempfile::NamedTempFile::new_in(&directory)
+                .map_err(|e| format!("cannot create download file: {e}"))?;
+            let mut hash = Hash::new(integrity.kind());
+            let fetched = registry::download_to_once(
+                url,
+                &mut HashingWriter {
+                    inner: temp.as_file_mut(),
+                    hash: &mut hash,
+                },
+            )
+            .and_then(|_| integrity.check(hash.finish()).map_err(Into::into));
+            match fetched {
+                Ok(()) => {
+                    crate::module_root_warm::check()?;
+                    reject_symlink(&path)?;
+                    temp.persist(&path)
+                        .map_err(|e| format!("cannot publish cache file: {e}"))?;
+                    crate::repository_cache::put(
+                        integrity.kind(),
+                        &integrity.digest,
+                        canonical_id,
+                        &path,
+                    )
+                    .map_err(|e| format!("cannot store the download in --repository_cache: {e}"))?;
+                    return Ok(path);
+                }
+                Err(failure) => {
+                    socket |= failure.socket;
+                    failures.push(failure.message);
+                }
             }
-            Err(error) => failures.push(error),
+        }
+        if !socket || !crate::extension_download::next_round(round) {
+            break;
         }
     }
     Err(format!(

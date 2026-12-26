@@ -120,7 +120,7 @@ impl Registry {
                         return read_rewritten(&rewritten);
                     }
                 }
-                read_http(url)
+                read_rounds(std::slice::from_ref(&url))
             }
         }
     }
@@ -408,48 +408,120 @@ fn redirect_policy() -> Policy {
 }
 
 /// A registry file from the rewritten `urls`, tried in order
-/// (HttpDownloader.downloadAndRead): the first found; else the last error,
-/// or not found when every URL answered 404/410.
+/// (HttpDownloader.downloadAndRead): the first found; else not found when
+/// the last URL answered 404/410, or the last error ([`read_rounds`]).
 fn read_rewritten(urls: &[String]) -> Result<Option<Vec<u8>>, String> {
-    let mut error = None;
-    for text in urls {
-        match http_url(text).and_then(read_http) {
-            Ok(Some(bytes)) => return Ok(Some(bytes)),
-            Ok(None) => {}
-            Err(failure) => error = Some(failure),
+    let urls = urls
+        .iter()
+        .map(|text| http_url(text))
+        .collect::<Result<Vec<_>, _>>()?;
+    read_rounds(&urls)
+}
+
+/// DownloadManager.downloadAndReadOneUrlForBzlmod's rounds (:467-480,
+/// crate::extension_download::next_round): `urls` tried in order, the
+/// first found wins, and all of them again, at once, while a failure of
+/// the round was at the socket — a refused connection, a body cut
+/// (HttpDownloader.lastDownloadException keeps the earlier failures as
+/// suppressed causes, which shouldRetryDownload checks too, so a refusal
+/// before a final 404 retries as well). The last round's outcome is its
+/// last URL's: lastDownloadException throws the last URL's failure — a
+/// 404/410 is a FileNotFoundException, which IndexRegistry.grabFile
+/// (IndexRegistry.java:236) turns into not found —, else the last error.
+/// Silent: registry reads report no per-URL warning (downloadAndRead's
+/// `reportProgressEvents` is false).
+fn read_rounds(urls: &[Url]) -> Result<Option<Vec<u8>>, String> {
+    if crate::module_root_warm::active() {
+        // A module-root warm-up's speculative read: each URL once.
+        let mut error = None;
+        for url in urls {
+            let mut bytes = Vec::new();
+            match warm_http_to(url.clone(), &mut bytes) {
+                Ok(Some(_)) => return Ok(Some(bytes)),
+                Ok(None) => {}
+                Err(failure) => error = Some(failure),
+            }
         }
+        return error.map_or(Ok(None), Err);
     }
-    match error {
-        Some(error) => Err(error),
-        None => Ok(None),
+    for round in 0.. {
+        let mut error = None;
+        let mut socket = false;
+        // The last URL tried answered 404/410.
+        let mut last_missing = false;
+        for url in urls {
+            match read_http(url.clone()) {
+                Ok(Some(bytes)) => return Ok(Some(bytes)),
+                Ok(None) => last_missing = true,
+                Err(failure) => {
+                    socket |= failure.socket;
+                    error = Some(failure.message);
+                    last_missing = false;
+                }
+            }
+        }
+        if error.is_some() && socket && crate::extension_download::next_round(round) {
+            continue;
+        }
+        return match error {
+            Some(error) if !last_missing => Err(error),
+            _ => Ok(None),
+        };
+    }
+    unreachable!("the rounds end with a result")
+}
+
+/// A registry transfer that failed: Bazel's message, and whether it failed
+/// at the socket (a refused connection, a body cut), which makes
+/// DownloadManager try the whole download again
+/// (crate::extension_download::next_round).
+#[derive(Debug)]
+pub(crate) struct HttpFailure {
+    pub(crate) message: String,
+    pub(crate) socket: bool,
+}
+
+impl From<String> for HttpFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            socket: false,
+        }
     }
 }
 
-fn read_http(url: Url) -> Result<Option<Vec<u8>>, String> {
-    if crate::module_root_warm::active() {
-        let mut bytes = Vec::new();
-        return warm_http_to(url, &mut bytes).map(|found| found.map(|_| bytes));
+impl From<&str> for HttpFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
     }
-    // DownloadManager.downloadAndReadOneUrlForBzlmod (:455-485): a body
-    // cut at the socket is fetched again.
-    let mut round = 0;
-    loop {
-        let Some(response) = open_http(url.clone())? else {
-            return Ok(None);
-        };
-        let mut reader = response;
-        let mut bytes = Vec::new();
-        match reader.read_to_end(&mut bytes) {
-            Ok(_) => return Ok(Some(bytes)),
-            Err(error)
-                if round < crate::extension_download::DOWNLOAD_RETRIES
-                    && crate::extension_download::socket_error(&error)
-                    && crate::extension_download::wait_before_retry(round) =>
-            {
-                round += 1;
-            }
-            Err(_) => return Err("cannot read complete resource body".to_owned()),
-        }
+}
+
+impl From<HttpFailure> for String {
+    fn from(failure: HttpFailure) -> Self {
+        failure.message
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The registry file reads ([`read_http`]) of this thread.
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One attempt at a registry file (HttpConnector's own attempts included).
+fn read_http(url: Url) -> Result<Option<Vec<u8>>, HttpFailure> {
+    #[cfg(test)]
+    READS.with(|reads| reads.set(reads.get() + 1));
+    let Some(mut response) = open_http(url)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    match response.read_to_end(&mut bytes) {
+        Ok(_) => Ok(Some(bytes)),
+        Err(error) => Err(HttpFailure {
+            message: "cannot read complete resource body".to_owned(),
+            socket: crate::extension_download::socket_error(&error),
+        }),
     }
 }
 
@@ -557,14 +629,14 @@ fn warm_http_to(url: Url, writer: &mut dyn Write) -> Result<Option<u64>, String>
     })
 }
 
-fn open_http(url: Url) -> Result<Option<reqwest::blocking::Response>, String> {
+fn open_http(url: Url) -> Result<Option<reqwest::blocking::Response>, HttpFailure> {
     open_http_with(&CLIENT, url)
 }
 
 fn open_http_with(
     clients: &Clients,
     url: Url,
-) -> Result<Option<reqwest::blocking::Response>, String> {
+) -> Result<Option<reqwest::blocking::Response>, HttpFailure> {
     crate::observed_fs::registry_network_taint(|| url.to_string());
     crate::download_proxy::check(&url)?;
     // Credential helper headers for the requested URL (DownloadManager
@@ -615,10 +687,13 @@ fn open_http_with(
                 attempt += 1;
             }
             Err(error) => {
-                return Err(if error.is_timeout() {
-                    "HTTP request timed out".to_owned()
-                } else {
-                    connection_error(&error, &url)
+                if error.is_timeout() {
+                    return Err("HTTP request timed out".into());
+                }
+                let failure = crate::extension_download::connection_failure(&error, &url).bazel;
+                return Err(HttpFailure {
+                    socket: crate::extension_download::socket_failure_class(failure.class),
+                    message: failure.message,
                 });
             }
         }
@@ -687,6 +762,14 @@ fn read_all(mut reader: impl Read) -> Result<Vec<u8>, String> {
 /// persistent cache, or missing-file fallback. HTTP query strings are
 /// permitted for source URLs, but credentials are not. Returns the size.
 pub fn download_to(url: &str, writer: &mut dyn Write) -> Result<u64, String> {
+    download_to_once(url, writer).map_err(String::from)
+}
+
+/// [`download_to`] telling whether a failure was at the socket (a refused
+/// connection, a body cut), after which DownloadManager tries the whole
+/// download again (crate::extension_download::next_round; the caller's
+/// rounds over its mirrors).
+pub(crate) fn download_to_once(url: &str, writer: &mut dyn Write) -> Result<u64, HttpFailure> {
     validate_download_url(url)?;
     crate::observed_fs::registry_network_taint(|| format!("download {url}"));
     if crate::module_root_warm::active() && !url.starts_with("file://") {
@@ -713,7 +796,12 @@ pub fn download_to(url: &str, writer: &mut dyn Write) -> Result<u64, String> {
             Ok(0) => return Ok(total),
             Ok(n) => n,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("cannot read complete resource body".into()),
+            Err(error) => {
+                return Err(HttpFailure {
+                    message: "cannot read complete resource body".to_owned(),
+                    socket: crate::extension_download::socket_error(&error),
+                });
+            }
         };
         writer
             .write_all(&buffer[..n])
@@ -1147,6 +1235,62 @@ mod tests {
     /// server closed meanwhile, and a reset before any response byte, are
     /// retried on a new connection (HttpConnector), so the second read
     /// succeeds.
+    /// B100: a registry file whose host refuses the connection is read
+    /// again `--experimental_repository_downloader_retries` (5) more times
+    /// (DownloadManager.downloadAndReadOneUrlForBzlmod's rounds), silently;
+    /// a 404 is final (not found). Linux only: Linux refuses to bind a port
+    /// a connected socket holds, which keeps the port closed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refused_registry_reads_are_tried_again_as_a_whole() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
+        drop(listener);
+        let registry = Registry::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        READS.with(|reads| reads.set(0));
+        let error = registry.read("modules/a/1.0/MODULE.bazel").unwrap_err();
+        assert!(error.contains("Connection refused"), "{error}");
+        assert_eq!(
+            READS.with(std::cell::Cell::get),
+            crate::extension_download::DOWNLOAD_RETRIES as usize + 1
+        );
+        let server = Server::new(vec![response(404, "", b"")]);
+        READS.with(|reads| reads.set(0));
+        assert_eq!(
+            server.registry().read("modules/a/1.0/MODULE.bazel"),
+            Ok(None)
+        );
+        assert_eq!(READS.with(std::cell::Cell::get), 1);
+        // Rewritten URLs (`--downloader_config`): a refusal before a 404
+        // retries every round, and the last round's last URL decides —
+        // not found after a final 404 (review N1 of small-items-1), the
+        // refusal after a final refusal.
+        let rounds = crate::extension_download::DOWNLOAD_RETRIES as usize + 1;
+        let refused = Url::parse(&format!("http://127.0.0.1:{port}/m")).unwrap();
+        for (last_is_missing, expected) in [(true, Ok(None)), (false, Err(()))] {
+            let server = Server::new((0..rounds).map(|_| response(404, "", b"")).collect());
+            let missing = Url::parse(&server.url("/m")).unwrap();
+            let urls = if last_is_missing {
+                vec![refused.clone(), missing]
+            } else {
+                vec![missing, refused.clone()]
+            };
+            READS.with(|reads| reads.set(0));
+            let result = read_rounds(&urls);
+            assert_eq!(
+                result.as_ref().map_err(|_| ()),
+                expected.as_ref().map_err(|_| ()),
+                "{result:?}"
+            );
+            if let Err(error) = result {
+                assert!(error.contains("Connection refused"), "{error}");
+            }
+            assert_eq!(READS.with(std::cell::Cell::get), 2 * rounds);
+        }
+        drop(held);
+    }
+
     #[test]
     fn registry_reads_retry_a_closed_pooled_connection_or_a_reset() {
         use crate::extension_download::tests::flaky_keepalive_server;
@@ -1224,6 +1368,7 @@ mod tests {
         worker.join().unwrap();
         let (url, worker) = dribble(b"01", timeout + Duration::from_secs(1));
         let result = open_http_with(&client, Url::parse(&url).unwrap())
+            .map_err(String::from)
             .and_then(|response| read_all(response.unwrap()));
         assert_eq!(result.unwrap_err(), "cannot read complete resource body");
         worker.join().unwrap();

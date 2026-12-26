@@ -92,6 +92,7 @@ tests/fixtures/depset_structs/workspace
 tests/fixtures/directory_expander/workspace
 tests/fixtures/disk_cache/workspace
 tests/fixtures/distinct_inodes/workspace
+tests/fixtures/download_rounds/workspace
 tests/fixtures/dump_command/ws
 tests/fixtures/eager_resolution_mapping/localdep
 tests/fixtures/eager_resolution_mapping/workspace
