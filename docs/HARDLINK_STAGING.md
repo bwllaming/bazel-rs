@@ -789,6 +789,20 @@ least `BAZEL_RS_STAGE_TRACE_MIN` files, default 2,000, under
    outside the tree removed (`a_directory_moved_out_mid_removal_stops_the_removal_outside_it`;
    the leftovers go to the work directories' sweep or the collection, not
    to a removal by paths, which only descriptor exhaustion falls back to).
+   The directory just emptied stays open until it is removed (P12 review):
+   its descriptor pins its inode and its ancestors', so on an overlay
+   filesystem whose layers are on different filesystems without `xino`
+   (where a directory's inode number changes once it leaves the inode
+   cache) the identity checks never see a reopened directory with a new
+   number and report a spurious move, leaving the tree behind. The
+   fallback by paths (`remove_directory_by_path`, used only when no
+   descriptor is left: `EMFILE`/`ENFILE` or no permit) is the walk from
+   before P12 and keeps its limit: it lists and removes by full paths, so
+   an intermediate component swapped for a symlink between the listing
+   and the removal is followed (`fs::read_dir`, `remove_file` and
+   `remove_dir` resolve every component; only the last is not followed),
+   and entries in the link's target can be removed. That predates P12 and
+   applies only under descriptor exhaustion.
    Depth costs memory for the names still to visit, not stack (a chain
    5,000 directories deep is removed on a 256 KiB stack:
    `a_chain_thousands_of_directories_deep_is_removed`).

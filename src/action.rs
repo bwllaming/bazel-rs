@@ -5851,13 +5851,24 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
                 hook(levels.len(), &emptied.name);
             }
         });
+        // The directory just emptied stays open until it is removed: its
+        // descriptor pins its inode, so the identity checks below compare
+        // the inode recorded at its open with the same live inode (on an
+        // overlay filesystem whose layers are on different filesystems,
+        // without `xino`, a directory's inode number is not stable once it
+        // leaves the dentry cache: closed first, a reopened lookup could
+        // report another number and a spurious "moved" error leave the
+        // tree behind; review of P12). Its open descriptor also pins the
+        // directories above it (a cached entry holds its parent), so `..`
+        // reports the number recorded on the way down. Removing an open
+        // directory is fine (its descriptor then reads as empty and deleted).
         if levels.is_empty() {
-            drop(current);
             let entry = statat(parent, &emptied.name, AtFlags::SYMLINK_NOFOLLOW)?;
             if identity_of(&entry) != emptied.identity {
                 return Err(moved(&emptied.name));
             }
             unlinkat(parent, &emptied.name, AtFlags::REMOVEDIR)?;
+            drop(current);
             return Ok(());
         }
         let up = openat(
@@ -5866,7 +5877,6 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        drop(current);
         // `..` is the directory the walk came down from, and the entry
         // there still the directory just emptied.
         let back = levels.last().expect("the level above").identity;
@@ -5878,6 +5888,7 @@ fn remove_directory_at(parent: &std::os::fd::OwnedFd, name: &OsStr) -> io::Resul
             return Err(moved(&emptied.name));
         }
         unlinkat(&up, &emptied.name, AtFlags::REMOVEDIR)?;
+        // (The emptied directory's descriptor closes here, after its removal.)
         current = up;
     }
 }
