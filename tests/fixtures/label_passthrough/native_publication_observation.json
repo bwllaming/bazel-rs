@@ -16,7 +16,7 @@
     "scope": "Exact publication field from the retained cold extension row. The original 30-command report remains FAIL; no warm observation or full-preparation acceptance is implied."
   },
   "store_compatibility": {
-    "repository_store_sha256": "a1fa5bc772df2de336380b5433fd3a8bbd42d1f97bf80575d396c679a08dedb2",
+    "repository_store_sha256": "cf76257c3c0767979f1dfd1b16d9cc7b8a674f65093ee21e9fef0ced0489dbe3",
     "basis": "retained_legacy_manifest_bytes_round_trip_without_a_symlink_field"
   },
   "publication": {

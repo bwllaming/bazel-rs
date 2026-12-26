@@ -55,11 +55,82 @@ execution did, and a failed action has no cache entry, so the next run hits,
 executes the failed action again and reports the same failure — its output
 is the snapshot-less run's (Bazel's Skyframe likewise keeps an analysis
 whatever its execution did). A failed hit still verifies its trees (step 6)
-and keeps the snapshot when they verify (`heal-kept`). Never saved: an
-analysis or loading error, and a `--keep_going` plan that skipped targets
-or actions (analysis failures, missing inputs; `taint errors: --keep_going
-analysis failures`). Pinned by `tests/snapshot.rs`
-`action_failures_save_and_analysis_failures_never_do`.
+and keeps the snapshot when they verify (`heal-kept`).
+
+**`--keep_going` analysis failures (small-items-1).** A `--keep_going` plan
+that skipped what failed to analyze — a dependency that is no target of its
+package, a package that does not exist, a rule's analysis error, a missing
+input file — is saved too: the analysis evaluated every requested target,
+each failure after reading the inputs that decided it, which the window
+recorded like any other (the BUILD file that lacks the target, the absence
+of the package's BUILD file, the absence of the input), and the plan carries
+everything reporting reads of the failures (KeepGoingPlan: the root-cause
+errors, the failed and unbuilt targets, the input errors). So a hit reports
+the same failures, builds the rest, and fails the same way, and declaring
+the target, creating the package or the input misses. Before, every such
+run was `taint errors: --keep_going analysis failures` and the next command
+analyzed cold (the corpus's warm `build --nobuild --keep_going //...` of
+projects with a failing target; which of them now hit was not measured:
+several also fail in the target pattern phase or in a repository rule,
+below).
+
+Never saved: an analysis or loading error without `--keep_going` (the
+planning fails: no plan; designing a saved failure, below), a `--keep_going`
+failure of a host preparation budget (`... limit exceeded`: its ceilings
+follow the memory cap, which is no part of the key), errors of the target
+pattern phase (`Skipping '//x': …`, test-suite expansions: the phase a hit
+skips reports them, `pattern_phase_failure`), and whatever else taints the
+run. In particular **a failed repository fetch**, local or not: Bazel
+never caches one (RepositoryFetchFunction throws EvalException and
+IOException failures as TRANSIENT, RepositoryFetchFunction.java:709-724),
+so the next command fetches again and may succeed (an `execute()`
+result, a timeout, a host tool, the network). crate::repository_store's
+`FailedTaint` is armed before a materialization does anything and
+disarmed only by its success; any error — the cache or slot before the
+execution, the execution, the publication — or a panic records
+`repository-rule-executed: <repository> failed`. A success taints as
+before (`ExecutedTaint`, settled by the re-probe; a local rule's replay
+record). Before the review of small-items-1 a failing `local = True`
+rule took neither path (its caller records only successes for replay,
+and no `ExecutedTaint` exists for a local probe), nor did a non-local
+rule failing before its execution (the slot's `unmark`/`fresh`): with
+`--keep_going` such a failure was saved and replayed after its cause was
+gone. protobuf's and rules_cc's warm corpus runs (a failing download, a
+failing local rule) stay unsaved for this reason. The other failures
+such a plan may now carry, audited for causes nothing records: a module
+extension's failure taints (`extension-evaluated`: its EvaluatedTaint is
+dropped unsettled, also an evaluation ahead whose failure is committed);
+downloads taint with their execution or evaluation (`network`, its sink
+unsettled); a registry archive's, Git override's or `@bazel_tools`'
+failed materialization taints (its HeldTaint, `repository-materialized`);
+a registry file's failure fails the module resolution (no plan); a host
+budget's failure is refused above; a missing input or a source
+directory's traversal error is a recorded observation (the absent
+STAT, the errno of the failed read or listing), so its cause going away
+misses. Pinned by `tests/snapshot.rs`
+`action_failures_and_keep_going_analysis_failures_save` and
+`a_failing_local_repository_rule_is_never_saved` (both also in verify
+mode).
+
+**Not done (design).** *A failed analysis without `--keep_going`*: saving
+it would store the failure instead of a plan — the error the planning
+returned, its exit code and everything printed after planning (the error
+lines, `INFO: 0 processes.`, `Build did NOT complete successfully`, BEP
+aborted events) — and a hit would replay the window and feed the stored
+error into the same post-planning path; the recorded inputs are those the
+evaluation read up to the failure (sound for the reported error: while
+they are unchanged the same evaluation fails the same way). It needs a
+codec section and a failure path in every command's tail (build, test,
+run, the BEP's analysis-failure events), more than this change.
+*`--lockfile_mode=off`*: such a run fetches its registry files and
+evaluates its module extensions every time (no lockfile to reuse them),
+so it is tainted `network` and `extension-evaluated`; genuine re-fetches
+them too in `--batch` (its server keeps them in Skyframe). A sound
+snapshot would record each fetched registry file's URL and digest and each
+evaluated extension's downloads, and a hit would fetch them all again and
+compare — network on every hit, but no analysis — plus the extension
+results under a key of their inputs; also more than this change
+(rules_zig 11.3 s, rules_rust-sys 7.7 s warm in the corpus).
 
 ## What a hit does
 
@@ -921,7 +992,8 @@ print twice on a hit), no workspace lockfile write is pending that cannot
 be recorded as written (see "The workspace lockfile as written" below; a
 pending hidden lockfile write does not keep a run from saving: see "The
 hidden lockfile" below), the
-request has no analysis error, the target pattern phase reported no
+request has no analysis error (a `--keep_going` plan's skipped failures
+excepted, but for a host budget's: "Failed builds" above), the target pattern phase reported no
 test-suite expansion error (integration-21: such a `build`, `test` or `run`
 fails after its build with `command succeeded, but there were ... errors`,
 which a hit — it skips the phase and replays what the phase printed —
@@ -1475,7 +1547,7 @@ concurrent saves; `--nobuild`, `test` and `run --script_path` hit; symlink
 retargets and `.bazelignore` edits miss; status command changes hit and
 re-run the consumer, a status command writing to stderr does not save;
 network (a remote registry's cold run, `--lockfile_mode=off`) and printing
-local repositories never save; failed builds never save; `local_jdk`-shaped
+local repositories never save; failed analyses never save (but `--keep_going` ones: saved, hit, and miss when the failure is fixed); `local_jdk`-shaped
 repositories miss on a changed `JAVA_HOME`, a `swiftc` on `PATH` or a file
 added to the host directory a glob reads through their link; cross-repository
 store-tree links hit; an edited tree file is hashed by its change time.

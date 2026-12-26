@@ -295,19 +295,25 @@ impl Save {
             ));
         }
         // `--keep_going`: a plan that skipped what failed to analyze (or
-        // whose inputs are missing) is incomplete; only a complete plan is
-        // saved, also when its execution then fails (crate::snapshot::Scope
-        // ::execution_failed).
+        // whose inputs are missing) is saved like a complete one (si1): the
+        // analysis evaluated every requested target, each failure after the
+        // inputs that decided it (recorded: a hit is valid exactly while
+        // they are unchanged), and the plan carries everything reporting
+        // reads of the failures (KeepGoingPlan's errors, failed targets,
+        // input errors and unbuilt targets, encoded with it). Except a
+        // failure of a host preparation budget (`... limit exceeded`): its
+        // ceilings follow the memory cap, which is no part of the key
+        // (crate::snapshot::key, `memory-limit`), so a larger cap could
+        // analyze what this run could not.
         if let Some(plan) = &request.keep_going
-            && (!plan.errors.is_empty()
-                || !plan.failed.is_empty()
-                || !plan.input_errors.is_empty()
-                || !plan.unbuilt.is_empty())
+            && let Some(error) = plan
+                .errors
+                .iter()
+                .find(|error| error.contains("limit exceeded"))
         {
             return Err(format!(
-                "taint errors: --keep_going analysis failures ({} target(s), {} input error(s))",
-                plan.failed.len() + plan.unbuilt.len(),
-                plan.input_errors.len()
+                "taint errors: a --keep_going analysis failure of a host budget ({})",
+                error.lines().next().unwrap_or_default()
             ));
         }
         let recorder = observed_fs::recorder().ok_or("nothing was recorded")?;

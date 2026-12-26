@@ -1587,7 +1587,7 @@ fn network_and_printing_local_repositories_never_save() {
 /// snapshot does (also under `--keep_going`); an analysis error, or a
 /// `--keep_going` plan that skipped one, is never saved.
 #[test]
-fn action_failures_save_and_analysis_failures_never_do() {
+fn action_failures_and_keep_going_analysis_failures_save() {
     let twin = fixture();
     twin.write(
         "fail/BUILD.bazel",
@@ -1619,19 +1619,119 @@ fn action_failures_save_and_analysis_failures_never_do() {
             }
         }
     }
+    // A failure planning finds without `--keep_going` (a missing input)
+    // fails the planning: never saved. Under `--keep_going` the plan that
+    // skipped the failing action is saved (si1) and hits, alike.
     let saved = twin.snapshots().len();
-    for args in [
-        &["build", "//fail:broken"][..],
-        &["build", "--keep_going", "//fail:broken", "//fail:f"],
-        &["build", "--keep_going", "//fail:broken", "//fail:ok"],
-    ] {
-        for _ in 0..2 {
-            let failed = twin.same(args, &[]);
-            assert!(!failed.on.status.success(), "{args:?}");
-            failed.assert_not_saved("");
-        }
+    for _ in 0..2 {
+        let failed = twin.same(&["build", "//fail:broken"], &[]);
+        assert!(!failed.on.status.success());
+        failed.assert_not_saved("");
     }
     assert_eq!(twin.snapshots().len(), saved);
+    for args in [
+        &["build", "--keep_going", "//fail:broken", "//fail:f"][..],
+        &["build", "--keep_going", "//fail:broken", "//fail:ok"],
+    ] {
+        let failed = twin.same(args, &[]);
+        assert!(!failed.on.status.success(), "{args:?}");
+        failed.assert_saved();
+        for _ in 0..2 {
+            let again = twin.same(args, &[]);
+            assert!(!again.on.status.success(), "{args:?}");
+            again.assert_hit();
+            assert!(
+                again
+                    .stderr()
+                    .contains("missing input file '//fail:missing'"),
+                "{args:?}: {}",
+                again.stderr()
+            );
+        }
+    }
+    // The missing input appearing misses (its absence was recorded): the
+    // build succeeds now, and saves.
+    twin.write("fail/missing", "now here\n");
+    let found = twin.same(
+        &["build", "--keep_going", "//fail:broken", "//fail:ok"],
+        &[],
+    );
+    found
+        .assert_success()
+        .assert_miss("fail/missing")
+        .assert_saved();
+    twin.each(|root| fs::remove_file(root.join("ws/fail/missing")).unwrap());
+    // Gone again: a miss on it (one snapshot per key: the successful plan
+    // replaced the failed one), and the failed plan saves again.
+    let gone = twin.same(
+        &["build", "--keep_going", "//fail:broken", "//fail:ok"],
+        &[],
+    );
+    assert!(!gone.on.status.success());
+    gone.assert_miss("fail/missing").assert_saved();
+    // Analysis failures under `--keep_going` (si1): a dependency that is
+    // no target of its package, one whose package does not exist; the
+    // other target builds. Saved, hit alike; declaring the target or
+    // creating the package misses (both lookups recorded what they found).
+    twin.write(
+        "ana/BUILD.bazel",
+        "genrule(name = 'no_target', srcs = ['//anasub:missing'], outs = ['a.txt'], cmd = 'cat $(SRCS) > $@')\ngenrule(name = 'no_package', srcs = ['//nothere:x'], outs = ['b.txt'], cmd = 'cat $(SRCS) > $@')\ngenrule(name = 'good', outs = ['g.txt'], cmd = 'echo g > $@')\n",
+    );
+    twin.write("anasub/BUILD.bazel", "exports_files(['other'])\n");
+    let args = &[
+        "build",
+        "--keep_going",
+        "//ana:no_target",
+        "//ana:no_package",
+        "//ana:good",
+    ];
+    let failed = twin.same(args, &[]);
+    assert!(!failed.on.status.success());
+    failed.assert_saved();
+    for _ in 0..2 {
+        let again = twin.same(args, &[]);
+        assert!(!again.on.status.success());
+        again.assert_hit();
+        let stderr = again.stderr();
+        assert!(
+            stderr.contains("no such target '//anasub:missing'")
+                && stderr.contains("no such package 'nothere'"),
+            "{stderr}"
+        );
+    }
+    twin.write("anasub/missing", "m\n");
+    twin.write("anasub/BUILD.bazel", "exports_files(['missing'])\n");
+    let declared = twin.same(args, &[]);
+    assert!(!declared.on.status.success());
+    declared.assert_miss("anasub/BUILD.bazel").assert_saved();
+    assert!(!declared.stderr().contains("no such target"));
+    twin.write("nothere/x", "x\n");
+    twin.write("nothere/BUILD.bazel", "exports_files(['x'])\n");
+    let created = twin.same(args, &[]);
+    created
+        .assert_success()
+        .assert_miss("nothere")
+        .assert_saved();
+    // `test --keep_going`: a test that fails to analyze beside one that
+    // passes; the summary (stdout) alike on a hit.
+    twin.write(
+        "anatest/BUILD.bazel",
+        "load('//:rules.bzl', 'script_test')\nscript_test(name = 'broken_test', script = '#!/bin/sh\\nexit 0\\n', data = ['//anasub:nope'])\nscript_test(name = 'ok_test', script = '#!/bin/sh\\nexit 0\\n')\n",
+    );
+    let args = &["test", "--keep_going", "//anatest:all"];
+    let failed = twin.same(args, &[]);
+    assert!(!failed.on.status.success());
+    failed.assert_saved();
+    let again = twin.same(args, &[]);
+    assert!(!again.on.status.success());
+    again.assert_hit();
+    assert!(
+        text(&again.on.stdout).contains("//anatest:ok_test")
+            && again.stderr().contains("no such target '//anasub:nope'"),
+        "{}\n{}",
+        text(&again.on.stdout),
+        again.stderr()
+    );
     // Fixed: the saved plan misses on the BUILD edit and saves again.
     twin.write(
         "fail/BUILD.bazel",
@@ -1642,6 +1742,69 @@ fn action_failures_save_and_analysis_failures_never_do() {
         .assert_success()
         .assert_miss("BUILD.bazel")
         .assert_saved();
+}
+
+const FLAKY_REPOS: &str = r#"def _flaky(rctx):
+    # A host check the snapshot cannot see (an execute() result).
+    result = rctx.execute(["sh", "-c", "test -e " + rctx.attr.flag])
+    if result.return_code != 0:
+        fail("the host check failed")
+    rctx.file("BUILD.bazel", "filegroup(name = 'f', srcs = ['v.txt'], visibility = ['//visibility:public'])\n")
+    rctx.file("v.txt", "flaky\n")
+
+flaky_rule = repository_rule(
+    implementation = _flaky,
+    local = True,
+    attrs = {"flag": attr.string()},
+)
+"#;
+
+/// Review B1 of small-items-1: a `local = True` repository rule that fails
+/// because of something the snapshot does not record (here an `execute()`
+/// result) taints the run, like any failed fetch (Bazel throws failed
+/// fetches as TRANSIENT: the next command fetches again). Under
+/// `--keep_going` the plan that skipped what depends on it is not saved,
+/// so once the host check passes the next command builds — a saved
+/// failure would have been replayed.
+#[test]
+fn a_failing_local_repository_rule_is_never_saved() {
+    let twin = fixture();
+    let flag = twin.base.path().join("host-check-passes");
+    twin.write("flaky/repos.bzl", FLAKY_REPOS);
+    twin.write("flaky/BUILD.bazel", "");
+    twin.write(
+        "MODULE.bazel",
+        &format!(
+            "{MODULE}\nflaky = use_repo_rule('//flaky:repos.bzl', 'flaky_rule')\nflaky(name = 'flaky', flag = {:?})\n",
+            flag.display().to_string()
+        ),
+    );
+    twin.write(
+        "uses/BUILD.bazel",
+        "filegroup(name = 'flaky', srcs = ['@flaky//:f'])\ngenrule(name = 'ok', outs = ['ok.txt'], cmd = 'echo ok > $@')\n",
+    );
+    let args = &["build", "--keep_going", "//uses:flaky", "//uses:ok"];
+    for _ in 0..2 {
+        let failed = twin.same(args, &[]);
+        assert!(!failed.on.status.success());
+        assert!(
+            failed.stderr().contains("the host check failed"),
+            "{}",
+            failed.stderr()
+        );
+        failed.assert_not_saved("repository-rule-executed");
+    }
+    assert!(twin.snapshots().is_empty());
+    // The host check passes now: the next command fetches again and builds.
+    fs::write(&flag, "").unwrap();
+    let built = twin.same(args, &[]);
+    built.assert_success();
+    // And without --keep_going the failure fails the planning (never
+    // saved either way).
+    fs::remove_file(&flag).unwrap();
+    let failed = twin.same(&["build", "//uses:flaky"], &[]);
+    assert!(!failed.on.status.success());
+    failed.assert_not_saved("");
 }
 
 /// The mutation fuzz's command 7 with its failing genrule (seeds
@@ -6165,8 +6328,13 @@ mod verify_mode {
     }
 
     #[test]
-    fn action_failures_save_and_analysis_failures_never_do() {
-        verified(super::action_failures_save_and_analysis_failures_never_do);
+    fn action_failures_and_keep_going_analysis_failures_save() {
+        verified(super::action_failures_and_keep_going_analysis_failures_save);
+    }
+
+    #[test]
+    fn a_failing_local_repository_rule_is_never_saved() {
+        verified(super::a_failing_local_repository_rule_is_never_saved);
     }
 
     #[test]

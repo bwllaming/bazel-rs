@@ -13952,15 +13952,11 @@ impl Engine {
                     ids_of[*slot].push(id);
                 }
             }
+            // (A plan that skipped what failed to analyze is saved like a
+            // complete one: the analysis evaluated every target, the
+            // failures included, and the plan carries what reporting reads
+            // of them; docs/ANALYSIS_SNAPSHOT.md "Failed builds".)
             let errors = self.keep_going_state.take_errors();
-            if !errors.is_empty() || !failed_labels.is_empty() {
-                crate::observed_fs::taint(crate::observed_fs::Taint::Errors, || {
-                    format!(
-                        "--keep_going analysis failed for {} target(s)",
-                        failed_labels.len()
-                    )
-                });
-            }
             self.keep_going_plan = Some(crate::request::KeepGoingPlan {
                 incompatible: self.incompatible_errors.clone(),
                 top_level: all_labels.len(),

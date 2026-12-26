@@ -51,9 +51,10 @@ pub const FORMAT: u32 = 7;
 /// * `memory-limit`: the watchdog, and the host preparation ceilings follow
 ///   the installed cap (docs/MEMORY.md, "Host preparation budgets"), so an
 ///   input near a ceiling can load under a larger cap and fail under a
-///   smaller one. Still left out: a failed command saves no snapshot, so a
-///   snapshot recorded under a larger cap can only replay a success under a
-///   smaller one, which is toward genuine Bazel (it has no such ceilings).
+///   smaller one. Still left out: a failed command saves no snapshot (nor
+///   a `--keep_going` plan that a budget failed, crate::snapshot::save), so
+///   a snapshot recorded under a larger cap can only replay a success under
+///   a smaller one, which is toward genuine Bazel (it has no such ceilings).
 /// * `show_result`, `announce_rc`: the result printing after execution, the
 ///   rc notes before the check point.
 /// * test execution (crate::test_command::TestOptions read only by the test

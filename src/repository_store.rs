@@ -2134,8 +2134,74 @@ impl Drop for ExecutedTaint {
     }
 }
 
-/// [`materialize_lazy`] or [`materialize_local`] (see [`Probe`]).
+/// The analysis snapshot's `repository-rule-executed` taint of a
+/// materialization that did not succeed: armed before anything else,
+/// disarmed only by a success ([`materialize_inner`]); recorded when
+/// dropped armed — an error on any path (before the execution: the cache,
+/// the slot, the provenance; the execution; the publication), a panic
+/// unwinding through it — for local and non-local rules alike. Bazel never
+/// caches a failed fetch: RepositoryFetchFunction throws EvalException and
+/// IOException failures as TRANSIENT (RepositoryFetchFunction.java
+/// :709-724), so the next command fetches again, and its outcome may differ
+/// (an `execute()` result, a timeout, a host tool, the network). A snapshot
+/// of a run that saw the failure — a `--keep_going` plan that skipped what
+/// depends on the repository — would replay it after its cause is gone:
+/// a local rule's failure leaves no replay record
+/// ([`materialize_local`]'s caller records only successes) and a non-local
+/// one no publication to re-probe. A success taints as before
+/// ([`ExecutedTaint`]: settled by the re-probe, or the caller's replay
+/// record of a local rule).
+struct FailedTaint<'a> {
+    stage_key: &'a str,
+    armed: bool,
+}
+
+impl FailedTaint<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for FailedTaint<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            crate::observed_fs::taint(crate::observed_fs::Taint::RepositoryRuleExecuted, || {
+                format!(
+                    "{} failed (fetched again by the next command)",
+                    self.stage_key
+                )
+            });
+        }
+    }
+}
+
+/// [`materialize_lazy`] or [`materialize_local`] (see [`Probe`]): a
+/// failure taints the analysis snapshot ([`FailedTaint`]).
 fn materialize_inner<F, P>(
+    cache: &Path,
+    stage_key: &str,
+    spec_key: &str,
+    provenance: P,
+    probe: Probe<'_>,
+    execute: F,
+) -> Result<(PathBuf, Publication), String>
+where
+    F: FnOnce(&Path) -> Result<Executed, String>,
+    P: FnOnce() -> Result<Vec<u8>, String>,
+{
+    let failed = FailedTaint {
+        stage_key,
+        armed: true,
+    };
+    let result = materialize_attempt(cache, stage_key, spec_key, provenance, probe, execute);
+    if result.is_ok() {
+        failed.disarm();
+    }
+    result
+}
+
+/// [`materialize_inner`] without its failure taint.
+fn materialize_attempt<F, P>(
     cache: &Path,
     stage_key: &str,
     spec_key: &str,
