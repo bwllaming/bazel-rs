@@ -1,0 +1,7 @@
+# `//sub:missing` is no target; `//sub:private` is not visible outside.
+genrule(
+    name = "private",
+    outs = ["private.txt"],
+    cmd = "touch $@",
+    visibility = ["//visibility:private"],
+)

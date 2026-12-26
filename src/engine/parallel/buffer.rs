@@ -2716,6 +2716,9 @@ impl Engine {
                     self.buffered_starlark(state, configured, &key, &rule, index, outcome)
                 }
             };
+            // A rule error's ConfiguredValueCreationException event (B106).
+            let result =
+                result.map_err(|error| crate::engine::configured_failure(error, &rule, key.config));
             // Fail fast: the first error in plan order is the walk's; the
             // later entries' jobs held their effects, never applied.
             // --keep_going: the entry's own failure (its dependents are

@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 include!("support/exit_codes.rs");
 
 struct Workspace(tempfile::TempDir);
@@ -96,13 +97,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr
-            + "
-"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 /// `show` writes its configured attribute values; `never` must not be analyzed.
@@ -302,7 +299,7 @@ fn values_match_modelled_options_across_configurations() {
     assert_eq!(
         diagnostic,
         format!(
-            "bazel-rs: no such target '//:true': target 'true' not declared in package '' defined by {}/BUILD.bazel\n",
+            "no such target '//:true': target 'true' not declared in package '' defined by {}/BUILD.bazel\n",
             ws.path().display()
         )
     );
@@ -447,7 +444,7 @@ fn no_match_errors_with_and_without_custom_message() {
     assert_eq!(
         diagnostic,
         format!(
-            "bazel-rs: {}/BUILD.bazel:12:5: configurable attribute \"mode\" in //:plain doesn't match this configuration. Would a default condition help?\n\nConditions checked:\n //:opt\n //:dbg\n\nTo see a condition's definition, run: bazel query --output=build <condition label>.\n\nThis instance of //:plain has configuration identifier {id}. To inspect its configuration, run: bazel config {id}.\n\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.\n\n\n",
+            "{}/BUILD.bazel:12:5: configurable attribute \"mode\" in //:plain doesn't match this configuration. Would a default condition help?\n\nConditions checked:\n //:opt\n //:dbg\n\nTo see a condition's definition, run: bazel query --output=build <condition label>.\n\nThis instance of //:plain has configuration identifier {id}. To inspect its configuration, run: bazel config {id}.\n\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.\n\n",
             ws.path().display()
         )
     );
@@ -588,7 +585,7 @@ fn invalid_conditions_and_condition_visibility() {
     assert_eq!(
         diagnostic,
         format!(
-            "bazel-rs: {}/BUILD.bazel:3:5: //:fg is not a valid select() condition for //:key.\nTo inspect the select(), run: bazel query --output=build //:key.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n\n",
+            "{}/BUILD.bazel:3:5: //:fg is not a valid select() condition for //:key.\nTo inspect the select(), run: bazel query --output=build //:key.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n",
             ws.path().display()
         )
     );
@@ -606,7 +603,7 @@ fn invalid_conditions_and_condition_visibility() {
     assert_eq!(
         ws.rejected(&["build", "//:private"]),
         format!(
-            "bazel-rs: {}/BUILD.bazel:6:5: in show rule //:private: Visibility error:\ntarget '//c:private' is not visible from\ntarget '//:private'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n",
+            "{}/BUILD.bazel:6:5: in show rule //:private: Visibility error:\ntarget '//c:private' is not visible from\ntarget '//:private'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n",
             ws.path().display()
         )
     );
@@ -620,7 +617,7 @@ fn invalid_conditions_and_condition_visibility() {
     assert_eq!(
         ws.rejected(&["build", "//:flags"]),
         format!(
-            "bazel-rs: {ws}/c/BUILD.bazel:5:15: in flag_values attribute of config_setting rule //c:flags: rule '//c:x' does not exist\n{ws}/BUILD.bazel:8:5: errors encountered resolving select() keys for //:flags\n",
+            "{ws}/c/BUILD.bazel:5:15: in flag_values attribute of config_setting rule //c:flags: rule '//c:x' does not exist\n{ws}/BUILD.bazel:8:5: errors encountered resolving select() keys for //:flags\n",
             ws = ws.path().display()
         )
     );
@@ -751,14 +748,14 @@ fn unconditional_none_missing_inputs_and_missing_conditions() {
     assert_eq!(
         ws.rejected(&["build", "-c", "opt", "//:consume"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:15:8: Executing genrule //:consume failed: missing input file '//:nothere'\n{ws}/BUILD.bazel:15:8: Executing genrule //:consume failed: 1 input file(s) do not exist\n",
+            "{ws}/BUILD.bazel:15:8: Executing genrule //:consume failed: missing input file '//:nothere'\n{ws}/BUILD.bazel:15:8: Executing genrule //:consume failed: 1 input file(s) do not exist\n",
             ws = ws.path().display()
         )
     );
     assert_eq!(
         ws.rejected(&["build", "-c", "opt", "//:files"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:16:10: //:files: missing input file '//:nothere'\n{ws}/BUILD.bazel:16:10: 1 input file(s) do not exist\n",
+            "{ws}/BUILD.bazel:16:10: //:files: missing input file '//:nothere'\n{ws}/BUILD.bazel:16:10: 1 input file(s) do not exist\n",
             ws = ws.path().display()
         )
     );
@@ -774,7 +771,7 @@ fn unconditional_none_missing_inputs_and_missing_conditions() {
     assert_eq!(
         ws.rejected(&["build", "//:missing_key_pkg"]),
         format!(
-            "bazel-rs: no such package 'nope': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nope\n{}/BUILD.bazel:18:5: errors encountered resolving select() keys for //:missing_key_pkg\n",
+            "no such package 'nope': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nope\n{}/BUILD.bazel:18:5: errors encountered resolving select() keys for //:missing_key_pkg\n",
             ws.path().display()
         )
     );
@@ -816,13 +813,13 @@ fn concatenated_selects_reject_duplicate_labels_at_analysis() {
         (
             "//:fg",
             format!(
-                "bazel-rs: {ws_path}/BUILD.bazel:3:10: in srcs attribute of filegroup rule //:fg: Label '//:a.txt' is duplicated\n"
+                "{ws_path}/BUILD.bazel:3:10: in srcs attribute of filegroup rule //:fg: Label '//:a.txt' is duplicated\n"
             ),
         ),
         (
             "//:g",
             format!(
-                "bazel-rs: {ws_path}/BUILD.bazel:4:8: in srcs attribute of genrule rule //:g: Label '//:a.txt' is duplicated\n"
+                "{ws_path}/BUILD.bazel:4:8: in srcs attribute of genrule rule //:g: Label '//:a.txt' is duplicated\n"
             ),
         ),
         // Every duplicate is reported (native order: first duplicate first;
@@ -830,7 +827,7 @@ fn concatenated_selects_reject_duplicate_labels_at_analysis() {
         (
             "//:s",
             format!(
-                "bazel-rs: {ws_path}/BUILD.bazel:5:5: in srcs attribute of show rule //:s: Label '//:b.txt' is duplicated\n{ws_path}/BUILD.bazel:5:5: in srcs attribute of show rule //:s: Label '//:a.txt' is duplicated\n"
+                "{ws_path}/BUILD.bazel:5:5: in srcs attribute of show rule //:s: Label '//:b.txt' is duplicated\n{ws_path}/BUILD.bazel:5:5: in srcs attribute of show rule //:s: Label '//:a.txt' is duplicated\n"
             ),
         ),
     ] {

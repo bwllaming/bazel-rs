@@ -126,7 +126,7 @@ impl Fixture {
         let message = message.replace("<<WS>>", &self.0.path().display().to_string());
         assert!(
             text.lines()
-                .any(|line| line == format!("bazel-rs: {message}") || line == message),
+                .any(|line| line == format!("ERROR: {message}") || line == message),
             "{target}: expected line {message:?} in:\n{text}"
         );
     }

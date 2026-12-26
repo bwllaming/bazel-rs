@@ -2331,6 +2331,7 @@ impl Engine {
                 };
                 let _split = frozen::Split::enter(bucket);
                 self.pipelined_turn(state, configured, pipe, &key, &rule, index, ahead)
+                    .map_err(|error| crate::engine::configured_failure(error, &rule, key.config))
             };
             pipe.note_committed(index, &key.label);
             if !self.keep_going {

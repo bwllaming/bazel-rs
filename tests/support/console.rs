@@ -63,3 +63,92 @@ fn print_text(line: &str) -> &str {
     }
     line
 }
+
+/// The failure a command reported, as its error text (B106): native's
+/// fatal `bazel-rs: <error>` report is gone; a target pattern phase or
+/// analysis failure (and a missing input, `run`'s rejected target) ends
+/// with genuine's console (docs/PROGRESS.md "Failed builds", compared
+/// against the genuine capture by tests/fatal_console.rs). This is the
+/// failure's root-cause events, each without its `ERROR: ` lead, joined by
+/// newlines with a final one — the text native reported — without what
+/// that console adds around them: `WARNING: Target pattern parsing failed.`
+/// and `Skipping 'P': …` (the message follows), a rule error's
+/// ConfiguredTargetFunction event (`LOC: Analysis of target 'L' (config: C)
+/// failed`), SkyframeErrorProcessor's abort message (kept when it is the
+/// error: an incompatible target's), the build results, BuildFailedException's
+/// repetition of a missing input's event, the summary, `Build did NOT
+/// complete successfully` and the command's tail. The lines before the
+/// first `ERROR:` line (warnings, prints) stay as they are; a fatal
+/// `bazel-rs: ` report (a native limitation) too.
+#[allow(dead_code)]
+fn failure_report(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let first_error = lines
+        .iter()
+        .position(|line| line.starts_with("ERROR: "))
+        .unwrap_or(lines.len());
+    let mut out = String::new();
+    for line in &lines[..first_error] {
+        if *line != "WARNING: Target pattern parsing failed." {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    let structural = |text: &str| {
+        text == "Build did NOT complete successfully"
+            || text == "Couldn't start the build. Unable to run tests"
+            || text == "No test targets were found, yet testing was requested"
+            || text == "Build failed. Not running target"
+            || (text.starts_with("Analysis of target '")
+                && (text.ends_with("' failed; build aborted")
+                    || text.ends_with("' failed; build aborted: Analysis failed")))
+    };
+    let mut events: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in &lines[first_error..] {
+        if let Some(text) = line.strip_prefix("ERROR: ") {
+            events.extend(current.take());
+            if structural(text) {
+                break;
+            }
+            current = Some(text.to_owned());
+        } else if line.starts_with("INFO: ")
+            || line.starts_with("WARNING: ")
+            || (line.starts_with("Target ")
+                && (line.ends_with(" failed to build")
+                    || line.ends_with(" up-to-date:")
+                    || line.ends_with(" was skipped")))
+            || line.starts_with("Use --verbose_failures")
+            || *line == "FAILED: "
+        {
+            events.extend(current.take());
+            if line.starts_with("INFO: Elapsed time") {
+                break;
+            }
+        } else if let Some(event) = &mut current {
+            event.push('\n');
+            event.push_str(line);
+        }
+    }
+    events.extend(current.take());
+    let configured = |event: &str| {
+        event.contains("Analysis of target '")
+            && event.contains("' (config: ")
+            && event.ends_with(") failed")
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for event in events {
+        let repeated = kept
+            .iter()
+            .any(|earlier| earlier.replacen(": ", " ", 1) == event);
+        if event.starts_with("Skipping '") || configured(&event) || repeated {
+            continue;
+        }
+        kept.push(event);
+    }
+    for event in kept {
+        out.push_str(&event);
+        out.push('\n');
+    }
+    out
+}

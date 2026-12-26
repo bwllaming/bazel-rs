@@ -13,6 +13,7 @@ use std::process::{Command, Output};
 
 use base64::Engine as _;
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 include!("support/module_archives.rs");
 
 struct Workspace(tempfile::TempDir);
@@ -110,11 +111,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr + "\n"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 /// `show` writes its `mode` attribute.
@@ -318,7 +317,7 @@ alias(name = "selecting_alias", actual = select({"//os:linux": ":fg", "//conditi
     let platform = "--platforms=//p:linux_x86";
     let invalid = |key: &str, target: &str, location: &str| {
         format!(
-            "bazel-rs: WS/e/BUILD.bazel:{location}: {key} is not a valid select() condition for {target}.\nTo inspect the select(), run: bazel query --output=build {target}.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n\n"
+            "WS/e/BUILD.bazel:{location}: {key} is not a valid select() condition for {target}.\nTo inspect the select(), run: bazel query --output=build {target}.\nFor more help, see https://bazel.build/reference/be/functions#select.\n\n"
         )
     };
     // A rule without toolchain resolution has no target platform: a
@@ -358,7 +357,7 @@ alias(name = "selecting_alias", actual = select({"//os:linux": ":fg", "//conditi
         assert_eq!(
             ws.rejected(&[platform, &format!("//e:{target}")]),
             format!(
-                "bazel-rs: {message}\nWS/e/BUILD.bazel:{location}: errors encountered resolving select() keys for //e:{target}\n"
+                "{message}\nWS/e/BUILD.bazel:{location}: errors encountered resolving select() keys for //e:{target}\n"
             ),
             "{target}"
         );
@@ -475,7 +474,7 @@ exports_files(["data.txt"])
     ] {
         assert_eq!(
             ws.rejected(&[&format!("//e:{target}")]),
-            format!("bazel-rs: {expected}\n"),
+            format!("{expected}\n"),
             "{target}"
         );
     }
@@ -567,7 +566,7 @@ exports_files(["data.txt"])
         .unwrap_or_else(|| panic!("{diagnostic}"));
     assert_eq!(
         head,
-        "bazel-rs: WS/e/BUILD.bazel:2:10: While resolving toolchains for target //e:fg"
+        "WS/e/BUILD.bazel:2:10: While resolving toolchains for target //e:fg"
     );
     assert!(tail[..7].bytes().all(|b| b.is_ascii_hexdigit()), "{tail}");
     assert_eq!(&tail[7..], format!("): {}\n", not_a_platform("//e:fg")));
@@ -810,7 +809,7 @@ filegroup(name = "b", srcs = select({"//os:linux": ["z", "z"], "//conditions:def
     // (default host) target platform (paired capture B2/direct_cv_setting).
     assert_eq!(
         ws.rejected(&["//:cv_setting"]),
-        "bazel-rs: WS/BUILD.bazel:2:15: in constraint_values attribute of config_setting rule //:cv_setting: //os:os is not a constraint_value\n"
+        "WS/BUILD.bazel:2:15: in constraint_values attribute of config_setting rule //:cv_setting: //os:os is not a constraint_value\n"
     );
     // A missing target of another package is first reported at its BUILD
     // file (B2/lx_use_cv_missing, lx_missing_key).
@@ -818,18 +817,18 @@ filegroup(name = "b", srcs = select({"//os:linux": ["z", "z"], "//conditions:def
     assert_eq!(
         ws.rejected(&["--platforms=//p:linux_x86", "//:use_cv_missing"]),
         format!(
-            "bazel-rs: WS/os/BUILD.bazel: {missing}\nWS/BUILD.bazel:3:15: {missing} and referenced by '//:cv_missing'\nWS/BUILD.bazel:4:5: errors encountered resolving select() keys for //:use_cv_missing\n"
+            "WS/os/BUILD.bazel: {missing}\nWS/BUILD.bazel:3:15: {missing} and referenced by '//:cv_missing'\nWS/BUILD.bazel:4:5: errors encountered resolving select() keys for //:use_cv_missing\n"
         )
     );
     assert_eq!(
         ws.rejected(&["--platforms=//p:linux_x86", "//:missing_key"]),
         format!(
-            "bazel-rs: WS/os/BUILD.bazel: {missing}\nWS/BUILD.bazel:5:5: errors encountered resolving select() keys for //:missing_key\n"
+            "WS/os/BUILD.bazel: {missing}\nWS/BUILD.bazel:5:5: errors encountered resolving select() keys for //:missing_key\n"
         )
     );
     // Duplicate labels in a label list are package errors
     // (RuleClass.checkForDuplicateLabels): every target of the package fails.
-    let duplicated = "bazel-rs: WS/dupl/BUILD.bazel:3:15: Label '//os:linux' is duplicated in the 'constraint_values' attribute of rule 'dup_same'\nWS/dupl/BUILD.bazel:4:9: Label '//os:linux' is duplicated in the 'constraint_values' attribute of rule 'dup_same_platform'\n";
+    let duplicated = "WS/dupl/BUILD.bazel:3:15: Label '//os:linux' is duplicated in the 'constraint_values' attribute of rule 'dup_same'\nWS/dupl/BUILD.bazel:4:9: Label '//os:linux' is duplicated in the 'constraint_values' attribute of rule 'dup_same_platform'\n";
     for target in ["//dupl:fg", "//dupl:dup_same"] {
         assert_eq!(ws.rejected(&[target]), duplicated, "{target}");
     }
@@ -841,7 +840,7 @@ filegroup(name = "b", srcs = select({"//os:linux": ["z", "z"], "//conditions:def
     // (AggregatingAttributeMapper.java:280-303).
     assert_eq!(
         ws.rejected(&["//dupsel:a"]),
-        "bazel-rs: WS/dupsel/BUILD.bazel:2:10: Label '//dupsel:z' is duplicated in the 'srcs' attribute of rule 'b'\n"
+        "WS/dupsel/BUILD.bazel:2:10: Label '//dupsel:z' is duplicated in the 'srcs' attribute of rule 'b'\n"
     );
     // query has no platform options (QueryCommand.java:59-67).
     let output = ws.run(&["query", "--platforms=//p:mac", "//:cv_setting"]);
@@ -892,7 +891,7 @@ show(name = "pick", mode = select({":is_linux": "linux", ":is_debian": "debian"}
         assert_eq!(
             ws.rejected(&[&format!("//:{platform}")]),
             format!(
-                "bazel-rs: WS/BUILD.bazel:{line}:9: in constraint_values attribute of platform rule //:{platform}: {message}\n"
+                "WS/BUILD.bazel:{line}:9: in constraint_values attribute of platform rule //:{platform}: {message}\n"
             )
         );
     }
@@ -1512,7 +1511,7 @@ fn extra_execution_platform_errors_follow_bazel() {
     // the private attribute by its native name (`$tool`).
     let text = rejected(&["//:none_reader"]);
     assert!(
-        text.contains("READ list []\nbazel-rs: WS/defs.bzl:38:29: 'None' value not allowed for List-type option 'extra_execution_platforms'. Please use '[]' instead if trying to set option to empty value.\nWS/BUILD.bazel:17:7: on dependency edge //:none_reader ("),
+        text.contains("READ list []\nWS/defs.bzl:38:29: 'None' value not allowed for List-type option 'extra_execution_platforms'. Please use '[]' instead if trying to set option to empty value.\nWS/BUILD.bazel:17:7: on dependency edge //:none_reader ("),
         "{text}"
     );
     assert!(
@@ -1529,9 +1528,7 @@ fn extra_execution_platform_errors_follow_bazel() {
     );
     let text = rejected(&["--extra_execution_platforms=//p:missing", "//:tool"]);
     assert!(
-        text.starts_with(
-            "bazel-rs: WS/BUILD.bazel:5:5: While resolving toolchains for target //:tool ("
-        ),
+        text.starts_with("WS/BUILD.bazel:5:5: While resolving toolchains for target //:tool ("),
         "{text}"
     );
     assert!(

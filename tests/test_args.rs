@@ -7,7 +7,7 @@
 //! Every row of tests/fixtures/test_args/reference_receipt.json (genuine
 //! Bazel 9.3.0, `--batch`, private output root; tests/fixtures/test_args/capture.py)
 //! runs natively here: `run` output and command line, the `test` output, and
-//! the located `in args attribute` errors (native framing `bazel-rs: `).
+//! the located `in args attribute` errors (an `ERROR: ` line each, B106).
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use serde_json::Value;
@@ -185,11 +185,10 @@ fn args_errors_are_attribute_errors_with_bazel_texts() {
         let output = ws.run(&["build", "--nobuild", target]);
         let stderr = text(&output.stderr).replace(&workspace, "<ws>");
         assert_eq!(output.status.code(), Some(1), "{target}: {stderr}");
-        // Native framing: the first located event after `bazel-rs: `, the
-        // others on their own lines.
+        // Genuine's framing (B106): an `ERROR: ` line per event.
         let errors = stderr
             .lines()
-            .map(|line| line.strip_prefix("bazel-rs: ").unwrap_or(line))
+            .map(|line| line.strip_prefix("ERROR: ").unwrap_or(line))
             .filter(|line| line.contains(" in args attribute of "))
             .collect::<Vec<_>>();
         let expected = row["errors"]

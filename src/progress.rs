@@ -358,6 +358,22 @@ pub fn build_failed() {
 /// (BuildSummaryStatsModule.buildComplete). Without the display only (the
 /// display prints its summary when it ends).
 pub fn failed_build_summary() {
+    failed_summary(merged());
+}
+
+/// [`failed_build_summary`]; `workspace_status`: Skymeld's execution phase
+/// ran the workspace status action whatever the build planned (every build
+/// with an execution phase; genuine 9.3.1 counts it when every requested
+/// target failed to load or analyze, tests/fixtures/fatal_console): counted
+/// as an internal process when nothing else completed (natively the status
+/// action is only planned with the targets that analyzed).
+fn failed_summary(workspace_status: bool) {
+    if !SUMMARY.load(Ordering::Relaxed) {
+        return;
+    }
+    if workspace_status && crate::spawn_stats::completed_actions() == 0 {
+        crate::spawn_stats::action_completed(&[]);
+    }
     if display() || !take_summary() {
         return;
     }
@@ -372,7 +388,30 @@ pub fn failed_build_summary() {
     }
 }
 
-/// An interactive-only `INFO: ` line, through the diagnostics stream
+/// The summary of a build that failed before it executed (B106: a target
+/// pattern phase or analysis failure without `--keep_going`, genuine 9.3.1
+/// capture tests/fixtures/fatal_console): `INFO: Elapsed time: …` and
+/// `INFO: N processes.` precede its `ERROR: Build did NOT complete
+/// successfully` whether or not the analysis reported. `workspace_status`:
+/// Skymeld's execution phase started beside the failed analysis and ran the
+/// workspace status action (WorkspaceStatusAction, every build with an
+/// execution phase): one internal process (`INFO: 1 process: 1 internal.`).
+/// Under the display the display prints the summary when it ends.
+pub fn failed_early_summary(workspace_status: bool) {
+    SUMMARY.store(true, Ordering::Relaxed);
+    failed_summary(workspace_status);
+}
+
+/// The analysis failed before it reported (B106): the plain lines' analysis
+/// line still due prints first, with Skymeld's empty line
+/// ([`plain::analysis_failed`]). Only with the plain lines on.
+pub fn analysis_failed() {
+    if plain::on() {
+        plain::analysis_failed();
+    }
+}
+
+/// An interactive-only `INFO: ` line, through the diagnostics stream/// An interactive-only `INFO: ` line, through the diagnostics stream
 /// (crate::snapshot::diag): ordered with what the process printed, never
 /// part of an analysis snapshot's window.
 fn info_line(text: &str) {

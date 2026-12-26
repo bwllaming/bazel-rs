@@ -1,0 +1,492 @@
+//! The console of a command whose target pattern phase or analysis failed
+//! without `--keep_going` (B106; genuine 9.3.1 capture
+//! tests/fixtures/fatal_console, docs/PROGRESS.md "Failed builds").
+//!
+//! Genuine reports such a failure through its events, then the command's
+//! closing lines: the loading phase's `WARNING: Target pattern parsing
+//! failed.` and `ERROR: Skipping 'P': MESSAGE`, or the analysis's root
+//! causes and SkyframeErrorProcessor's `Analysis of target 'L' failed; build
+//! aborted[: CAUSE]`, then BuildSummaryStatsModule's `INFO: N processes.`,
+//! `ERROR: Build did NOT complete successfully` and the command's tail.
+//! This module holds the text decisions; the CLI prints them.
+
+/// The events of a native error text, each printed as `ERROR: EVENT`
+/// ([`printed`]).
+///
+/// Native errors join several events with a newline (a missing package's
+/// lookup error and the edge that referenced it, a target's rule errors);
+/// genuine prints each as its own event. An event starts at a line located
+/// at a BUILD, `.bzl` or module file (`/w/pkg/BUILD.bazel:12:8: …`,
+/// `/w/pkg/BUILD.bazel: …`); every other line continues the event before it
+/// (a visibility error's lines, a traceback, a cycle). Each event is its
+/// text without the newline that separates it from the next one; the last
+/// keeps the error's trailing newlines (a select() error's message ends
+/// with one, which genuine prints as an empty line).
+pub fn events(error: &str) -> Vec<&str> {
+    let mut events = Vec::new();
+    let mut start = 0;
+    let mut offset = 0;
+    for line in error.split_inclusive('\n') {
+        if offset > start && starts_event(line) {
+            events.push(&error[start..offset - 1]);
+            start = offset;
+        }
+        offset += line.len();
+    }
+    events.push(&error[start..]);
+    events
+}
+
+/// An event as UiEventHandler prints it after its kind: the message, then
+/// a newline unless it ends with one (the line's text without its last
+/// newline).
+pub fn printed(event: &str) -> &str {
+    event.strip_suffix('\n').unwrap_or(event)
+}
+
+/// Whether `line` is located at a build file: an absolute path ending in a
+/// BUILD, `.bzl`, `.scl`, MODULE.bazel, REPO.bazel or WORKSPACE file, then
+/// `: ` or `:LINE[:COLUMN]: `.
+fn starts_event(line: &str) -> bool {
+    if !line.starts_with('/') {
+        return false;
+    }
+    let Some(colon) = line.find(':') else {
+        return false;
+    };
+    let path = &line[..colon];
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let build_file = matches!(
+        file,
+        "BUILD" | "BUILD.bazel" | "MODULE.bazel" | "REPO.bazel" | "WORKSPACE" | "WORKSPACE.bazel"
+    ) || file.ends_with(".bzl")
+        || file.ends_with(".scl");
+    if !build_file {
+        return false;
+    }
+    let mut rest = &line[colon..];
+    // `:LINE` and `:COLUMN`.
+    for _ in 0..2 {
+        let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            break;
+        }
+        rest = &rest[1 + digits..];
+    }
+    rest.starts_with(": ")
+}
+
+/// The label of the target whose own analysis reported `event` (located or
+/// not): RuleContext's `in [ATTR attribute of] KIND rule L: …`, a toolchain
+/// resolution's `While resolving toolchains for target L (C): …`, native's
+/// `analysis of L: …` (a rule implementation's Starlark error),
+/// ConfiguredTargetFunction's `Analysis of target 'L' (config: C) failed`,
+/// and the select() errors of L (`configurable attribute "A" in L doesn't
+/// match this configuration…`, `C is not a valid select() condition for
+/// L.`, `errors encountered resolving select() keys for L`).
+pub fn failing_target(event: &str) -> Option<&str> {
+    let message = unlocated(event);
+    let first_line = message.lines().next().unwrap_or("");
+    if let Some(rest) = message.strip_prefix("While resolving toolchains for target ") {
+        return rest.split_once(" (").map(|(label, _)| label);
+    }
+    if let Some(rest) = message.strip_prefix("analysis of ") {
+        return rest.split_once(": ").map(|(label, _)| label);
+    }
+    if let Some(rest) = message.strip_prefix("Analysis of target '")
+        && let Some((label, tail)) = rest.split_once("' (config: ")
+        && tail.ends_with(") failed")
+    {
+        return Some(label);
+    }
+    if let Some(label) = first_line.strip_prefix("errors encountered resolving select() keys for ")
+    {
+        return Some(label.trim_end());
+    }
+    if let Some(rest) = first_line.strip_prefix("configurable attribute \"")
+        && let Some((_, rest)) = rest.split_once("\" in ")
+    {
+        return rest.split_once(" doesn't match").map(|(label, _)| label);
+    }
+    if let Some((_, label)) = first_line.split_once(" is not a valid select() condition for ") {
+        return Some(label.trim_end().trim_end_matches('.'));
+    }
+    rule_error_target(event)
+}
+
+/// The label of the target whose RuleContext reported `event` (`in [ATTR
+/// attribute of] KIND rule L: …`, located or not).
+fn rule_error_target(event: &str) -> Option<&str> {
+    let rest = unlocated(event).strip_prefix("in ")?;
+    let first_line = rest.lines().next()?;
+    let words: Vec<&str> = first_line.split(' ').collect();
+    words.windows(2).find_map(|pair| match pair {
+        ["rule", label] if label.len() > 1 && label.ends_with(':') => {
+            Some(&label[..label.len() - 1])
+        }
+        _ => None,
+    })
+}
+
+/// `event` without its `LOCATION: ` prefix.
+pub fn unlocated(event: &str) -> &str {
+    if !starts_event(event) {
+        return event;
+    }
+    let colon = event.find(':').unwrap_or(0);
+    let mut rest = &event[colon..];
+    for _ in 0..2 {
+        let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            break;
+        }
+        rest = &rest[1 + digits..];
+    }
+    rest.strip_prefix(": ").unwrap_or(rest)
+}
+
+/// Whether the analysis error is a missing dependency (TargetUtils
+/// .formatMissingEdge: a dependency that is no target, or whose package
+/// does not load): a loading root cause, whose consumer's analysis fails
+/// with `Analysis failed` (genuine: `build aborted: Analysis failed`,
+/// `--keep_going`'s `Analysis failed` line and `there were loading phase
+/// errors`).
+pub fn missing_edge(error: &str) -> bool {
+    events(error).iter().any(|event| {
+        let message = unlocated(event);
+        (message.starts_with("no such target '") || message.starts_with("no such package '"))
+            && message.contains(" and referenced by '")
+            || message.starts_with("every rule of type ")
+                && message.contains(" implicitly depends upon the target '")
+    })
+}
+
+/// Whether the analysis error is a dependency cycle (genuine reports the
+/// cycle and aborts without a cause: `build aborted`).
+pub fn cycle(error: &str) -> bool {
+    error.contains("cycle in dependency graph:")
+}
+
+/// Whether `error` names where it happened: one of its events is located at
+/// a build file or names its target ([`failing_target`]: an analysis error
+/// of a target), or it is a missing dependency or SkyframeErrorProcessor's
+/// abort message. An analysis failure that is none of them (a top-level
+/// configuration's: a missing `--platforms` target) keeps native's report.
+pub fn names_a_target(error: &str) -> bool {
+    // A target platform that failed to resolve (PlatformLookupUtil's
+    // InvalidPlatformException, the loading exception of a missing one) is
+    // the top-level configuration's failure, whatever events precede it.
+    let last_line = error.trim_end().lines().last().unwrap_or("");
+    if !starts_event(last_line)
+        && (last_line.starts_with("com.google.devtools.build.lib.packages.")
+            || last_line
+                .ends_with(" was referenced as a platform, but does not provide PlatformInfo"))
+    {
+        return false;
+    }
+    events(error)
+        .iter()
+        .any(|event| starts_event(event) || failing_target(event).is_some())
+        || missing_edge(error)
+        || is_abort_message(error)
+}
+
+/// Whether `error` already is SkyframeErrorProcessor's abort message
+/// (`Analysis of target 'L' failed; build aborted: MESSAGE`; the engine
+/// words some failures so, an incompatible target among them).
+pub fn is_abort_message(error: &str) -> bool {
+    error.starts_with("Analysis of target '") && error.contains("' failed; build aborted")
+}
+
+/// SkyframeErrorProcessor's abort message for an analysis failure
+/// (ViewCreationFailedException: `Analysis of target 'L' failed; build
+/// aborted`, then `: CAUSE` when the cause has a message): `Analysis
+/// failed` when a dependency failed (the requested target's own
+/// ConfiguredValueCreationException wraps it) or is missing, nothing for
+/// the requested target's own error (its message was reported as an event
+/// already) or a cycle. `requested` are the requested labels as printed
+/// (Label.toString); the target named is the first one the error mentions,
+/// else the first one. None when the error carries the message already or
+/// nothing was requested.
+pub fn analysis_aborted(error: &str, requested: &[String]) -> Option<String> {
+    if is_abort_message(error) {
+        return None;
+    }
+    let label = requested
+        .iter()
+        .find(|label| mentions(error, label))
+        .or_else(|| requested.first())?;
+    // The failing target is the last event's that names one (a select()
+    // key's failure is reported by the config_setting, then as the
+    // requested target's own `errors encountered resolving select() keys`).
+    let owner = events(error)
+        .iter()
+        .rev()
+        .find_map(|event| failing_target(event));
+    let dependency =
+        !cycle(error) && (missing_edge(error) || owner.is_some_and(|failing| failing != label));
+    Some(format!(
+        "Analysis of target '{label}' failed; build aborted{}",
+        if dependency { ": Analysis failed" } else { "" }
+    ))
+}
+
+/// The requested labels as the abort message names them (Label.toString).
+pub fn label_texts(labels: &[crate::label::Label]) -> Vec<String> {
+    labels
+        .iter()
+        .map(crate::rule_declarations::canonical_form)
+        .collect()
+}
+
+/// ConfiguredTargetFunction (:479-503): a target whose creation reported
+/// rule errors (RuleContext's `in [ATTR attribute of] KIND rule L: …`
+/// events: a visibility error, a prerequisite's, a native rule factory's)
+/// fails with `Analysis of target 'L' (config: C) failed` at its location,
+/// printed as one more event (genuine 9.3.1 capture
+/// tests/fixtures/fatal_console, with and without `--keep_going`). `error`
+/// with that event appended when its first event is `label`'s own rule
+/// error (not a cycle, which genuine reports without it); `short_config`
+/// is the configuration's short id. Idempotent.
+pub fn with_configured_failure(
+    error: String,
+    label: &str,
+    location: Option<&str>,
+    short_config: &str,
+) -> String {
+    let first = events(&error).first().copied().unwrap_or("");
+    if rule_error_target(first) != Some(label) || cycle(&error) {
+        return error;
+    }
+    let line = format!("Analysis of target '{label}' (config: {short_config}) failed");
+    if error.contains(&line) {
+        return error;
+    }
+    match location {
+        Some(location) => format!("{error}\n{location}: {line}"),
+        None => format!("{error}\n{line}"),
+    }
+}
+
+/// `error` without its ConfiguredTargetFunction events
+/// ([`with_configured_failure`]): where Bazel wraps the
+/// ConfiguredValueCreationException instead of reporting it (a target
+/// platform's InvalidPlatformException).
+pub fn without_configured_failures(error: &str) -> String {
+    events(error)
+        .into_iter()
+        .filter(|event| {
+            let message = unlocated(event);
+            !(message.starts_with("Analysis of target '")
+                && message.contains("' (config: ")
+                && message.ends_with(") failed"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `text` names `label` (not as the prefix of a longer label).
+fn mentions(text: &str, label: &str) -> bool {
+    text.match_indices(label).any(|(index, _)| {
+        text[index + label.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || "_-./+@~".contains(next)))
+    })
+}
+
+/// The message of the build's failure detail (BuildFinished) for an
+/// analysis failure (ViewCreationFailedException's FailureDetail,
+/// SkyframeErrorProcessor.maybeContextualizeFailureDetail): the abort
+/// message `aborted` (without its `: Analysis failed`) and the root cause's
+/// own message: a rule error's `Analysis of target 'L' (config: C) failed`,
+/// a toolchain resolution's message, else the first event without its
+/// location; `… build aborted due to cycle` for a cycle. An error that is
+/// the abort message itself is its own detail.
+pub fn analysis_failure_detail(error: &str, aborted: Option<&str>) -> String {
+    let Some(aborted) = aborted else {
+        return error.to_owned();
+    };
+    let aborted = aborted.strip_suffix(": Analysis failed").unwrap_or(aborted);
+    if cycle(error) {
+        return format!("{aborted} due to cycle");
+    }
+    let events = events(error);
+    fn configured(message: &&str) -> bool {
+        message.starts_with("Analysis of target '") && message.ends_with(" failed")
+    }
+    // The requested target's own cause: its ConfiguredValueCreationException
+    // (a rule error), else its last own event (a select() key's failure);
+    // else another target's ConfiguredValueCreationException, else the
+    // first event (a missing dependency's lookup error).
+    let requested = aborted
+        .strip_prefix("Analysis of target '")
+        .and_then(|rest| rest.split_once("' failed"))
+        .map(|(label, _)| label);
+    let own: Vec<&str> = events
+        .iter()
+        .filter(|event| requested.is_some() && failing_target(event) == requested)
+        .map(|event| unlocated(event))
+        .collect();
+    let cause = own
+        .iter()
+        .find(|message| configured(message))
+        .or(own.last())
+        .copied()
+        .or_else(|| events.iter().map(|event| unlocated(event)).find(configured))
+        .or_else(|| events.first().map(|event| unlocated(event)))
+        .unwrap_or(error);
+    let cause = match cause.strip_prefix("While resolving toolchains for target ") {
+        Some(rest) => rest.split_once("): ").map_or(cause, |(_, message)| message),
+        None => cause,
+    };
+    format!("{aborted}: {cause}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VISIBILITY: &str = "/w/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:\n\
+        target '//sub:private' is not visible from\ntarget '//:invisible'\n\
+        Recommendation: modify the visibility declaration";
+
+    #[test]
+    fn events_split_at_located_lines() {
+        assert_eq!(events(VISIBILITY), vec![VISIBILITY]);
+        let missing = "/w/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by /w/sub/BUILD.bazel\n\
+            /w/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by /w/sub/BUILD.bazel and referenced by '//:dep'";
+        let split = events(missing);
+        assert_eq!(split.len(), 2);
+        assert!(split[0].starts_with("/w/sub/BUILD.bazel: no such target"));
+        assert!(split[1].starts_with("/w/BUILD.bazel:13:8: no such target"));
+        assert!(missing_edge(missing));
+        // A traceback's frames and a cycle's lines continue their event.
+        let traceback = "/w/BUILD.bazel:36:13: in r rule //:x: \nTraceback (most recent call last):\n\tFile \"/w/defs.bzl\", line 30, column 9, in _impl\n\t\tfail(\"x\")\nError in fail: x";
+        assert_eq!(events(traceback), vec![traceback]);
+        assert_eq!(
+            events("no such package 'x': gone\n - x"),
+            vec!["no such package 'x': gone\n - x"]
+        );
+        // A path that is no build file starts no event.
+        assert_eq!(events("a\n/w/out.txt: b").len(), 1);
+        // The last event keeps the trailing newlines, printed without one.
+        let select = "/w/BUILD:1:2: configurable attribute \"cmd\" in //:x doesn't match.\n\n";
+        assert_eq!(events(select), vec![select]);
+        assert_eq!(
+            printed(select),
+            "/w/BUILD:1:2: configurable attribute \"cmd\" in //:x doesn't match.\n"
+        );
+        assert_eq!(failing_target(select), Some("//:x"));
+        assert_eq!(
+            events("a\n\n/w/BUILD:1:2: b"),
+            vec!["a\n", "/w/BUILD:1:2: b"]
+        );
+    }
+
+    #[test]
+    fn failing_targets_and_abort_messages() {
+        assert_eq!(failing_target(VISIBILITY), Some("//:invisible"));
+        assert_eq!(
+            failing_target(
+                "/w/BUILD:22:9: in deps attribute of dep_rule rule //:d: rule '//:missing' does not exist"
+            ),
+            Some("//:d")
+        );
+        assert_eq!(
+            failing_target(
+                "/w/BUILD:79:16: While resolving toolchains for target //:t (1ea9503): No matching toolchains"
+            ),
+            Some("//:t")
+        );
+        assert_eq!(
+            failing_target("analysis of //:impl: Traceback (most recent call last):"),
+            Some("//:impl")
+        );
+        let requested = vec!["//:invisible".to_owned()];
+        assert_eq!(
+            analysis_aborted(VISIBILITY, &requested).as_deref(),
+            Some("Analysis of target '//:invisible' failed; build aborted")
+        );
+        // A dependency's own error.
+        let impl_fail = "/w/BUILD.bazel:36:13: in failing_rule rule //:impl_fail: \nTraceback";
+        assert_eq!(
+            analysis_aborted(impl_fail, &["//:impl_fail_test".to_owned()]).as_deref(),
+            Some("Analysis of target '//:impl_fail_test' failed; build aborted: Analysis failed")
+        );
+        let cycle_error = "/w/BUILD.bazel:62:8: in genrule rule //:a: cycle in dependency graph:\n.-> //:a (1)\n|   //:b (1)\n`-- //:a (1)";
+        assert_eq!(
+            analysis_aborted(cycle_error, &["//:a".to_owned()]).as_deref(),
+            Some("Analysis of target '//:a' failed; build aborted")
+        );
+        assert_eq!(
+            analysis_aborted(
+                "Analysis of target '//:i' failed; build aborted: Target //:i is incompatible",
+                &["//:i".to_owned()]
+            ),
+            None
+        );
+        // A select() key's failure: the requested target's own error.
+        let keys = "/w/c/BUILD:8:15: in flag_values attribute of config_setting rule //c:m: rule '//c:x' does not exist\n\
+            /w/c/BUILD:8:15: Analysis of target '//c:m' (config: 1ea9503) failed\n\
+            /w/c/BUILD:16:6: errors encountered resolving select() keys for //c:use";
+        assert_eq!(
+            analysis_aborted(keys, &["//c:use".to_owned()]).as_deref(),
+            Some("Analysis of target '//c:use' failed; build aborted")
+        );
+        assert_eq!(
+            analysis_failure_detail(
+                keys,
+                Some("Analysis of target '//c:use' failed; build aborted")
+            ),
+            "Analysis of target '//c:use' failed; build aborted: errors encountered resolving select() keys for //c:use"
+        );
+        assert!(names_a_target(keys));
+        assert!(!names_a_target(
+            "/w/e/BUILD:7:9: in constraint_values attribute of platform rule //e:dup: Duplicate\n\
+             Target //e:dup was referenced as a platform, but does not provide PlatformInfo"
+        ));
+        assert!(!names_a_target(
+            "com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//:p'"
+        ));
+        // A rule error gets its ConfiguredValueCreationException, once.
+        let with = with_configured_failure(
+            VISIBILITY.to_owned(),
+            "//:invisible",
+            Some("/w/BUILD.bazel:28:8"),
+            "1ea9503",
+        );
+        assert!(with.ends_with(
+            "\n/w/BUILD.bazel:28:8: Analysis of target '//:invisible' (config: 1ea9503) failed"
+        ));
+        assert_eq!(events(&with).len(), 2);
+        assert_eq!(
+            with_configured_failure(
+                with.clone(),
+                "//:invisible",
+                Some("/w/BUILD.bazel:28:8"),
+                "1ea9503"
+            ),
+            with
+        );
+        // Another target's error, a cycle: unchanged.
+        assert_eq!(
+            with_configured_failure(VISIBILITY.to_owned(), "//:other", None, "1ea9503"),
+            VISIBILITY
+        );
+        assert_eq!(
+            with_configured_failure(cycle_error.to_owned(), "//:a", None, "1ea9503"),
+            cycle_error
+        );
+        assert_eq!(
+            analysis_failure_detail(
+                &with,
+                Some("Analysis of target '//:invisible' failed; build aborted")
+            ),
+            "Analysis of target '//:invisible' failed; build aborted: Analysis of target '//:invisible' (config: 1ea9503) failed"
+        );
+        // `//:a` is not mentioned by `//:ab`.
+        assert!(!mentions("rule //:ab: x", "//:a"));
+        assert!(mentions("rule //:a: x", "//:a"));
+    }
+}

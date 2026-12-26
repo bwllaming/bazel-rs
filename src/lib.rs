@@ -84,6 +84,7 @@ mod extension_download;
 mod extension_io;
 pub mod extension_metadata;
 mod extension_speculation;
+pub mod failure_console;
 pub(crate) mod fast_hash;
 pub mod fd_budget;
 pub mod feature_flags;

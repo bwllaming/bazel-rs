@@ -351,7 +351,7 @@ fn relative_paths_rewrite_workspace_event_locations() {
     let absolute = f.run(&["build", "//:bad"]);
     rejected(
         &absolute,
-        &format!("bazel-rs: {workspace}/BUILD.bazel:1:10: in restricted_to attribute"),
+        &format!("ERROR: {workspace}/BUILD.bazel:1:10: in restricted_to attribute"),
     );
     f.file(
         "ws/.bazelrc",
@@ -360,7 +360,7 @@ fn relative_paths_rewrite_workspace_event_locations() {
     let relative = f.run(&["build", "//:bad"]);
     rejected(
         &relative,
-        "bazel-rs: BUILD.bazel:1:10: in restricted_to attribute",
+        "ERROR: BUILD.bazel:1:10: in restricted_to attribute",
     );
     assert!(!stderr(&relative).contains(&format!("{workspace}/BUILD.bazel")));
 }

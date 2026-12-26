@@ -593,6 +593,7 @@ fn run() -> Result<(), String> {
     if no_build {
         // No execution phase: Bazel's UI is not Skymeld's.
         bazel_rs::progress::set_no_execution_phase();
+        NO_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(config) = bazel_rs::progress::decide(&command, &ui_options, &terminal_environment)
         && let Err(error) = bazel_rs::progress::start(config)
@@ -1508,8 +1509,9 @@ fn run() -> Result<(), String> {
     engine.set_loading_phase_threads(loading_threads);
     // The extension groups the root module uses are prepared ahead of
     // their demand (crate::extension_speculation), overlapping the
-    // configuration and the pattern's loading; stopped with the command.
-    let _extension_speculation = repositories.start_extension_speculation(loading_threads);
+    // configuration and the pattern's loading; stopped with the command
+    // (also when it exits early, [`exit`]).
+    let _extension_speculation = ExtensionSpeculationScope::new(&repositories, loading_threads);
     // BuildRequest.getTopLevelArtifactContext (BuildRequest.java:412-421):
     // the requested output groups; a command that runs the tests it builds
     // keeps the `default` group for failure reporting (shouldRunTests).
@@ -1668,49 +1670,75 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if let Some(expression) = cquery_expression {
-        let graph = if let Some(budget) = cquery_root_budget {
-            use bazel_rs::engine::root_checkpoint::Outcome;
-            let loaded = engine.load_cquery_root_patterns(
-                &cquery_options.universe(&expression),
-                &relative_directory,
-            )?;
-            let result = engine.cquery_graph_loaded_with_checkpoint(
-                loaded,
-                budget,
-                &mut |current, cut| match cquery_session
-                    .as_mut()
-                    .map(|session| session.lookup_root(&current, cut))
-                    .transpose()?
-                    .flatten()
-                {
-                    Some(graph) => Ok(Outcome::AcceptedQuery(Box::new(graph))),
-                    None => Ok(Outcome::Continue(())),
-                },
-            )?;
-            match result {
-                Outcome::AcceptedQuery(graph) => {
-                    cquery_session = None;
-                    *graph
+        let computed = (|| -> Result<_, String> {
+            Ok(if let Some(budget) = cquery_root_budget {
+                use bazel_rs::engine::root_checkpoint::Outcome;
+                let loaded = engine.load_cquery_root_patterns(
+                    &cquery_options.universe(&expression),
+                    &relative_directory,
+                )?;
+                let result = engine.cquery_graph_loaded_with_checkpoint(
+                    loaded,
+                    budget,
+                    &mut |current, cut| match cquery_session
+                        .as_mut()
+                        .map(|session| session.lookup_root(&current, cut))
+                        .transpose()?
+                        .flatten()
+                    {
+                        Some(graph) => Ok(Outcome::AcceptedQuery(Box::new(graph))),
+                        None => Ok(Outcome::Continue(())),
+                    },
+                )?;
+                match result {
+                    Outcome::AcceptedQuery(graph) => {
+                        cquery_session = None;
+                        *graph
+                    }
+                    Outcome::Continue(graph) => graph,
                 }
-                Outcome::Continue(graph) => graph,
-            }
-        } else if cquery_current_loading {
-            let loaded = engine
-                .load_cquery_patterns(&cquery_options.universe(&expression), &relative_directory)?;
-            let hit = match &mut cquery_session {
-                Some(session) => session.lookup(loaded.current())?,
-                None => None,
-            };
-            match hit {
-                Some(graph) => {
-                    cquery_session = None;
-                    drop(loaded);
-                    graph
+            } else if cquery_current_loading {
+                let loaded = engine.load_cquery_patterns(
+                    &cquery_options.universe(&expression),
+                    &relative_directory,
+                )?;
+                let hit = match &mut cquery_session {
+                    Some(session) => session.lookup(loaded.current())?,
+                    None => None,
+                };
+                match hit {
+                    Some(graph) => {
+                        cquery_session = None;
+                        drop(loaded);
+                        graph
+                    }
+                    None => engine.cquery_graph_loaded(loaded)?,
                 }
-                None => engine.cquery_graph_loaded(loaded)?,
+            } else {
+                engine.cquery_graph(&cquery_options.universe(&expression), &relative_directory)?
+            })
+        })();
+        let graph = match computed {
+            Ok(graph) => graph,
+            Err(error) => {
+                // B106: genuine's loading or analysis failure
+                // (crate::failure_console); the snapshot session ends first.
+                let pattern = engine.take_failed_pattern();
+                let requested = engine.take_analysis_requested();
+                drop(cquery_session);
+                for warning in engine.take_warnings() {
+                    warn(&warning);
+                }
+                if pattern.is_some() {
+                    return fail_loading(EarlyTail::Cquery, error, pattern, snapshot);
+                }
+                if requested.is_empty() {
+                    return Err(error);
+                }
+                snapshot.failed(&error);
+                fail_analysis(EarlyTail::Cquery, &error, &requested, false)?;
+                return Err(error);
             }
-        } else {
-            engine.cquery_graph(&cquery_options.universe(&expression), &relative_directory)?
         };
         for warning in engine.take_warnings() {
             warn(&warning);
@@ -1908,7 +1936,19 @@ fn run() -> Result<(), String> {
     for warning in engine.take_warnings() {
         warn(&warning);
     }
-    let selected = selected?;
+    let selected = match selected {
+        Ok(selected) => selected,
+        Err(error) => {
+            // B106: genuine's loading failure (crate::failure_console).
+            let pattern = engine.take_failed_pattern();
+            let tail = if command == "run" {
+                EarlyTail::Run
+            } else {
+                EarlyTail::Build
+            };
+            return fail_loading(tail, error, pattern, snapshot);
+        }
+    };
     // Target-pattern loading succeeded: analysis or execution failures from
     // here on no longer block the lockfile write, like a Bazel command that
     // fails after loading (BazelLockFileModule.afterCommand still runs).
@@ -2323,6 +2363,8 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
     // Planning succeeded: a failure below is execution's, and the analysis
     // is saved anyway (crate::snapshot::Scope::execution_failed).
     let planned_ok = planned.request.is_ok();
+    let requested = planned.requested;
+    let input_failure = planned.input_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute(
             request,
@@ -2347,13 +2389,42 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
                 report_keep_going(result, executed.execute);
                 result.failed()
             });
-            (executed.summary, keep_going)
+            let mut summary = executed.summary;
+            // An incompatible target requested explicitly fails at its
+            // completion under Skymeld: BuildResultPrinter names it (genuine
+            // 9.3.1 capture tests/fixtures/fatal_console,
+            // `build_incompatible_kg`).
+            if executed.execute
+                && let Some(result) = &keep_going
+            {
+                for label in result.plan.incompatible.keys() {
+                    if !summary.failed_targets.contains(label) {
+                        summary.failed_targets.push(label.clone());
+                    }
+                }
+            }
+            (summary, keep_going)
         }
         Err(error) => {
             if planned_ok {
                 snapshot.execution_failed(&error);
             } else {
                 snapshot.failed(&error);
+            }
+            // B106: genuine's analysis failure, or its failed action for
+            // missing inputs (crate::failure_console).
+            if !planned_ok {
+                let tail = if run {
+                    EarlyTail::Run
+                } else {
+                    EarlyTail::Build
+                };
+                if let Some(failed) = &input_failure {
+                    fail_inputs(tail, &error, &requested, failed, &[], None)?;
+                } else {
+                    let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
+                    fail_analysis(tail, &error, &requested, execute)?;
+                }
             }
             return Err(error);
         }
@@ -2397,7 +2468,8 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
     if let Some(result) = keep_going {
         snapshot.execution_failed("the --keep_going build failed");
         bazel_rs::snapshot::hit::heal_after_failure(None);
-        if let Some(message) = keep_going_failure_detail(&result, pattern_failure) {
+        let detail = keep_going_failure_detail(&result, pattern_failure);
+        if let Some(message) = detail {
             eprintln!("ERROR: {message}");
         }
         bazel_rs::progress::failed_build_summary();
@@ -2409,8 +2481,12 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
         bazel_rs::digest_memo::finish();
         // An environmental failure of a strategy (a sandbox setup failure,
         // a worker spawn's IOException) is exit code 36 under --keep_going
-        // too.
-        exit(failure_exit_code());
+        // too. `build` reports the failure detail in BuildFinished (genuine
+        // 9.3.1 capture tests/fixtures/fatal_console; `run` and `test`
+        // report none).
+        let code = failure_exit_code();
+        let code = finish_reports(code, detail.filter(|_| !run));
+        exit(code);
     }
     snapshot.finish();
     // BuildView.createAnalysisFailureDetail (analysis/BuildView.java:760-776):
@@ -2423,7 +2499,10 @@ fn build_tail(planned: Planned, tail: BuildTail<'_>) -> Result<(), String> {
         }
         write_lockfile();
         bazel_rs::digest_memo::finish();
-        exit(1);
+        // `build` reports the failure detail in BuildFinished (genuine 9.3.1
+        // capture tests/fixtures/fatal_console, `build_*_kg`).
+        let code = finish_reports(1, (!run).then_some(message));
+        exit(code);
     }
     if fetch {
         write_lockfile();
@@ -2534,6 +2613,12 @@ struct Planned {
     /// A failed planning's top-level configuration (its mnemonic): the
     /// convenience symlinks point into it (BuildTool's finally block).
     failed_top: Option<String>,
+    /// A failed planning's requested labels (its `Analysis of target 'L'
+    /// failed; build aborted`, crate::failure_console).
+    requested: Vec<bazel_rs::label::Label>,
+    /// A failed planning failed on missing action inputs (an execution
+    /// failure, [`fail_inputs`]): the requested targets it fails.
+    input_failure: Option<Vec<bazel_rs::label::Label>>,
 }
 
 /// Update the convenience symlinks once planning configured the top-level
@@ -2567,6 +2652,7 @@ fn plan_request(
     spec: bazel_rs::engine::RequestSpec<'_>,
     snapshot: &mut bazel_rs::snapshot::Scope,
 ) -> Planned {
+    let spec_build = spec.build;
     let request = engine.plan_request(spec);
     snapshot.end_window();
     let request = request.and_then(bazel_rs::snapshot::codec::hand_over);
@@ -2580,6 +2666,16 @@ fn plan_request(
         errors: engine.take_errors(),
     });
     let failed_top = request.is_err().then(|| engine.top_mnemonic());
+    let requested = if request.is_err() {
+        spec_build.to_vec()
+    } else {
+        Vec::new()
+    };
+    let input_failure = if request.is_err() {
+        engine.take_input_failure()
+    } else {
+        None
+    };
     let failed_skipped = if request.is_err() {
         let (skipped, plan) = engine.failed_compatibility_results();
         bazel_rs::bep::failed_compatibility(plan);
@@ -2617,6 +2713,8 @@ fn plan_request(
         status,
         failed_skipped,
         failed_top,
+        requested,
+        input_failure,
     }
 }
 
@@ -3268,6 +3366,8 @@ fn incremental_finish(
         request: Ok(request),
         failed_skipped: Vec::new(),
         failed_top: None,
+        requested: Vec::new(),
+        input_failure: None,
     })
 }
 
@@ -3370,6 +3470,8 @@ fn planned_hit(
     Planned {
         failed_skipped: Vec::new(),
         failed_top: None,
+        requested: Vec::new(),
+        input_failure: None,
         diagnostics: printed_warnings(request.take_diagnostics()),
         status: bazel_rs::request::StatusSource::Planned(hit.status),
         request: Ok(request),
@@ -3416,7 +3518,7 @@ fn report_diagnostics(diagnostics: bazel_rs::request::Diagnostics) {
         warn(&warning);
     }
     for error in diagnostics.errors {
-        eprintln!("ERROR: {error}");
+        eprint_error_events(&error);
         bazel_rs::observed_fs::taint_after_window(bazel_rs::observed_fs::Taint::Errors, || {
             format!("analysis error: {error}")
         });
@@ -3431,7 +3533,7 @@ fn report_keep_going_errors(request: &Result<bazel_rs::request::PlannedRequest, 
         && let Some(plan) = &request.keep_going
     {
         for error in &plan.errors {
-            eprintln!("ERROR: {}", located(error));
+            eprint_error_events(&located(error));
         }
     }
 }
@@ -3444,7 +3546,7 @@ fn report_keep_going_errors(request: &Result<bazel_rs::request::PlannedRequest, 
 /// for only N of M top-level targets` (:440-448).
 fn report_keep_going(result: &bazel_rs::request::KeepGoingResult, execute: bool) {
     for error in &result.plan.input_errors {
-        eprintln!("ERROR: {}", located(error));
+        eprint_error_events(&located(error));
     }
     for (id, error) in &result.actions {
         // An action failure printed when it happened (crate::action_console).
@@ -3491,6 +3593,16 @@ fn keep_going_failure_detail(
         None
     } else if pattern_failure.is_some() {
         pattern_failure
+    } else if result
+        .plan
+        .errors
+        .iter()
+        .any(|error| bazel_rs::failure_console::missing_edge(error))
+    {
+        // A missing dependency is a loading error of the analysis
+        // (SkyframeAnalysisResult.hasLoadingError; genuine 9.3.1:
+        // tests/fixtures/fatal_console `build_dep_other_pkg_kg`).
+        Some("command succeeded, but there were loading phase errors")
     } else if !result.plan.failed.is_empty() {
         Some("command succeeded, but not all targets were analyzed")
     } else {
@@ -3814,7 +3926,28 @@ fn run_target(context: RunContext<'_>) -> Result<(), String> {
         // TARGET_NOT_EXECUTABLE: exit 2 (under --keep_going once the build
         // succeeded; a failed build exits 1).
         if !tail.test.keep_going {
-            return Err(bazel_rs::exit_code::command_line(error));
+            // validateTargets fails the build before its analysis (B106,
+            // genuine 9.3.1 capture tests/fixtures/fatal_console): the
+            // error, the summary, `Build did NOT complete successfully`, the
+            // bar and `Build failed. Not running target`.
+            let error = bazel_rs::exit_code::command_line(error);
+            if bazel_rs::exit_code::native_limitation(&error) {
+                return Err(error);
+            }
+            tail.snapshot.failed(&error);
+            eprintln!("ERROR: {error}");
+            bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
+                kind: bazel_rs::bep::EarlyKind::Unrunnable,
+                pattern_description: None,
+                failed: bazel_rs::failure_console::label_texts(&labels),
+            });
+            bazel_rs::progress::failed_early_summary(false);
+            build_did_not_complete();
+            eprintln!("ERROR: Build failed. Not running target");
+            write_lockfile();
+            bazel_rs::digest_memo::finish();
+            let code = finish_reports(failure_exit_code(), None);
+            exit(code);
         }
         warn(&format!("{error}. Will continue anyway"));
         // A failing command: never saved as the snapshot of this `run`.
@@ -3841,7 +3974,19 @@ fn run_target(context: RunContext<'_>) -> Result<(), String> {
                 run: true,
             },
         )?;
-        return Err(bazel_rs::exit_code::command_line(error));
+        // The build succeeded: its summary (and completion bar) print, then
+        // RunCommand's validation fails the command (genuine 9.3.1 capture
+        // tests/fixtures/fatal_console, `run_not_executable_kg`).
+        let error = bazel_rs::exit_code::command_line(error);
+        if bazel_rs::exit_code::native_limitation(&error) {
+            return Err(error);
+        }
+        write_lockfile();
+        bazel_rs::digest_memo::finish();
+        bazel_rs::progress::finish(0);
+        eprintln!("ERROR: {error}");
+        let code = finish_reports(failure_exit_code(), None);
+        exit(code);
     }
     let label = &labels[0];
     // RunCommand.runBuild (:394-432): a LabelRunUnder's target is built
@@ -3921,6 +4066,8 @@ fn run_tail(
     report_keep_going_errors(&planned.request);
     update_convenience_symlinks(&planned);
     let planned_ok = planned.request.is_ok();
+    let requested = planned.requested;
+    let input_failure = planned.input_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute(
             request,
@@ -3945,6 +4092,18 @@ fn run_tail(
         Ok(_) => snapshot.finish(),
         Err(error) if planned_ok => snapshot.execution_failed(error),
         Err(error) => snapshot.failed(error),
+    }
+    // B106: genuine's analysis failure, or its failed action for missing
+    // inputs (crate::failure_console).
+    if let Err(error) = &result
+        && !planned_ok
+    {
+        if let Some(failed) = &input_failure {
+            fail_inputs(EarlyTail::Run, error, &requested, failed, &[], None)?;
+        } else {
+            let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
+            fail_analysis(EarlyTail::Run, error, &requested, execute)?;
+        }
     }
     let bazel_rs::request::Executed {
         summary,
@@ -4242,7 +4401,14 @@ fn test_targets(context: TestContext<'_>) -> Result<(), String> {
     for warning in engine.take_warnings() {
         warn(&warning);
     }
-    let selected = selected?;
+    let selected = match selected {
+        Ok(selected) => selected,
+        // B106: genuine's loading failure (crate::failure_console).
+        Err(error) => {
+            let pattern = engine.take_failed_pattern();
+            return fail_loading(EarlyTail::Test, error, pattern, tail.snapshot);
+        }
+    };
     // Test-target loading succeeded: the lockfile write is allowed.
     lockfile_gate.open();
     report_target_pattern_phase(&selected);
@@ -4415,6 +4581,8 @@ fn test_tail(
     report_keep_going_errors(&planned.request);
     update_convenience_symlinks(&planned);
     let planned_ok = planned.request.is_ok();
+    let requested = planned.requested;
+    let input_failure = planned.input_failure;
     let result = planned.request.and_then(|request| {
         bazel_rs::request::execute_with_tests(
             request,
@@ -4468,6 +4636,28 @@ fn test_tail(
     } = match result {
         Ok(executed) => executed,
         Err(error) => {
+            // B106: genuine's analysis failure (no test summary: `No test
+            // targets were found` / `Couldn't start the build`), or its
+            // failed action for missing inputs (the tests FAILED TO BUILD);
+            // a failure that skipped tests keeps their summary below.
+            if !planned_ok
+                && skipped.is_empty()
+                && !error.starts_with(bazel_rs::project_files::LOADING_FAILURE)
+            {
+                if let Some(failed) = &input_failure {
+                    fail_inputs(
+                        EarlyTail::Test,
+                        &error,
+                        &requested,
+                        failed,
+                        &test_labels,
+                        Some(options),
+                    )?;
+                } else {
+                    let execute = !NO_BUILD.load(std::sync::atomic::Ordering::Relaxed);
+                    fail_analysis(EarlyTail::Test, &error, &requested, execute)?;
+                }
+            }
             let tests = if !planned_ok
                 && (!skipped.is_empty()
                     || error.contains(
@@ -6674,6 +6864,302 @@ fn build_did_not_complete() {
     bazel_rs::progress::build_failed();
 }
 
+/// The commands whose target pattern phase or analysis failure ends like
+/// genuine's (B106, crate::failure_console): what follows their `ERROR:
+/// Build did NOT complete successfully`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EarlyTail {
+    Build,
+    /// TestCommand: `Couldn't start the build. Unable to run tests` without
+    /// successful targets (a loading failure, `--nobuild`), else `No test
+    /// targets were found, yet testing was requested`.
+    Test,
+    /// RunCommand.runBuild: `Build failed. Not running target`.
+    Run,
+    /// CqueryCommand: nothing more, no execution phase.
+    Cquery,
+}
+
+/// Whether a failure before execution takes genuine's console (B106) rather
+/// than native's fatal `bazel-rs: <error>` report (docs/BAZELRC.md): not a
+/// native limitation, an internal error or a host budget, nor a failure
+/// whose own exit path main knows (a recorded exit code, the main
+/// repository mapping, module resolution, `fetch TARGET...`, an action
+/// failure already reported).
+fn genuine_failure(error: &str) -> bool {
+    !(bazel_rs::exit_code::native_limitation(error)
+        || error.contains("internal error")
+        || error.contains("limit exceeded")
+        || error.contains("not analyzed by the native profile")
+        // The explicit-module profile's own limits.
+        || error.contains("--experimental-builtin-modules=false")
+        || bazel_rs::exit_code::recorded().is_some()
+        || bazel_rs::exit_code::main_repository_mapping_failure(error).is_some()
+        || bazel_rs::exit_code::module_failure(
+            error,
+            MOD_COMMAND.load(std::sync::atomic::Ordering::Relaxed),
+        )
+        .is_some()
+        || FETCH_TARGETS.load(std::sync::atomic::Ordering::Relaxed)
+        || bazel_rs::action_console::is_reported(error))
+}
+
+/// What main does with `run`'s error before reporting it, for a failure
+/// reported and ended inside `run` (B106): a snapshot verify session the
+/// failure abandoned is a mismatch (crate::snapshot::verify, exit 70 when
+/// strict), and the module timings aid reports.
+fn before_early_report(error: &str) {
+    bazel_rs::snapshot::verify::exit_if_abandoned(Some(error));
+    bazel_rs::loading::module_timings::report();
+}
+
+/// Print `text` as genuine's ERROR events (crate::failure_console::events:
+/// one `ERROR: ` per event of a native error text).
+fn eprint_error_events(text: &str) {
+    for event in bazel_rs::failure_console::events(text) {
+        eprintln!("ERROR: {}", bazel_rs::failure_console::printed(event));
+    }
+}
+
+/// The target pattern phase failed without `--keep_going` (B106; genuine:
+/// TargetPatternPhaseFunction's events, then BuildTool's
+/// TargetParsingException): `WARNING: Target pattern parsing failed.`,
+/// `ERROR: Skipping 'P': MESSAGE`, `ERROR: MESSAGE`, the summary (`INFO: 0
+/// processes.`), `ERROR: Build did NOT complete successfully` and the
+/// command's tail; exit 1. `test` reports a pattern that failed to expand
+/// without the warning (its determineTests leaves TargetPatternPhaseFunction
+/// unfinished: genuine's captures print the `Skipping` line in three of
+/// five cases, the warning in none), one that does not parse with it.
+/// Nothing is saved (the snapshot scope fails). `Err` (the error) when the
+/// failure keeps native's fatal report ([`genuine_failure`]). `pattern`:
+/// the failed pattern, and whether it did not parse.
+fn fail_loading(
+    tail: EarlyTail,
+    error: String,
+    pattern: Option<(String, bool)>,
+    snapshot: bazel_rs::snapshot::Scope,
+) -> Result<(), String> {
+    if !genuine_failure(&error) {
+        return Err(error);
+    }
+    snapshot.failed(&error);
+    before_early_report(&error);
+    let shown = located(&error).into_owned();
+    let parse = pattern.as_ref().is_some_and(|(_, parse)| *parse);
+    let warned = tail != EarlyTail::Test || parse;
+    // A package's error events come first (genuine reports them as the
+    // package loads, before the pattern phase's warning); the pattern's
+    // message is the last event.
+    let events = bazel_rs::failure_console::events(&shown);
+    let (message, earlier) = events.split_last().expect("an error has an event");
+    for event in earlier {
+        eprintln!("ERROR: {}", bazel_rs::failure_console::printed(event));
+    }
+    let message = bazel_rs::failure_console::printed(message);
+    if warned {
+        warn("Target pattern parsing failed.");
+    }
+    if let Some((pattern, _)) = &pattern {
+        eprintln!("ERROR: Skipping '{pattern}': {message}");
+    }
+    eprintln!("ERROR: {message}");
+    // The failure detail of TargetParsingException: the message without
+    // BuildFileContainsErrorsException's `error loading package 'P': `.
+    let detail = match error.strip_prefix("error loading package '") {
+        Some(rest) => rest
+            .split_once("': ")
+            .map_or(error.as_str(), |(_, message)| message),
+        None => error.as_str(),
+    };
+    bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
+        kind: bazel_rs::bep::EarlyKind::Loading {
+            reported: pattern.is_some(),
+            parse,
+        },
+        pattern_description: Some(error.clone()),
+        failed: Vec::new(),
+    });
+    finish_early(tail, false, false, Some(detail))
+}
+
+/// The analysis failed without `--keep_going` (B106; genuine: the root
+/// causes' events, then SkyframeErrorProcessor's ViewCreationFailedException,
+/// `Analysis of target 'L' failed; build aborted[: CAUSE]`): Skymeld's empty
+/// progress line, the events, the abort message, the summary (`INFO: 1
+/// process: 1 internal.` with an execution phase: the workspace status
+/// action ran beside the analysis; else `INFO: 0 processes.`), `ERROR: Build
+/// did NOT complete successfully` and the command's tail; exit 1. An
+/// incompatible target requested under Skymeld is reported as a target that
+/// failed to build first; without an execution phase as its own message.
+/// `Err` (the error) when the failure keeps native's fatal report
+/// ([`genuine_failure`]).
+fn fail_analysis(
+    tail: EarlyTail,
+    error: &str,
+    requested: &[bazel_rs::label::Label],
+    execute: bool,
+) -> Result<(), String> {
+    // A failure that names no target (a top-level configuration's: a
+    // missing `--platforms` target, genuine's InvalidConfigurationException,
+    // exit 2) keeps native's report.
+    if !genuine_failure(error) || !bazel_rs::failure_console::names_a_target(error) {
+        return Err(error.to_owned());
+    }
+    bazel_rs::snapshot::hit::heal_after_failure(Some(error));
+    before_early_report(error);
+    let merged = execute && tail != EarlyTail::Cquery;
+    if merged {
+        bazel_rs::progress::analysis_failed();
+    }
+    let labels = bazel_rs::failure_console::label_texts(requested);
+    let incompatible = bazel_rs::failure_console::is_abort_message(error)
+        && error.contains(" is incompatible and cannot be built, but was explicitly requested.");
+    // Without Skymeld the incompatible target's own error is reported
+    // (genuine `build --nobuild`), its target configured.
+    let unwrapped = if incompatible && !merged {
+        error
+            .split_once("' failed; build aborted: ")
+            .map_or(error, |(_, message)| message)
+    } else {
+        error
+    };
+    let shown = located(unwrapped).into_owned();
+    if incompatible && merged {
+        bazel_rs::build_results::print_failed(requested);
+    }
+    let aborted = if incompatible && !merged {
+        None
+    } else {
+        bazel_rs::failure_console::analysis_aborted(&shown, &labels)
+    };
+    eprint_error_events(&shown);
+    if let Some(aborted) = &aborted {
+        eprintln!("ERROR: {aborted}");
+    }
+    let detail = bazel_rs::failure_console::analysis_failure_detail(unwrapped, aborted.as_deref());
+    bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
+        kind: bazel_rs::bep::EarlyKind::Analysis,
+        pattern_description: None,
+        failed: if incompatible && !merged {
+            Vec::new()
+        } else {
+            labels
+        },
+    });
+    finish_early(tail, true, execute, Some(&detail))
+}
+
+/// A build without `--keep_going` whose actions' inputs are missing (B106;
+/// genuine: the failing action's events when it would run,
+/// `ActionExecutionFunction`): Skymeld's empty progress line, the events,
+/// `Target L failed to build` for the requested targets with the
+/// `--verbose_failures` hint (BuildResultPrinter: none past the
+/// `--show_result` budget), BuildFailedException's `LOCATION DESCRIPTION
+/// failed: N input file(s) do not exist`, the summary (the workspace status
+/// action), `ERROR: Build did NOT complete successfully` and the command's
+/// tail (`test`: the tests among the `failed` targets FAILED TO BUILD, the
+/// others NO STATUS: genuine capture test_missing_src_two); exit 1.
+fn fail_inputs(
+    tail: EarlyTail,
+    error: &str,
+    requested: &[bazel_rs::label::Label],
+    failed: &[bazel_rs::label::Label],
+    tests: &[bazel_rs::label::Label],
+    test_options: Option<&bazel_rs::test_command::TestOptions>,
+) -> Result<(), String> {
+    if !genuine_failure(error) {
+        return Err(error.to_owned());
+    }
+    bazel_rs::snapshot::hit::heal_after_failure(Some(error));
+    before_early_report(error);
+    bazel_rs::progress::analysis_failed();
+    let shown = located(error).into_owned();
+    eprint_error_events(&shown);
+    bazel_rs::build_results::print_failed(requested);
+    bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
+        kind: bazel_rs::bep::EarlyKind::Inputs,
+        pattern_description: None,
+        failed: bazel_rs::failure_console::label_texts(requested),
+    });
+    // BuildFailedException's message: the last event, its location
+    // followed by a space (ActionExecutionException.getMessage).
+    if let Some(last) = bazel_rs::failure_console::events(&shown).last() {
+        let message = bazel_rs::failure_console::unlocated(last);
+        match last
+            .strip_suffix(message)
+            .and_then(|head| head.strip_suffix(": "))
+        {
+            Some(location) if !location.is_empty() => eprintln!("ERROR: {location} {message}"),
+            _ => eprintln!("ERROR: {message}"),
+        }
+    }
+    bazel_rs::progress::failed_early_summary(true);
+    build_did_not_complete();
+    if tail == EarlyTail::Run {
+        eprintln!("ERROR: Build failed. Not running target");
+    }
+    if let (EarlyTail::Test, Some(options)) = (tail, test_options) {
+        use bazel_rs::test_command::{TestStatus, TestSummary, TestTimeout, summary_text};
+        let summaries: Vec<TestSummary> = tests
+            .iter()
+            .map(|label| {
+                let mut summary =
+                    TestSummary::aggregate(&label_print(label), TestTimeout::Moderate, &[], false);
+                summary.status = if failed.contains(label) {
+                    TestStatus::FailedToBuild
+                } else {
+                    TestStatus::NoStatus
+                };
+                summary
+            })
+            .collect();
+        if !summaries.is_empty() {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(summary_text(&summaries, 0, options).as_bytes());
+            let _ = stdout.flush();
+        }
+    }
+    write_lockfile();
+    bazel_rs::digest_memo::finish();
+    let code = failure_exit_code();
+    let first = bazel_rs::failure_console::events(error)
+        .first()
+        .map(|event| bazel_rs::failure_console::unlocated(event).to_owned());
+    let detail = first.as_deref().map(|message| {
+        message
+            .split_once(" failed: ")
+            .map_or(message, |(_, cause)| cause)
+    });
+    let code = finish_reports(code, (tail == EarlyTail::Build).then_some(detail).flatten());
+    exit(code)
+}
+
+/// The end of a command that failed before it executed (B106): the summary
+/// (`analysis` with an execution phase ran the workspace status action),
+/// `ERROR: Build did NOT complete successfully` (with the completion bar),
+/// the command's tail, the build event files (BuildFinished's failure
+/// detail `detail` for `build`; genuine's `test` and `run` report none),
+/// exit 1 (or a remote or sandbox failure's code).
+fn finish_early(tail: EarlyTail, analysis: bool, execute: bool, detail: Option<&str>) -> ! {
+    bazel_rs::progress::failed_early_summary(analysis && execute && tail != EarlyTail::Cquery);
+    build_did_not_complete();
+    match tail {
+        EarlyTail::Test if analysis && execute => {
+            eprintln!("ERROR: No test targets were found, yet testing was requested");
+        }
+        EarlyTail::Test => eprintln!("ERROR: Couldn't start the build. Unable to run tests"),
+        EarlyTail::Run => eprintln!("ERROR: Build failed. Not running target"),
+        EarlyTail::Build | EarlyTail::Cquery => {}
+    }
+    write_lockfile();
+    bazel_rs::digest_memo::finish();
+    let code = failure_exit_code();
+    let detail = detail.filter(|_| matches!(tail, EarlyTail::Build | EarlyTail::Cquery));
+    let code = finish_reports(code, detail);
+    exit(code)
+}
+
 /// A WARNING event (informational: dropped under `--quiet`, crate::ui).
 fn warn(warning: &str) {
     bazel_rs::note!("WARNING: {}", located(warning));
@@ -6742,6 +7228,10 @@ enum FetchMode {
 /// fetching only; a failure is `Fetching some target dependencies failed
 /// with errors: ...`, exit 2).
 static FETCH_TARGETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This command has no execution phase (`--nobuild`): a failed analysis
+/// ends without Skymeld's workspace status action (B106, [`fail_analysis`]).
+static NO_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// This command is `mod` (a module resolution failure exits 37,
 /// crate::exit_code::module_failure).
@@ -7342,6 +7832,40 @@ fn finish_root_warming() {
     drop(scope);
 }
 
+/// The command's extension speculations
+/// ([`bazel_rs::repository::RepositorySet::start_extension_speculation`]):
+/// stopped when `run` returns or the command exits from inside it
+/// ([`exit`]), as the root warming.
+static EXTENSION_SPECULATION: std::sync::Mutex<
+    Option<bazel_rs::repository::ExtensionSpeculationGuard>,
+> = std::sync::Mutex::new(None);
+
+struct ExtensionSpeculationScope;
+
+impl ExtensionSpeculationScope {
+    fn new(repositories: &bazel_rs::repository::RepositorySet, width: usize) -> Self {
+        *EXTENSION_SPECULATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(repositories.start_extension_speculation(width));
+        Self
+    }
+}
+
+impl Drop for ExtensionSpeculationScope {
+    fn drop(&mut self) {
+        finish_extension_speculation();
+    }
+}
+
+fn finish_extension_speculation() {
+    let guard = EXTENSION_SPECULATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    drop(guard);
+}
+
 fn main() {
     // The process-wrapper (crate::process_wrapper): the executor starts this
     // binary with the hidden `__process-wrapper` subcommand where Bazel
@@ -7552,6 +8076,7 @@ fn failure_exit_code() -> i32 {
 /// Exit with `code`, ending the progress display first (its summary, and
 /// whatever is still in its pipe).
 fn exit(code: i32) -> ! {
+    finish_extension_speculation();
     finish_root_warming();
     bazel_rs::worker::shutdown();
     bazel_rs::progress::finish(code);

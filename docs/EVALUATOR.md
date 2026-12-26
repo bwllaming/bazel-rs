@@ -3472,8 +3472,8 @@ boards, the default prepares) beside its exact runs: a success's stdout
 the same, its stderr the same once canonicalized (`canonical`: the
 `DEBUG:`/`WARNING:` events, with their continuation lines, as a sorted
 multiset; every other line in order); a failure's error the walk's or one
-of the walk's `--keep_going` errors (`bazel-rs: <error>` is
-`ERROR: <error>` there). `the_genuine_order_fails_fast_on_the_first_confirmed_error`:
+of the walk's `--keep_going` errors (both print `ERROR: <error>`,
+docs/PROGRESS.md "Failed builds"). `the_genuine_order_fails_fast_on_the_first_confirmed_error`:
 a first entry still computing, a failing 21st: the error is the walk's,
 the first target never prints, `failed_fast=1`, `at_turn=0` (also with
 the classification jitter); with a second failure the error is in the

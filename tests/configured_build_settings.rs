@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 include!("support/explicit_modules.rs");
+include!("support/console.rs");
 include!("support/exit_codes.rs");
 
 struct Fixture(tempfile::TempDir);
@@ -125,13 +126,9 @@ fn errors(output: &Output) -> String {
         .filter(|line| !line.starts_with("bazel-rs: memory limit defaulted to "))
         .collect::<Vec<_>>()
         .join("\n");
-    if stderr.is_empty() {
-        stderr
-    } else {
-        stderr
-            + "
-"
-    }
+    // The failure's error text (B106: genuine's console frames it,
+    // tests/fatal_console.rs).
+    failure_report(&stderr)
 }
 
 const DEFS: &str = r#"
@@ -452,7 +449,7 @@ config_setting(name = "both", values = {"no_such_option": "1"}, flag_values = {"
         assert_eq!(
             f.rejected(&[&format!("//c:use_{target}")]),
             format!(
-                "bazel-rs: {expected}\n{build}:16:6: errors encountered resolving select() keys for //c:use_{target}\n"
+                "{expected}\n{build}:16:6: errors encountered resolving select() keys for //c:use_{target}\n"
             ),
             "{target}"
         );
@@ -552,13 +549,13 @@ fn alias_visibility_and_testonly_follow_the_prerequisite_validator() {
     assert_eq!(
         f.rejected(&["//:use_private_alias"]),
         format!(
-            "bazel-rs: {root}/BUILD.bazel:2:5: in show rule //:use_private_alias: Visibility error:\nalias '//p:private_alias' referring to target '//p:private' is not visible from\ntarget '//:use_private_alias'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
+            "{root}/BUILD.bazel:2:5: in show rule //:use_private_alias: Visibility error:\nalias '//p:private_alias' referring to target '//p:private' is not visible from\ntarget '//:use_private_alias'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
         )
     );
     assert_eq!(
         f.rejected(&["//:use_chain"]),
         format!(
-            "bazel-rs: {root}/BUILD.bazel:6:5: in show rule //:use_chain: Visibility error:\nalias '//p:chain_to_private' referring to target '//p:private' through '//p:private_alias' is not visible from\ntarget '//:use_chain'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
+            "{root}/BUILD.bazel:6:5: in show rule //:use_chain: Visibility error:\nalias '//p:chain_to_private' referring to target '//p:private' through '//p:private_alias' is not visible from\ntarget '//:use_chain'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
         )
     );
     // A public alias re-exports a private target of its own package.
@@ -570,7 +567,7 @@ fn alias_visibility_and_testonly_follow_the_prerequisite_validator() {
     assert_eq!(
         f.rejected(&["//:use_leaky"]),
         format!(
-            "bazel-rs: {root}/p/BUILD.bazel:6:6: in alias rule //p:leaky: Visibility error:\ntarget '//q:hidden' is not visible from\ntarget '//p:leaky'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
+            "{root}/p/BUILD.bazel:6:6: in alias rule //p:leaky: Visibility error:\ntarget '//q:hidden' is not visible from\ntarget '//p:leaky'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
         )
     );
     // testonly is checked between the consumer and the alias's actual
@@ -578,7 +575,7 @@ fn alias_visibility_and_testonly_follow_the_prerequisite_validator() {
     assert_eq!(
         f.rejected(&["//:use_testonly"]),
         format!(
-            "bazel-rs: {root}/BUILD.bazel:5:5: in show rule //:use_testonly: non-test target '//:use_testonly' depends on testonly alias '//p:to_testonly' referring to target '//p:helper' and doesn't have testonly attribute set\n"
+            "{root}/BUILD.bazel:5:5: in show rule //:use_testonly: non-test target '//:use_testonly' depends on testonly alias '//p:to_testonly' referring to target '//p:helper' and doesn't have testonly attribute set\n"
         )
     );
     let alias = f.run("build", &["//p:to_testonly"]);
@@ -649,7 +646,7 @@ show(name = "pick_both", mode = select({":lf_both": "both", "//conditions:defaul
     assert_eq!(
         f.rejected(&["//:pick_both"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:10:15: in flag_values attribute of config_setting rule //:lf_both: flag '//:fg' referenced multiple times as ['//:lf', '//:ls']\n{ws}/BUILD.bazel:16:5: errors encountered resolving select() keys for //:pick_both\n",
+            "{ws}/BUILD.bazel:10:15: in flag_values attribute of config_setting rule //:lf_both: flag '//:fg' referenced multiple times as ['//:lf', '//:ls']\n{ws}/BUILD.bazel:16:5: errors encountered resolving select() keys for //:pick_both\n",
             ws = f.path().display()
         )
     );
@@ -734,7 +731,7 @@ fn conditions_through_aliases_validate_the_config_setting() {
     assert_eq!(
         f.rejected(&["//:restricted"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:2:5: in show rule //:restricted: Visibility error:\ntarget '//a:restricted' is not visible from\ntarget '//:restricted'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
+            "{ws}/BUILD.bazel:2:5: in show rule //:restricted: Visibility error:\ntarget '//a:restricted' is not visible from\ntarget '//:restricted'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility\n"
         )
     );
     assert_eq!(f.built(&["//:private_alias"]), "mode=off\n");
@@ -742,7 +739,7 @@ fn conditions_through_aliases_validate_the_config_setting() {
     // The invalid-condition message names the alias's actual
     // (ConfigConditionsProducer.java:156-165, getTargetLabel).
     assert!(f.rejected(&["//:fg_key"]).starts_with(&format!(
-        "bazel-rs: {ws}/BUILD.bazel:4:5: //a:fg is not a valid select() condition for //:fg_key.\n"
+        "{ws}/BUILD.bazel:4:5: //a:fg is not a valid select() condition for //:fg_key.\n"
     )));
 }
 
@@ -784,19 +781,19 @@ show(name = "use_lf", dep = ":lf")
     assert_eq!(
         f.rejected(&["//s:file"]),
         format!(
-            "bazel-rs: {ws}/s/BUILD.bazel:2:7: in dep attribute of strict rule //s:file: alias '//:to_file' referring to source file '//:data.txt' is misplaced here (expected no files)\n"
+            "{ws}/s/BUILD.bazel:2:7: in dep attribute of strict rule //s:file: alias '//:to_file' referring to source file '//:data.txt' is misplaced here (expected no files)\n"
         )
     );
     assert_eq!(
         f.rejected(&["//s:gen"]),
         format!(
-            "bazel-rs: {ws}/s/BUILD.bazel:3:7: in dep attribute of strict rule //s:gen: generated file '//:gen.txt' is misplaced here (expected no files)\n{ws}/s/BUILD.bazel:3:7: in deps attribute of strict rule //s:gen: alias '//:to_gen' referring to generated file '//:gen.txt' is misplaced here (expected no files)\n{ws}/s/BUILD.bazel:3:7: in deps attribute of strict rule //s:gen: source file '//:data.txt' is misplaced here (expected no files)\n"
+            "{ws}/s/BUILD.bazel:3:7: in dep attribute of strict rule //s:gen: generated file '//:gen.txt' is misplaced here (expected no files)\n{ws}/s/BUILD.bazel:3:7: in deps attribute of strict rule //s:gen: alias '//:to_gen' referring to generated file '//:gen.txt' is misplaced here (expected no files)\n{ws}/s/BUILD.bazel:3:7: in deps attribute of strict rule //s:gen: source file '//:data.txt' is misplaced here (expected no files)\n"
         )
     );
     assert_eq!(
         f.rejected(&["//s:missing"]),
         format!(
-            "bazel-rs: {ws}/s/BUILD.bazel:4:7: in dep attribute of strict rule //s:missing: rule '//s:nothere' does not exist\n"
+            "{ws}/s/BUILD.bazel:4:7: in dep attribute of strict rule //s:missing: rule '//s:nothere' does not exist\n"
         )
     );
     // Missing dependency edges (TargetUtils.formatMissingEdge, :394-430).
@@ -804,7 +801,7 @@ show(name = "use_lf", dep = ":lf")
     assert_eq!(
         f.rejected(&["//:use_missing_pkg"]),
         format!(
-            "bazel-rs: {package}\n{ws}/BUILD.bazel:7:6: {package} and referenced by '//:to_missing_pkg'\n"
+            "{package}\n{ws}/BUILD.bazel:7:6: {package} and referenced by '//:to_missing_pkg'\n"
         )
     );
     // A missing target of another package is first reported at that
@@ -815,21 +812,21 @@ show(name = "use_lf", dep = ":lf")
     assert_eq!(
         f.rejected(&["//:use_missing_target"]),
         format!(
-            "bazel-rs: {ws}/p/BUILD.bazel: {missing}\n{ws}/BUILD.bazel:14:5: {missing} and referenced by '//:use_missing_target'\n"
+            "{ws}/p/BUILD.bazel: {missing}\n{ws}/BUILD.bazel:14:5: {missing} and referenced by '//:use_missing_target'\n"
         )
     );
     // The late-bound `:alias` of a label_flag is an implicit dependency.
     assert_eq!(
         f.rejected(&["--//:lf=//:nothere", "//:use_lf"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:11:11: every rule of type label_flag implicitly depends upon the target '//:nothere', but this target could not be found because of: no such target '//:nothere': target 'nothere' not declared in package '' defined by {ws}/BUILD.bazel\n"
+            "{ws}/BUILD.bazel:11:11: every rule of type label_flag implicitly depends upon the target '//:nothere', but this target could not be found because of: no such target '//:nothere': target 'nothere' not declared in package '' defined by {ws}/BUILD.bazel\n"
         )
     );
     let other = "no such package 'other': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - other";
     assert_eq!(
         f.rejected(&["--//:lf=other", "//:use_lf"]),
         format!(
-            "bazel-rs: {other}\n{ws}/BUILD.bazel:11:11: every rule of type label_flag implicitly depends upon the target '//other:other', but this target could not be found because of: {other}\n"
+            "{other}\n{ws}/BUILD.bazel:11:11: every rule of type label_flag implicitly depends upon the target '//other:other', but this target could not be found because of: {other}\n"
         )
     );
     // Cycles (AbstractLabelCycleReporter.java:81-170); the configuration is
@@ -854,25 +851,25 @@ show(name = "use_lf", dep = ":lf")
     assert_eq!(
         cycle(&["//:self"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:8:6: in alias rule //:self: cycle in dependency graph:\n.-> //:self (ID) [self-edge]\n`--\n"
+            "{ws}/BUILD.bazel:8:6: in alias rule //:self: cycle in dependency graph:\n.-> //:self (ID) [self-edge]\n`--\n"
         )
     );
     assert_eq!(
         cycle(&["//:use_self"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:8:6: in alias rule //:self: cycle in dependency graph:\n    //:use_self (ID)\n    //:use_self (ID)\n.-> //:self (ID) [self-edge]\n`--\n"
+            "{ws}/BUILD.bazel:8:6: in alias rule //:self: cycle in dependency graph:\n    //:use_self (ID)\n    //:use_self (ID)\n.-> //:self (ID) [self-edge]\n`--\n"
         )
     );
     assert_eq!(
         cycle(&["//:cycle_a"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:9:6: in alias rule //:cycle_a: cycle in dependency graph:\n.-> //:cycle_a (ID)\n|   //:cycle_b (ID)\n`-- //:cycle_a (ID)\n"
+            "{ws}/BUILD.bazel:9:6: in alias rule //:cycle_a: cycle in dependency graph:\n.-> //:cycle_a (ID)\n|   //:cycle_b (ID)\n`-- //:cycle_a (ID)\n"
         )
     );
     assert_eq!(
         cycle(&["--//:lf=//:lf_alias", "//:use_lf"]),
         format!(
-            "bazel-rs: {ws}/BUILD.bazel:11:11: in label_flag rule //:lf: cycle in dependency graph:\n    //:use_lf (ID)\n    //:use_lf (ID)\n.-> //:lf (ID)\n|   //:lf_alias (ID)\n`-- //:lf (ID)\n"
+            "{ws}/BUILD.bazel:11:11: in label_flag rule //:lf: cycle in dependency graph:\n    //:use_lf (ID)\n    //:use_lf (ID)\n.-> //:lf (ID)\n|   //:lf_alias (ID)\n`-- //:lf (ID)\n"
         )
     );
 }
@@ -900,16 +897,18 @@ fn option_texts_and_deprecated_settings_follow_bazel() {
             &["--no//:b=true"][..],
             "no//:b :: Error loading option no//:b: invalid package name 'no//': package names may not end with '/'".to_owned(),
         ),
-        // After `--` every argument is a target pattern; `-` makes it negative.
-        (
-            &["--", "--//:s=blue"][..],
-            "invalid package name '-//': package names may not end with '/'".to_owned(),
-        ),
     ] {
         let mut command = args.to_vec();
         command.push("//:m");
         assert_eq!(f.rejected(&command), format!("bazel-rs: {message}\n"), "{args:?}");
     }
+    // After `--` every argument is a target pattern; `-` makes it negative:
+    // a pattern that does not parse is a loading failure (B106, genuine
+    // 9.3.1 capture tests/fixtures/fatal_console `build_bad_pattern`).
+    assert_eq!(
+        f.rejected(&["--", "--//:s=blue", "//:m"]),
+        "invalid package name '-//': package names may not end with '/'\n"
+    );
     // Loading a deprecated setting through the target pattern phase warns
     // (TargetPatternPhaseFunction.java:255-275), only when it is set.
     let output = f.run("build", &["--//:old", "//:m"]);

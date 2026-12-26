@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 include!("support/explicit_modules.rs");
 include!("support/sealed_trees.rs");
+include!("support/console.rs");
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -430,10 +431,12 @@ genrule(name='gone_pkg', srcs=['pkg/gone.txt'], outs=['gone_pkg.out'], cmd='cat 
         let output = ws.run(&["build", target]);
         assert!(!output.status.success(), "{target}");
         let location = format!("{}/BUILD.bazel:{line}:8", root.display());
+        // The failed action's events (B106: genuine's failure console,
+        // tests/fatal_console.rs).
         assert_eq!(
-            stderr(&output),
+            failure_report(&stderr(&output)),
             format!(
-                "bazel-rs: {location}: Executing genrule {target} failed: missing input file '{missing}'\n{location}: Executing genrule {target} failed: 1 input file(s) do not exist\n"
+                "{location}: Executing genrule {target} failed: missing input file '{missing}'\n{location}: Executing genrule {target} failed: 1 input file(s) do not exist\n"
             ),
             "{target}"
         );

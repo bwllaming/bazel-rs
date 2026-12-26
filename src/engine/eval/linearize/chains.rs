@@ -23,6 +23,12 @@ use super::super::super::ConfiguredTargetKey;
 
 /// A payload begins.
 const START: char = '\u{E020}';
+
+/// Whether `text` holds a payload not rendered yet (a cycle or a
+/// registration report, rendered where the requested target's chain closes).
+pub(crate) fn has_payload(text: &str) -> bool {
+    text.contains(START)
+}
 /// A payload ends.
 const END: char = '\u{E02F}';
 /// Separates a payload's fields.

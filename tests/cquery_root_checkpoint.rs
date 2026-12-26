@@ -164,6 +164,7 @@ fn diagnostics(out: &Output) -> String {
         .filter(|line| {
             !line.starts_with("bazel-rs-cquery-snapshot:")
                 && !line.starts_with("bazel-rs-cquery-root:")
+                && !line.starts_with("INFO: Elapsed time: ")
         })
         .map(|line| format!("{line}\n"))
         .collect()

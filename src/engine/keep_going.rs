@@ -35,6 +35,19 @@ pub(crate) fn own_select_failure(error: &str, label: &Label) -> bool {
     ))
 }
 
+/// Whether requested `label`'s failed analysis is a dependency's failure
+/// (`WARNING: errors encountered while analyzing target 'L', it will not be
+/// built.` followed by `Analysis failed`): `deeper`, the failure left the
+/// active chain below the target's own key, or a missing dependency (a
+/// loading root cause: TargetUtils.formatMissingEdge); never a cycle, nor
+/// the target's own select() keys (genuine 9.3.1:
+/// tests/fixtures/fatal_console, tests/keep_going_flag_flush.rs).
+pub(crate) fn dependency_failure(error: &str, label: &Label, deeper: bool) -> bool {
+    (deeper || crate::failure_console::missing_edge(error))
+        && !crate::failure_console::cycle(error)
+        && !own_select_failure(error, label)
+}
+
 /// The keep-going state of one build ([`crate::engine::Engine::plan_build`]).
 #[derive(Default)]
 pub(crate) struct State {

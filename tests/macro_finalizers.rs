@@ -92,14 +92,14 @@ fn message(line: &str) -> &str {
 /// the BUILD file (a macro attribute's population error, a recursive
 /// macro, a duplicate label) fails `query` natively with exit 1 and without
 /// genuine's `Evaluation of query ... failed` summary (exit 7); a failed
-/// build prints the error, not genuine's `Skipping`/`Analysis of target ...
-/// failed`/`Build did NOT complete successfully` summary.
+/// build's package with errors reports its own error as the pattern's, not
+/// genuine's `Error evaluating …` (its console otherwise genuine's since
+/// B106, docs/PROGRESS.md "Failed builds"; the configuration id of
+/// `Analysis of target 'L' (config: C) failed` is native's).
 const NOT_NATIVE: &[(&str, &str)] = &[
     ("fail_build", "Skipping '//fail:a'"),
     ("fail_build", "Error evaluating '//fail:a'"),
-    ("fail_build", "Build did NOT complete successfully"),
-    ("vis_plain", "Analysis of target"),
-    ("vis_plain", "Build did NOT complete successfully"),
+    ("vis_plain", "(config: "),
     ("skipped_on_error", "Evaluation of query"),
     ("skipped_on_rule_error", "package contains errors"),
     ("skipped_on_rule_error", "Evaluation of query"),
