@@ -756,6 +756,8 @@ impl Table {
             .open(self.directory.join(LOCK_NAME))
             .map_err(|e| error("cannot open the lock in", e))?;
         FileExt::lock_exclusive(&lock).map_err(|e| error("cannot lock", e))?;
+        // Unlocked explicitly on every path (crate::file_lock).
+        let lock = crate::file_lock::Held::new(lock);
         // Merge with what other processes saved since this one read the file.
         let current = Body::read(&self.directory.join(TABLE_NAME));
         let epoch = current

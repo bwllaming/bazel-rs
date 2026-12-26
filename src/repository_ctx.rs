@@ -135,7 +135,7 @@ pub(crate) struct State {
     client: Option<crate::extension_download::Clients>,
     /// A module extension's lock on its working directory, held from its
     /// creation until it is deleted (Bazel: the output base lock).
-    lock: Option<fs::File>,
+    lock: Option<crate::file_lock::Held>,
     /// The repositories a label of this execution resolved into
     /// ([`Context::label_path`]): the self-referencing ones among them are
     /// held as a reader around each `execute` (crate::repository_slots).
@@ -2140,7 +2140,7 @@ impl Context {
             .map_err(|error| anyhow!("cannot lock module extension working directory: {error}"))?;
         remove_tree(&self.stage)?;
         fs::create_dir(&self.stage)?;
-        self.state.borrow_mut().lock = Some(lock);
+        self.state.borrow_mut().lock = Some(crate::file_lock::Held::new(lock));
         Ok(())
     }
 

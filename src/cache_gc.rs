@@ -383,6 +383,9 @@ fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File
     if !poll_lock(&admission, true, Some(cache), REGISTRATION_PATIENCE) {
         return None;
     }
+    // Unlocked explicitly on every path (crate::file_lock): a collection
+    // waits for it exclusively.
+    let admission = crate::file_lock::Held::new(admission);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos());
@@ -407,6 +410,7 @@ fn register(cache: &Path, started: i64, pressure: bool) -> Option<(PathBuf, File
     drop(admission);
     if !registered {
         let _ = fs::remove_file(&path);
+        crate::file_lock::release(file);
         return None;
     }
     Some((path, file))
@@ -1237,6 +1241,9 @@ pub(crate) fn live_commands(cache: &Path, listing: Listing) -> Vec<Live> {
             if listing != Listing::Peek {
                 let _ = fs::remove_file(&path);
             }
+            // (Unlocked explicitly: a Peek leaves the file to its command,
+            // which must find it free; crate::file_lock.)
+            crate::file_lock::release(file);
             continue;
         }
         let ino = file.metadata().ok().map(|metadata| metadata.ino());
@@ -1391,15 +1398,20 @@ fn collect_at_end(installed: &Installed) {
             return;
         }
         let Ok(collector) = open_lock_file(&directory(&installed.cache).join(COLLECTOR)) else {
+            crate::file_lock::release(lock);
             return;
         };
         if fs2::FileExt::try_lock_exclusive(&collector).is_err() {
+            crate::file_lock::release(lock);
             return;
         }
         if let Err(reason) = protocol_holds(
             &installed.cache,
             &live_commands(&installed.cache, Listing::Peek),
         ) {
+            // (Both unlocked explicitly, crate::file_lock.)
+            crate::file_lock::release(collector);
+            crate::file_lock::release(lock);
             skipped_note(installed, explicit_budget, reason);
             return;
         }

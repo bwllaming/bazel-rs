@@ -174,7 +174,10 @@ pub fn acquire_file(
         match locked {
             Ok(()) => {
                 if !still_exists(&file, path) {
-                    continue; // deleted or replaced meanwhile: open it again
+                    // Deleted or replaced meanwhile: open it again (this one
+                    // unlocked explicitly, crate::file_lock).
+                    crate::file_lock::release(file);
+                    continue;
                 }
                 if mode == LockMode::Exclusive && writable {
                     let cwd = std::env::current_dir().unwrap_or_default();

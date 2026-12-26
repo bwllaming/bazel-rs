@@ -243,7 +243,9 @@ pub fn materialize<T>(
         .map_err(|e| format!("cannot open Git cache lock: {e}"))?;
     lock.lock_exclusive()
         .map_err(|e| format!("cannot lock Git cache: {e}"))?;
-    // File owns the advisory lock, released on every return/error via Drop.
+    // Unlocked explicitly on every return/error (crate::file_lock): a
+    // child another thread forks meanwhile cannot keep it held.
+    let _lock = crate::file_lock::Held::new(lock);
     let destination = trees.join(&key);
     let manifest_path = manifests.join(format!("{key}.json"));
     check_optional_directory(&destination)?;

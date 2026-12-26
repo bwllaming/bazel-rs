@@ -9525,8 +9525,9 @@ fn work_owner(name: &OsStr) -> Option<u32> {
 /// so that another process can tell them from a dead one's even after the
 /// pid is reused ([`sweep_work`]). Taken (and held) once per directory; a
 /// removed owner file (a test removing a cache) is claimed again.
-/// This process's claimed owner files, by work directory ([`claim_work`]).
-static CLAIMED: Mutex<Option<HashMap<PathBuf, File>>> = Mutex::new(None);
+/// This process's claimed owner files, by work directory ([`claim_work`]),
+/// unlocked explicitly when released (crate::file_lock).
+static CLAIMED: Mutex<Option<HashMap<PathBuf, HeldLock>>> = Mutex::new(None);
 
 fn claim_work(work: &Path) -> Result<(), String> {
     let owner = work_owner_file(work, std::process::id());
@@ -9545,7 +9546,7 @@ fn claim_work(work: &Path) -> Result<(), String> {
     // file finishes (removing that process's directories and the file)
     // before this process creates any.
     FileExt::lock_exclusive(&file).map_err(|e| io_error("cannot lock", &owner, e))?;
-    claimed.insert(work.to_path_buf(), file);
+    claimed.insert(work.to_path_buf(), HeldLock::new(file));
     Ok(())
 }
 
@@ -9604,6 +9605,8 @@ fn sweep_work(work: &Path) {
                 if FileExt::try_lock_exclusive(&file).is_err() {
                     continue;
                 }
+                // Unlocked explicitly when done (crate::file_lock).
+                let _file = HeldLock::new(file);
                 let mut removed = true;
                 for path in &paths {
                     removed &= remove_directory(path).is_ok();
@@ -9697,22 +9700,14 @@ fn ensure_cache(cache_root: &Path) -> Result<Arc<CacheDirectories>, String> {
     Ok(directories)
 }
 
+/// A held advisory lock (flock), released explicitly when dropped
+/// (crate::file_lock): closing the descriptor alone does not release it
+/// while a child process that another thread forks meanwhile holds a copy
+/// (until its exec), so a concurrent check of the same key would find it
+/// busy (the shared check skipped, an exclusive lock waiting).
+use crate::file_lock::Held as HeldLock;
+
 /// Open (creating it) an action's lock file, never through a symlink.
-/// A held advisory lock (flock), released explicitly when dropped. Closing
-/// the descriptor alone does not release it while another descriptor of the
-/// same open file description exists: a child process that another thread
-/// forks meanwhile inherits a copy (close-on-exec closes it only at the
-/// child's exec, which load can delay) and keeps the lock held until then,
-/// so a concurrent check of the same key finds it busy (the shared check
-/// skipped, an exclusive lock waiting).
-struct HeldLock(File);
-
-impl Drop for HeldLock {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.0);
-    }
-}
-
 fn open_lock(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     crate::fd_budget::retry(|| {
@@ -11085,7 +11080,7 @@ fn execute_with_remote_inner(
             false,
             &stay_remote,
         );
-        drop(HeldLock(shared_lock));
+        drop(HeldLock::new(shared_lock));
         if let Some((listings, false)) = valid {
             count_check(3, &mut clock);
             CHECKS[4].fetch_add(1, Ordering::Relaxed);
@@ -11121,7 +11116,7 @@ fn execute_with_remote_inner(
     };
     FileExt::lock_exclusive(&lock).map_err(|e| io_error("cannot lock", &lock_path, e))?;
     // Released on every success/error path ([`HeldLock`]).
-    let _lock = HeldLock(lock);
+    let _lock = HeldLock::new(lock);
     count_check(2, &mut clock);
     if let Some((listings, _)) = cache_valid(
         &cached,
@@ -15321,7 +15316,7 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             FileExt::lock_exclusive(&lock).unwrap();
             let inherited = lock.try_clone().unwrap();
             if explicit {
-                drop(HeldLock(lock));
+                drop(HeldLock::new(lock));
             } else {
                 drop(lock);
             }

@@ -211,7 +211,7 @@ fn version(inputs: &[u8], events: &[u8], plan: &[u8], extra: &[u8]) -> Result<[u
 /// One fixed lock per store, never unlinked (no lock-inode split or per-G
 /// accumulation). Compression/staging happen before this bounded wait. A
 /// contended save is optional; readers never wait for this lock.
-fn lock(cache: &Path) -> Result<File, String> {
+fn lock(cache: &Path) -> Result<crate::file_lock::Held, String> {
     let file = File::options()
         .read(true)
         .write(true)
@@ -222,7 +222,8 @@ fn lock(cache: &Path) -> Result<File, String> {
     let start = std::time::Instant::now();
     loop {
         match fs2::FileExt::try_lock_exclusive(&file) {
-            Ok(()) => return Ok(file),
+            // Unlocked explicitly when dropped (crate::file_lock).
+            Ok(()) => return Ok(crate::file_lock::Held::new(file)),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     && start.elapsed() < Duration::from_secs(2) =>

@@ -201,9 +201,11 @@ impl SlotWriter {
         if !lock(&gate)? {
             return Ok(None);
         }
+        // The gate is unlocked explicitly on every path (crate::file_lock).
+        let gate = crate::file_lock::Held::new(gate);
         let slot_lock = lock_file(&locks, &format!("slot-{slug}"))?;
         let taken = lock(&slot_lock);
-        let _ = FileExt::unlock(&gate);
+        drop(gate);
         if !taken? {
             return Ok(None);
         }
@@ -465,6 +467,8 @@ impl SlotReaders {
                 Err(failure) => return Err(error(failure)),
             }
         }
+        // The gate is unlocked explicitly on every path (crate::file_lock).
+        let gate = crate::file_lock::Held::new(gate);
         let slot = lock_file(locks, &format!("slot-{slug}"))?;
         let taken = if wait {
             FileExt::lock_shared(&slot).map(|()| true)
@@ -475,7 +479,7 @@ impl SlotReaders {
                 Err(failure) => Err(failure),
             }
         };
-        let _ = FileExt::unlock(&gate);
+        drop(gate);
         Ok(taken.map_err(error)?.then_some(slot))
     }
 

@@ -87,6 +87,7 @@ mod extension_speculation;
 pub(crate) mod fast_hash;
 pub mod fd_budget;
 pub mod feature_flags;
+pub mod file_lock;
 pub mod flag_alias;
 mod frozen_share;
 pub mod git_process;

@@ -20,6 +20,7 @@
 //! removed by the next collection.
 
 use super::{Budget, Policy, TreeKind};
+use crate::file_lock::Held;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -692,11 +693,12 @@ fn read_marker(path: &Path) -> Option<(String, String)> {
 }
 
 /// Try a lock file without waiting (never creating or removing it): true
-/// when it is free or does not exist. The returned file holds it.
-fn try_lock(path: &Path) -> Result<Option<File>, ()> {
+/// when it is free or does not exist. The returned file holds it (unlocked
+/// explicitly when dropped, crate::file_lock).
+fn try_lock(path: &Path) -> Result<Option<Held>, ()> {
     match File::open(path) {
         Ok(file) => match fs2::FileExt::try_lock_exclusive(&file) {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(Held::new(file))),
             Err(_) => Err(()),
         },
         Err(_) => Ok(None),
@@ -1497,6 +1499,22 @@ impl Access {
     }
 }
 
+impl Drop for Access {
+    /// The locks are unlocked explicitly (crate::file_lock).
+    fn drop(&mut self) {
+        match self {
+            Self::Exclusive(Some(lock)) => {
+                let _ = fs2::FileExt::unlock(lock);
+            }
+            Self::Exclusive(None) => {}
+            Self::Shared { lock, collector } => {
+                let _ = fs2::FileExt::unlock(collector);
+                let _ = fs2::FileExt::unlock(lock);
+            }
+        }
+    }
+}
+
 /// Collect `cache` under `policy`. `lock` is the exclusive cache lock (None:
 /// the cache could not be locked; then only a dry run is honest, and the
 /// collection runs anyway as one). Released before the trash is emptied.
@@ -1770,6 +1788,7 @@ fn collect_at(
         && let Ok(admission) = super::open_lock_file(&gc.join(super::ADMISSION))
         && fs2::FileExt::try_lock_exclusive(&admission).is_ok()
     {
+        let _admission = Held::new(admission);
         super::live_commands(cache, super::Listing::Exclusive);
     }
     // What a killed or bounded collection left in the trash goes first (no
@@ -2514,6 +2533,7 @@ fn remove_concurrently(
             busy.fetch_add(1, Ordering::Relaxed);
             return false;
         }
+        let _file = Held::new(file);
         let Ok(metadata) = fs::symlink_metadata(context.anchor_path(item.kind, &item.name)) else {
             return false;
         };
@@ -2711,6 +2731,7 @@ fn remove_guarded(sweep: &Sweep, guard: &Guard, trash: &Trash, shared: bool) -> 
     if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
         return false;
     }
+    let _lock = Held::new(lock);
     if !matches!(fs::symlink_metadata(&guard.gone), Err(error) if error.kind() == ErrorKind::NotFound)
     {
         return false;
@@ -2767,7 +2788,7 @@ fn remove_item(
     {
         return false;
     }
-    let held = |path: PathBuf| -> Result<Option<File>, ()> {
+    let held = |path: PathBuf| -> Result<Option<Held>, ()> {
         try_lock(&path).inspect_err(|()| {
             busy.fetch_add(1, Ordering::Relaxed);
         })
@@ -3684,7 +3705,8 @@ mod tests {
         // The command ended (its registration is stale now) and the hit is
         // done: they go too, while a command started now runs.
         drop(live);
-        drop(hit);
+        // (Unlocked explicitly, crate::file_lock.)
+        crate::file_lock::release(hit);
         let _now = fixture.holder(Some((now, 0)));
         let report = fixture.shared(&policy(Budget::Bytes(1), Some(5), Some(14)));
         assert_eq!(report.concurrent, Some(1));
@@ -3804,7 +3826,10 @@ mod tests {
         fs2::FileExt::lock_exclusive(&run).unwrap();
         fixture.collect(&policy(Budget::Off, None, None));
         assert!(orphan.exists() && alive.exists());
-        drop(run);
+        // Unlocked explicitly: closed alone, the lock stays held while a
+        // child another test forks meanwhile keeps a copy (until its exec;
+        // crate::file_lock).
+        crate::file_lock::release(run);
         fixture.collect(&policy(Budget::Off, None, None));
         assert!(!orphan.exists() && alive.exists());
         assert!(directory.join("checkout.lock").exists());
@@ -3821,7 +3846,7 @@ mod tests {
         fs2::FileExt::lock_shared(&command).unwrap();
         fixture.shared(&policy(Budget::Off, None, None));
         assert!(state.join("snapshots/s").exists());
-        drop(command);
+        crate::file_lock::release(command);
         fixture.shared(&policy(Budget::Off, None, None));
         assert!(!state.join("snapshots").exists() && state.join("lock").exists());
         assert!(records.join("gone-1").exists());

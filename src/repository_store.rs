@@ -865,7 +865,8 @@ fn refresh_manifest(
     if FileExt::try_lock_exclusive(&lock).is_err() {
         return Ok(()); // a publisher or another refresh is writing it
     }
-    // The File releases the lock on every exit.
+    // Unlocked explicitly on every exit (crate::file_lock).
+    let _lock = crate::file_lock::Held::new(lock);
     let manifests = direct.join("manifests");
     let manifest_path = manifests.join(format!("{identity}.json"));
     if read_stable(&manifest_path).ok().as_deref() != Some(verified) {
@@ -1767,7 +1768,7 @@ impl Drop for Scratch {
 /// cold fetch of hundreds of repositories — and briefly serialized
 /// concurrent publishers behind the exclusive lock each time. A sweep that
 /// could not take the lock is tried again by the next publication.
-fn quarantine_lock(locks: &Path, trees: &Path) -> Result<File, String> {
+fn quarantine_lock(locks: &Path, trees: &Path) -> Result<crate::file_lock::Held, String> {
     let path = locks.join("quarantine");
     if let Some(metadata) = optional_metadata(&path)? {
         regular_metadata(&metadata)?;
@@ -1775,11 +1776,12 @@ fn quarantine_lock(locks: &Path, trees: &Path) -> Result<File, String> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     no_follow(&mut options);
-    let lock = options.open(&path).map_err(|e| e.to_string())?;
+    // Unlocked explicitly on every path (crate::file_lock).
+    let lock = crate::file_lock::Held::new(options.open(&path).map_err(|e| e.to_string())?);
     regular_metadata(&lock.metadata().map_err(|e| e.to_string())?)?;
     {
         let mut swept = swept_stores().lock().unwrap_or_else(|e| e.into_inner());
-        if !swept.contains(trees) && FileExt::try_lock_exclusive(&lock).is_ok() {
+        if !swept.contains(trees) && FileExt::try_lock_exclusive(&*lock).is_ok() {
             if let Ok(entries) = fs::read_dir(trees) {
                 for entry in entries.flatten() {
                     if entry.file_name().as_encoded_bytes().starts_with(b".trash-") {
@@ -1791,7 +1793,7 @@ fn quarantine_lock(locks: &Path, trees: &Path) -> Result<File, String> {
         }
     }
     // Converts an exclusive lock taken above.
-    FileExt::lock_shared(&lock)
+    FileExt::lock_shared(&*lock)
         .map_err(|e| format!("cannot lock direct repository quarantine: {e}"))?;
     Ok(lock)
 }
@@ -2373,7 +2375,10 @@ where
     let lock = options.open(&lock_path).map_err(|e| e.to_string())?;
     regular_metadata(&lock.metadata().map_err(|e| e.to_string())?)?;
     FileExt::lock_exclusive(&lock).map_err(|e| format!("cannot lock direct repository: {e}"))?;
-    // The File releases the lock on every exit. Dependencies have already run.
+    // Unlocked explicitly on every exit (crate::file_lock): repository
+    // rules of other threads fork while it is held. Dependencies have
+    // already run.
+    let lock = crate::file_lock::Held::new(lock);
     let destination = trees.join(&identity);
     let manifest_path = manifests.join(format!("{identity}.json"));
     // Identical content from another specification (or this one) needs no
@@ -2511,8 +2516,9 @@ where
             drop(trash);
             // Explicitly: a child another thread started meanwhile may hold a
             // copy of this descriptor (until its exec), which would keep a
-            // closed flock alive and hold off the next sweep.
-            let _ = FileExt::unlock(&quarantining);
+            // closed flock alive and hold off the next sweep
+            // (crate::file_lock).
+            drop(quarantining);
             manifest.recorded
         }
     };

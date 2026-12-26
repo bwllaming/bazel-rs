@@ -403,11 +403,16 @@ command relies on until it ends, per category:
   validating are thereby atomic with respect to a collector that holds the
   lock exclusively while it re-reads the mark and renames the entry. Linux
   only (elsewhere there is no concurrent collection). Both checks release
-  the entry lock explicitly (`flock(LOCK_UN)`, crate::action's `HeldLock`)
+  the entry lock explicitly (`flock(LOCK_UN)`, crate::file_lock::Held)
   before closing it: a child process that another thread forked meanwhile
   holds an inherited copy of the descriptor until its exec, and a close
   alone left the lock held through that copy, so the next check of the key
-  found it busy (the shared check skipped) or waited for it.
+  found it busy (the shared check skipped) or waited for it. Since
+  small-items-1 every lock released before the process ends does so
+  (docs/DEVELOPMENT.md "File locks"): the collection's own locks (the
+  cache lock and `gc/collector` of its access, `gc/admission`, the entry
+  and guard locks it tries, a stale registration it found free), a
+  command's admission and failed registration.
 * **Symlink outputs key their producer.** An `actions.symlink` output's
   link text is its target's absolute path — for a generated target, the
   producer's entry (`actions/<key>/outputs/...`). The symlink action's key

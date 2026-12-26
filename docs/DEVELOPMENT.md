@@ -54,6 +54,33 @@ it is configured, at build time. A binary that may run on an aarch64 kernel with
 it is built on such a host; otherwise it aborts at start-up. x86_64 is not
 affected.
 
+## File locks
+
+Every advisory lock (`flock`, through fs2) that is released before the
+process ends is unlocked explicitly before its descriptor closes:
+crate::file_lock::Held (unlocks when dropped) or `file_lock::release`. A
+flock belongs to the open file description, and every child bazel-rs forks
+— from any thread, while another thread holds a lock — keeps a copy of each
+descriptor until its exec closes it; a close alone leaves the lock held
+through that copy, and another process (or another description in this
+one) finds it busy, skips or waits (fork-report TASK2: the flake of
+`published_trees_are_checked_by_their_directory_stamps`; the cache_gc
+collection test that dropped a held worktree lock was another). Audited
+in small-items-1: the action entry locks and the work directories' owner
+files (crate::action), the repository locks (direct publication, refresh,
+quarantine, slot gates, archive/override/Git/`@bazel_tools` caches, a
+module extension's working directory), the test result locks, the digest
+memo and configured graph store locks, the output base lock's retry, and
+the garbage collection's locks (docs/CACHE_GC.md). Locks held for the whole
+process (the output base lock, the cache lock, the live registration until
+the end-of-command collection releases them explicitly) are left to the
+exit — and `run` keeps releasing the output base lock at its exec: the
+descriptor is close-on-exec. Every lock file is opened close-on-exec (std
+opens every file so; the one rustix open, the action entry's shared check,
+passes `OFlags::CLOEXEC`); `Held::new` checks it in debug builds. Tests:
+crate::file_lock (a `dup`ed copy and a real child that keeps its copy:
+closed alone the lock stays held, released it is free) and crate::action's
+`held_locks_are_released_although_a_child_shares_the_descriptor`.
 
 ## Differential checks and measurements
 

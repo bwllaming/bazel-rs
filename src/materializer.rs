@@ -450,6 +450,8 @@ fn materialize_registry(
         lock.lock_exclusive()
             .map_err(|e| format!("cannot lock repository cache: {e}"))?;
     }
+    // Unlocked explicitly on every path (crate::file_lock).
+    let _lock = crate::file_lock::Held::new(lock);
     let destination = trees.join(&key);
     let manifest_path = trees.join(format!("{key}.json"));
     reject_symlink(&destination)?;
@@ -773,6 +775,8 @@ pub fn materialize_override<T>(
         .map_err(|e| format!("cannot open repository cache lock: {e}"))?;
     lock.lock_exclusive()
         .map_err(|e| format!("cannot lock repository cache: {e}"))?;
+    // Unlocked explicitly on every path (crate::file_lock).
+    let _lock = crate::file_lock::Held::new(lock);
     let destination = trees.join(&key);
     let manifest_path = trees.join(format!("{key}.json"));
     reject_symlink(&destination)?;

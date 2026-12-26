@@ -1307,6 +1307,9 @@ impl Runner<'_> {
             .map_err(|e| io("cannot open lock", &lock_path, e))?;
         lock.lock_exclusive()
             .map_err(|e| io("cannot lock", &lock_path, e))?;
+        // Unlocked explicitly on every path (crate::file_lock): the test
+        // and other threads' spawns fork while it is held.
+        let lock = crate::file_lock::Held::new(lock);
         let entry = tests.join(&key);
         let status_path = entry.join("status.json");
         // The action cache holds one entry per test action output

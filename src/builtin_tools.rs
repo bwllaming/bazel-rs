@@ -350,6 +350,8 @@ pub fn materialize(cache: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("open embedded bazel_tools cache lock: {error}"))?;
     lock.lock_exclusive()
         .map_err(|error| format!("lock embedded bazel_tools cache: {error}"))?;
+    // Unlocked explicitly on every path (crate::file_lock).
+    let _lock = crate::file_lock::Held::new(lock);
     let destination = trees.join(&bundle.identity);
     let manifest_path = trees.join(format!("{}.json", bundle.identity));
     reject_symlink(&destination)?;
