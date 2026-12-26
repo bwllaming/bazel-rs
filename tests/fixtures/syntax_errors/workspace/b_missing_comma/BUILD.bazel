@@ -1,0 +1,6 @@
+# A missing comma between arguments.
+genrule(
+    name = "x"
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

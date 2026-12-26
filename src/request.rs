@@ -1046,6 +1046,9 @@ pub fn execute_with_tests(
         HashMap::new()
     };
     let mut action_errors: Vec<(String, String)> = Vec::new();
+    // The actions a failure kept from completing (B108), by the failed
+    // action each waits for.
+    let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     // A build without --keep_going whose action failed (reported).
     let mut action_failed = false;
     let mut failed_actions: Vec<String> = Vec::new();
@@ -1071,6 +1074,7 @@ pub fn execute_with_tests(
             results,
             errors,
             interrupted,
+            blocked: blocked_actions,
         } = match tests {
             None if keep_going.is_some() => {
                 scheduler::execute_graph_keep_going(options.cache, nodes, options.jobs, None)?
@@ -1109,6 +1113,7 @@ pub fn execute_with_tests(
             }
         };
         action_errors = errors.into_iter().collect();
+        blocked = blocked_actions;
         if action_failed {
             failed_actions = action_errors
                 .iter()
@@ -1279,6 +1284,63 @@ pub fn execute_with_tests(
     };
     summary.action_failed = action_failed;
     summary.action_errors = failed_actions;
+    // B108: the requested targets a failed action kept from completing —
+    // one of the actions they complete with (their artifacts' producers,
+    // the actions they own: their runfiles trees) waited for it — and the
+    // failed action (the root cause, crate::bep's failed TargetComplete);
+    // and the others not completed (a failure stopped the build before
+    // them: their TargetComplete is aborted).
+    if execute && !blocked.is_empty() {
+        let mut completion: BTreeMap<&Label, Vec<&str>> = BTreeMap::new();
+        let mut by_name: HashMap<String, &Label> = HashMap::new();
+        for (label, produced) in &requested {
+            by_name.entry(label.to_string()).or_insert(label);
+            let ids = completion.entry(label).or_default();
+            if let Some((id, _)) = &produced.producer {
+                ids.push(id);
+            }
+        }
+        for (label, produced) in &result_targets {
+            by_name.entry(label.to_string()).or_insert(label);
+            let ids = completion.entry(label).or_default();
+            ids.extend(
+                produced
+                    .iter()
+                    .filter_map(|produced| produced.producer.as_ref().map(|(id, _)| id.as_str())),
+            );
+        }
+        for (owner, id) in &owned {
+            if let Some(label) = by_name.get(owner) {
+                completion.entry(label).or_default().push(id);
+            }
+        }
+        // --keep_going: what each requested target's completion builds,
+        // its hidden artifacts (a non-executable target's data runfiles)
+        // included (the engine's KeepGoingPlan::targets).
+        if let Some(result) = &keep_going {
+            for (label, ids) in &result.plan.targets {
+                completion
+                    .entry(label)
+                    .or_default()
+                    .extend(ids.iter().map(String::as_str));
+            }
+        }
+        let mut failed_targets: Vec<(String, String)> = Vec::new();
+        let mut unbuilt_targets: Vec<String> = Vec::new();
+        for (label, ids) in &completion {
+            match ids.iter().find_map(|id| blocked.get(*id)) {
+                Some(root) => {
+                    summary.failed_to_build.insert((*label).clone());
+                    failed_targets.push((crate::test_runner::label_print(label), root.clone()));
+                }
+                None if ids.iter().any(|id| !results.contains_key(*id)) => {
+                    unbuilt_targets.push(crate::test_runner::label_print(label));
+                }
+                None => {}
+            }
+        }
+        crate::bep::target_outcomes(failed_targets, unbuilt_targets);
+    }
     let not_built = keep_going.as_ref().map(KeepGoingResult::not_built);
     let reported = |label: &Label| {
         !failed_requested.contains(label)

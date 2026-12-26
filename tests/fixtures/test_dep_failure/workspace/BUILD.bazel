@@ -1,0 +1,65 @@
+load(":defs.bzl", "runfiles_lib", "script_test")
+
+# B108: tests whose dependency fails to build (an action that exits 1).
+genrule(
+    name = "bad",
+    outs = ["bad.txt"],
+    cmd = "echo the dependency failed >&2; exit 1",
+)
+
+# A dependency of a dependency.
+genrule(
+    name = "mid",
+    srcs = [":bad"],
+    outs = ["mid.txt"],
+    cmd = "cp $< $@",
+)
+
+# A runfiles-only dependency (its files are no file to build of the test).
+runfiles_lib(
+    name = "lib",
+    srcs = [":bad"],
+)
+
+# What the passing tests wait for: without --keep_going the failure comes
+# first, and they never run.
+genrule(
+    name = "slow",
+    outs = ["slow.txt"],
+    cmd = "sleep 3; touch $@",
+)
+
+script_test(
+    name = "t_data",
+    data = [":bad"],
+)
+
+script_test(
+    name = "t_runfiles",
+    deps = [":lib"],
+)
+
+script_test(
+    name = "t_dep_dep",
+    data = [":mid"],
+)
+
+script_test(
+    name = "t_share1",
+    data = [":bad"],
+)
+
+script_test(
+    name = "t_share2",
+    data = [":bad"],
+)
+
+script_test(
+    name = "ok1",
+    data = [":slow"],
+)
+
+script_test(
+    name = "ok2",
+    data = [":slow"],
+)

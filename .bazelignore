@@ -212,9 +212,11 @@ tests/fixtures/starlark_doc_extract/ws
 tests/fixtures/starlark_transitions/go_shaped
 tests/fixtures/strategy_refusal/workspace
 tests/fixtures/symbolic_macro_attrs/workspace
+tests/fixtures/syntax_errors/workspace
 tests/fixtures/target_compatible_with/workspace
 tests/fixtures/td_support
 tests/fixtures/test_args/workspace
+tests/fixtures/test_dep_failure/workspace
 tests/fixtures/test_exec_env/workspace
 tests/fixtures/test_flags/stubs
 tests/fixtures/test_source_writes/workspace

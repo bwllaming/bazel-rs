@@ -1,0 +1,6 @@
+# `=` where `==` was meant.
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "a" if 1 = 1 else "b",
+)

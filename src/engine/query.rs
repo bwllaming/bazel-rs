@@ -397,11 +397,27 @@ fn package_display(id: &PackageId) -> String {
 }
 
 fn classify(error: String) -> Lookup {
-    if error.starts_with("no such package '") || error.starts_with("no such target '") {
+    // (After a module's events, B107: BuildFileContainsErrorsException's
+    // `error loading package '…'`, a NoSuchPackageException.)
+    let last = crate::failure_console::events(&error)
+        .last()
+        .map_or("", |event| crate::failure_console::printed(event));
+    if last.starts_with("no such package '")
+        || last.starts_with("no such target '")
+        || last.starts_with("error loading package '")
+    {
         Lookup::Missing(error)
     } else {
         Lookup::Fatal(error)
     }
+}
+
+/// A package's error as Package.java's `package contains errors: PKG:
+/// MESSAGE` names it: a BUILD file's first syntax error (B107,
+/// crate::bazel_syntax), else the error itself.
+fn package_error_text(error: &str) -> String {
+    crate::bazel_syntax::build_report(error)
+        .map_or_else(|| error.to_owned(), |report| report.first_message)
 }
 
 /// An insertion-ordered set of labels (Java's LinkedHashSet results).
@@ -924,7 +940,30 @@ fn should_visit(depth: Option<i32>, current: i32) -> bool {
 impl Env<'_> {
     fn error_event(&mut self, message: String) {
         self.has_errors = true;
-        self.events.push(format!("ERROR: {message}"));
+        // One event per located line (B107: a BUILD file's syntax errors).
+        for event in crate::failure_console::events(&message) {
+            self.events
+                .push(format!("ERROR: {}", crate::failure_console::printed(event)));
+        }
+    }
+
+    /// A pattern's failure `message`: the package's events before it
+    /// reported (B107), its own message returned.
+    fn pattern_failure_message(&mut self, message: String) -> String {
+        let events = crate::failure_console::events(&message);
+        if events.len() < 2 {
+            return message;
+        }
+        let (last, earlier) = events.split_last().expect("two events");
+        let earlier: Vec<String> = earlier
+            .iter()
+            .map(|event| crate::failure_console::printed(event).to_owned())
+            .collect();
+        let last = crate::failure_console::printed(last).to_owned();
+        for event in earlier {
+            self.error_event(event);
+        }
+        last
     }
 
     /// The failures of the packages loaded with errors since the last call
@@ -972,6 +1011,7 @@ impl Env<'_> {
                     self.patterns.insert(pattern.clone(), Vec::new());
                 }
                 Err(message) => {
+                    let message = self.pattern_failure_message(message);
                     if !self.options.keep_going {
                         // The TargetParsingException message, unwrapped.
                         return Err(Failure::Query(QueryError {
@@ -1628,7 +1668,43 @@ impl Env<'_> {
                         if let Some(error) = self.engine.packages_in_error.get(&id)
                             && reported.insert(id.clone())
                         {
-                            let error = error.clone();
+                            let error = package_error_text(error);
+                            self.error_event(format!(
+                                "package contains errors: {}: {error}",
+                                package_display(&id)
+                            ));
+                        }
+                    }
+                    // A package in error without targets (a BUILD file
+                    // that does not compile, B107) is reported all the same.
+                    let mut empty: Vec<(PackageId, String)> = self
+                        .engine
+                        .packages_in_error
+                        .iter()
+                        .filter(|(id, _)| {
+                            !reported.contains(*id)
+                                && parsed.repo.is_none()
+                                && id.repository.is_empty()
+                                && match &parsed.kind {
+                                    crate::target_pattern::Kind::TargetsBelowDirectory {
+                                        ..
+                                    } => {
+                                        parsed.package.is_empty()
+                                            || id.package == parsed.package
+                                            || id
+                                                .package
+                                                .strip_prefix(parsed.package.as_str())
+                                                .is_some_and(|rest| rest.starts_with('/'))
+                                    }
+                                    _ => id.package == parsed.package,
+                                }
+                        })
+                        .map(|(id, error)| (id.clone(), error.clone()))
+                        .collect();
+                    empty.sort();
+                    for (id, error) in empty {
+                        if crate::bazel_syntax::build_report(&error).is_some() {
+                            let error = package_error_text(&error);
                             self.error_event(format!(
                                 "package contains errors: {}: {error}",
                                 package_display(&id)

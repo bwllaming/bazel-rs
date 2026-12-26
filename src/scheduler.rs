@@ -992,6 +992,12 @@ pub struct KeepGoingOutcome {
     /// (crate::interrupt; never under `--keep_going`): Bazel posts their
     /// ActionCompletionEvent, so the summary counts them as internal.
     pub interrupted: usize,
+    /// The actions a failure kept from completing (B108; empty without
+    /// one): each failed action and every action above it, with the failed
+    /// action it waits for (the first by id). A runfiles tree that still
+    /// runs over failed runfiles ([`tolerates_failed`]) is listed too: its
+    /// target failed to build all the same.
+    pub blocked: BTreeMap<String, String>,
 }
 
 /// [`execute_graph_with_leaves`] under `--keep_going` (docs/KEEP_GOING.md;
@@ -1037,6 +1043,44 @@ pub fn execute_graph_outcome_with_leaves(
         leaves,
         false,
     )
+}
+
+/// [`KeepGoingOutcome::blocked`]: from each failed action (in id order) the
+/// actions above it not reached yet, through the consumers (linear in the
+/// graph's edges; only after a failure).
+fn blocked_by_failures(
+    graph: &Graph,
+    errors: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut blocked = BTreeMap::new();
+    if errors.is_empty() {
+        return blocked;
+    }
+    let mut root: Vec<Option<usize>> = vec![None; graph.ids.len()];
+    for id in errors.keys() {
+        let Some(&start) = graph.index.get(id) else {
+            continue;
+        };
+        if root[start].is_some() {
+            continue;
+        }
+        root[start] = Some(start);
+        let mut todo = vec![start];
+        while let Some(current) = todo.pop() {
+            for &child in &graph.consumers[current] {
+                if root[child].is_none() {
+                    root[child] = Some(start);
+                    todo.push(child);
+                }
+            }
+        }
+    }
+    for (position, failed) in root.iter().enumerate() {
+        if let Some(failed) = failed {
+            blocked.insert(graph.ids[position].clone(), graph.ids[*failed].clone());
+        }
+    }
+    blocked
 }
 
 /// The results a leaf reads: each dependency's id and result, in the order
@@ -1691,7 +1735,9 @@ where
     if !fatal.is_empty() {
         return Err(fatal.join("\n"));
     }
+    let blocked = blocked_by_failures(&graph, &errors);
     Ok(KeepGoingOutcome {
+        blocked,
         results: graph
             .ids
             .into_iter()

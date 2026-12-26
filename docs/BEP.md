@@ -178,7 +178,10 @@ genuine's for `build` (`test` and `run` report none): the message
 (`Analysis of target 'L' failed; build aborted: CAUSE`, CAUSE the target's
 own ConfiguredTargetFunction event or a dependency's first event, a
 cycle's `… due to cycle`) with its category (`package_loading` TARGET_MISSING /
-IMPORT_STARLARK_FILE_ERROR, `analysis` CONFIGURED_VALUE_CREATION_FAILED /
+IMPORT_STARLARK_FILE_ERROR — also a `.bzl` file that does not compile —,
+`target_patterns` PACKAGE_NOT_FOUND for a wildcard over a BUILD file that
+does not compile (B107; the Pattern's description and the detail are the
+pattern's own message, not the file's syntax errors), `analysis` CONFIGURED_VALUE_CREATION_FAILED /
 CYCLE / INCOMPATIBLE_TARGET_REQUESTED, `toolchain` NO_MATCHING_TOOLCHAIN,
 `execution` SOURCE_INPUT_MISSING). A failed `--keep_going` build reports
 BuildView's detail (`target_patterns` TARGET_PATTERN_PARSE_FAILURE,
@@ -189,6 +192,18 @@ a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
 TargetConfigured/TargetComplete events of missing inputs, and which other
 requested targets count as configured (a race in genuine: native counts
 all of them).
+
+A build an action failure stopped (B108; genuine capture
+tests/fixtures/test_dep_failure): a requested target whose completion
+needed the failed action (its own, a `data` or runfiles-only dependency's,
+a dependency's dependency's: `bep::target_outcomes`) posts its
+TargetComplete failed with that action's failure detail (the spawn's
+message without native's `PROGRESS failed: (Exit N): ` prefix, as the
+ActionExecuted event's) and, for a test, no TestSummary; the targets the
+failure stopped before they completed abort theirs (`INCOMPLETE` by
+`build`, without a reason by `test`). BuildFinished carries the failed
+action's detail for `build`, with or without `--keep_going`, none for
+`test`.
 
 ## The stream
 

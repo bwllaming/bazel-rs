@@ -1,0 +1,9 @@
+# A function definition in a BUILD file.
+def cmd():
+    return "touch $@"
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

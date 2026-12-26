@@ -4753,6 +4753,7 @@ fn test_tail(
                 session.map(bazel_rs::test_runner::Session::finish),
                 &skipped,
                 &test_display,
+                &std::collections::BTreeSet::new(),
             );
         }
     };
@@ -4783,6 +4784,7 @@ fn test_tail(
             session.map(bazel_rs::test_runner::Session::finish),
             &skipped,
             &test_display,
+            &summary.failed_to_build,
         );
     }
     // A `bazel-rs affected` planning (docs/AFFECTED_TARGETS.md): the
@@ -5010,7 +5012,7 @@ fn report_target_pattern_phase(phase: &bazel_rs::engine::TargetPatternPhase) {
     // --keep_going: the skipped packages' loading errors, then (after the
     // warning, as genuine 9.3 prints them) the skipped patterns.
     for error in &phase.loading_errors {
-        eprintln!("ERROR: {}", located(error));
+        eprint_error_events(error);
     }
     for error in &phase.errors {
         eprintln!("ERROR: {error}");
@@ -5061,8 +5063,10 @@ fn pattern_phase_failure(phase: &bazel_rs::engine::TargetPatternPhase) -> Option
 /// AggregatingTestListener.differentialAnalyzeAndReport): a test all of
 /// whose actions reported before the build failed keeps its result (its
 /// summary was posted; PERF(TEST): tests run inside the build), every other
-/// test shows FAILED TO BUILD when the failing actions' messages name it and
-/// NO STATUS otherwise (never run or interrupted, --nokeep_going); the exit
+/// test shows FAILED TO BUILD when a failed action kept it from building
+/// (`failed_to_build`: its own, or a dependency's, B108) or the failing
+/// actions' messages name it, and NO STATUS otherwise (never run or
+/// interrupted, --nokeep_going); the exit
 /// code is 1. Under --keep_going Bazel would still run the tests that built,
 /// which the native all-or-nothing build cannot.
 fn test_build_failure(
@@ -5072,6 +5076,7 @@ fn test_build_failure(
     outcome: Option<bazel_rs::test_runner::Outcome>,
     skipped: &std::collections::BTreeSet<bazel_rs::label::Label>,
     display: &std::collections::BTreeMap<bazel_rs::label::Label, String>,
+    failed_to_build: &std::collections::BTreeSet<bazel_rs::label::Label>,
 ) -> Result<(), String> {
     use bazel_rs::test_command::{
         TestStatus, TestSummary, TestTimeout, should_output_log, summary_text,
@@ -5143,7 +5148,10 @@ fn test_build_failure(
                 _ => {}
             }
             let mut summary = TestSummary::aggregate(&shown, TestTimeout::Moderate, &[], false);
-            summary.status = if mentions(&shown) {
+            // A test a failed action kept from building — its own or a
+            // dependency's, a runfile's (B108) — FAILED TO BUILD; one the
+            // failure stopped before it ran NO STATUS.
+            summary.status = if failed_to_build.contains(label) || mentions(&shown) {
                 TestStatus::FailedToBuild
             } else {
                 TestStatus::NoStatus
@@ -7037,7 +7045,10 @@ fn fail_loading(
     for event in earlier {
         eprint_error_event(event);
     }
-    let message = located(bazel_rs::failure_console::printed(message));
+    // TargetParsingException's own message: the build events' (B107: a
+    // BUILD file's syntax errors are events before it).
+    let own = bazel_rs::failure_console::printed(message).to_owned();
+    let message = located(&own);
     if warned {
         warn("Target pattern parsing failed.");
     }
@@ -7047,18 +7058,18 @@ fn fail_loading(
     eprintln!("ERROR: {message}");
     // The failure detail of TargetParsingException: the message without
     // BuildFileContainsErrorsException's `error loading package 'P': `.
-    let detail = match error.strip_prefix("error loading package '") {
+    let detail = match own.strip_prefix("error loading package '") {
         Some(rest) => rest
             .split_once("': ")
-            .map_or(error.as_str(), |(_, message)| message),
-        None => error.as_str(),
+            .map_or(own.as_str(), |(_, message)| message),
+        None => own.as_str(),
     };
     bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
         kind: bazel_rs::bep::EarlyKind::Loading {
             reported: pattern.is_some(),
             parse,
         },
-        pattern_description: Some(error.clone()),
+        pattern_description: Some(own.clone()),
         failed: Vec::new(),
         execution: false,
     });

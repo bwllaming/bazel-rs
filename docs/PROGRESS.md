@@ -248,6 +248,26 @@ tests/fixtures/fatal_console, tests/fatal_console.rs):
   InvalidConfigurationException, exit 2: `--platforms=//p:missing`,
   captured; `--host_platform` not).
 
+A BUILD or `.bzl` file with a syntax error prints Bazel's errors, each at
+its line and column, and Bazel's follow-up lines (`no such target …`,
+`package contains errors: …`, `error loading package 'P': compilation of
+module 'P/defs.bzl' failed`), for `build` and `query` (B107,
+docs/STARLARK_VENDOR.md "Syntax errors").
+
+A test whose dependency failed to build — a `data` dependency's action, a
+runfiles-only dependency's, a dependency's dependency's — is `FAILED TO
+BUILD` (B108; genuine capture tests/fixtures/test_dep_failure,
+tests/test_dep_failure.rs): the scheduler records which failed action kept
+each action from running (`KeepGoingOutcome::blocked`), a requested target
+whose completion needed such an action failed to build
+(`BuildSummary::failed_to_build`); the other tests the failure stopped are
+`NO STATUS` (`Executed 0 out of 3 tests: 1 fails to build and 2 were
+skipped.`). Its TargetComplete fails with the failed action's failure
+detail and it posts no TestSummary (docs/BEP.md "Failed builds").
+Declared: without `--keep_going`, of two tests sharing the failing
+dependency genuine marks one (a race, the capture's `t_share2`), native
+both; the internal process counts genuine's interruption leaves.
+
 The same capture pinned three `--keep_going` details (docs/KEEP_GOING.md):
 a missing dependency is a loading error, a cycle is the target's own, and
 a build whose every target failed still counts the workspace status
@@ -256,17 +276,19 @@ and is never saved, a target pattern phase failure ends its scope failed.
 
 Declared differences (tests/fatal_console.rs compares around them):
 
-* Starlark texts: syntax errors (starlark-rust's `error: Parse error: …`,
-  genuine's `LOC: syntax error at 'newline': expected expression`) and the
-  tracebacks of rule implementations (`analysis of L: Traceback …`, so no
-  ConfiguredTargetFunction event; genuine: `LOC: in KIND rule L:
-  \nTraceback … Error in fail: …`) and of macros.
-* A package with errors: native reports its error as the pattern's;
-  genuine reports the error event, then `no such target` (a target the
-  file did not declare before the error) or `Error evaluating 'P': error
-  loading package 'PKG': Package 'PKG' contains errors` for the pattern
-  (docs/KEEP_GOING.md); a label twice in an attribute after a select() is
-  such a package error in genuine, an analysis error natively.
+* Starlark texts: the tracebacks of rule implementations (`analysis of L:
+  Traceback …`, so no ConfiguredTargetFunction event; genuine: `LOC: in
+  KIND rule L: \nTraceback … Error in fail: …`) and of macros (syntax
+  errors are genuine's since B107, docs/STARLARK_VENDOR.md "Syntax
+  errors").
+* A package whose BUILD file fails while it runs (a fail(), an unknown
+  name): native reports its error as the pattern's; genuine reports the
+  error event, then `no such target` (a target the file did not declare
+  before the error) or `Error evaluating 'P': error loading package 'PKG':
+  Package 'PKG' contains errors` for the pattern (docs/KEEP_GOING.md; a
+  BUILD file that does not compile reports this since B107); a label twice
+  in an attribute after a select() is such a package error in genuine, an
+  analysis error natively.
 * A missing `--platforms` target: native keeps its fatal report, exit 1
   (genuine: exit 2, `INFO: 0 processes.`, the completion).
 * Process counts of the internal actions genuine ran before the failure

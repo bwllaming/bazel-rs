@@ -1,0 +1,43 @@
+//! B108 (docs/PROGRESS.md "Failed builds"): a test whose dependency fails
+//! to build — a `data` dependency's action, a runfiles-only dependency's, a
+//! dependency's dependency's — is FAILED TO BUILD in the test summary (the
+//! others the failure stopped before they ran NO STATUS: `1 fails to build
+//! and 2 were skipped`), its TargetComplete fails with the failed action's
+//! failure detail and it posts no TestSummary; the targets the failure
+//! stopped abort their TargetComplete (`test`: without a reason). Pinned by
+//! a genuine capture (tests/fixtures/test_dep_failure: capture.py,
+//! reference_receipt.json), replayed row by row
+//! (tests/support/genuine_replay.rs).
+#![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+include!("support/explicit_modules.rs");
+include!("support/module_archives.rs");
+include!("support/genuine_replay.rs");
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_dep_failure")
+}
+
+/// The rows not compared [`Mode::Full`].
+const MODES: &[(&str, Mode)] = &[
+    // Without --keep_going genuine counts the internal actions the failure
+    // interrupted (15 against 9 here; declared).
+    ("test_data", Mode::WithoutProcessesWithEvents),
+    ("test_runfiles", Mode::WithoutProcessesWithEvents),
+    ("test_dep_dep", Mode::WithoutProcessesWithEvents),
+    ("test_alone", Mode::WithoutProcessesWithEvents),
+    ("build_data", Mode::WithoutProcessesWithEvents),
+    // Two tests share the failing dependency: genuine's error reaches one
+    // of them (a race: here t_share2), native reports both FAILED TO
+    // BUILD (declared).
+    ("test_shared", Mode::StderrWithoutProcesses),
+];
+
+#[test]
+fn tests_whose_dependency_fails_to_build_print_like_genuine() {
+    replay_receipt("test-dep-failure-", 11, MODES);
+}

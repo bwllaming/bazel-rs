@@ -1,0 +1,12 @@
+# Two missing commas: every syntax error is reported.
+genrule(
+    name = "x"
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "y",
+    outs = ["y.txt"]
+    cmd = "touch $@",
+)

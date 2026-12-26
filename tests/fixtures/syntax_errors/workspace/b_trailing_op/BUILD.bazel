@@ -1,0 +1,8 @@
+# A trailing operator.
+CMD = "touch " +
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

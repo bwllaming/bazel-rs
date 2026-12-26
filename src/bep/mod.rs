@@ -544,6 +544,11 @@ struct State {
     files: bool,
     /// The build failed before it executed ([`failed_before_execution`]).
     early: Option<EarlyFailure>,
+    /// A failed action kept these requested targets from completing, by
+    /// label: the failed action ([`target_outcomes`], B108).
+    target_failures: HashMap<String, String>,
+    /// Requested targets a failure stopped before they completed.
+    unbuilt_targets: HashSet<String>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -723,6 +728,8 @@ pub fn install(options: &Options, header: Header) -> Result<(), (i32, String)> {
         bes,
         files: options.files(),
         early: None,
+        target_failures: HashMap::new(),
+        unbuilt_targets: HashSet::new(),
     };
     post_header(&mut state, &options.build_metadata);
     state.streamer.flush();
@@ -994,6 +1001,22 @@ pub struct EarlyFailure {
     pub execution: bool,
 }
 
+/// How the requested targets of a build that an action failure stopped
+/// completed (B108, crate::request): `failed` (label, the failed action it
+/// waited for: the target's TargetComplete fails with that action's
+/// failure detail, as genuine's root cause, also when the action is a
+/// dependency's — a `data` or runfiles dependency's), and `unbuilt` (not
+/// completed: their TargetComplete is aborted).
+pub fn target_outcomes(failed: Vec<(String, String)>, unbuilt: Vec<String>) {
+    if !active() {
+        return;
+    }
+    with_state(|state| {
+        state.target_failures = failed.into_iter().collect();
+        state.unbuilt_targets = unbuilt.into_iter().collect();
+    });
+}
+
 /// The build failed before it executed ([`EarlyFailure`]): but for a
 /// loading failure the expanded Pattern (children: the requested targets'
 /// TargetConfigured ids, aborted when the stream ends) and, in every case,
@@ -1086,8 +1109,15 @@ fn early_failure_category(message: &str) -> Option<(u32, &'static str, (i32, &'s
         (ANALYSIS, (18, "CONFIGURED_VALUE_CREATION_FAILED"))
     } else if message.contains("no such target '") {
         (PACKAGE_LOADING, (12, "TARGET_MISSING"))
-    } else if message.starts_with("cannot load '") {
+    } else if message.starts_with("cannot load '")
+        // A loaded `.bzl` file that does not compile (B107: BzlCompileFunction).
+        || message.starts_with("compilation of module '") && message.ends_with("' failed")
+    {
         (PACKAGE_LOADING, (10, "IMPORT_STARLARK_FILE_ERROR"))
+    } else if message.starts_with("Error evaluating '") && message.ends_with("' contains errors") {
+        // A wildcard over a package with errors (B107: a BUILD file that
+        // does not compile).
+        ((142, "target_patterns"), (4, "PACKAGE_NOT_FOUND"))
     } else if message.starts_with("missing input file '") {
         ((116, "execution"), (36, "SOURCE_INPUT_MISSING"))
     } else {
@@ -1909,6 +1939,32 @@ fn post_execution(state: &mut State, exit_code: i32) {
         if !planned.execute {
             continue;
         }
+        // A failed action kept the target from completing (B108): its own
+        // or a dependency's (TargetCompleteEvent with the root cause's
+        // failure detail; no TestSummary for a test that did not build).
+        if let Some(root) = state.target_failures.get(&target.label)
+            && let Some(&index) = by_id.get(root.as_str())
+        {
+            let mut children = Vec::new();
+            if let Some(event) = failed_events.remove(&index) {
+                children.push(event.id.clone());
+                events.push(event);
+            }
+            let error = state.actions[index].error.clone().unwrap_or_default();
+            let payload = Msg::new()
+                .strs(3, "tag", target.completion_tags.iter().cloned())
+                .msg(
+                    9,
+                    "failure_detail",
+                    failure_detail(&error, state.actions[index].exit_code),
+                );
+            events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
+            continue;
+        }
+        if state.unbuilt_targets.contains(&target.label) {
+            // Closed by an Aborted event at the end.
+            continue;
+        }
         // The producers of the target's reported files: built when each
         // succeeded.
         let mut producers: Vec<&str> = Vec::new();
@@ -2138,6 +2194,17 @@ fn failure_detail(error: &str, exit_code: i32) -> Msg {
             .is_some_and(|(_, rest)| !rest.starts_with("Timeout)")),
         None => error.contains("exit status: "),
     };
+    // A spawn's non-zero exit: SpawnExecException's message, without the
+    // action's `PROGRESS failed: (Exit N): ` the console prints before it
+    // (genuine captures tests/fixtures/bep action_failure,
+    // tests/fixtures/test_dep_failure).
+    if spawn_exit
+        && let Some((_, rest)) = message.split_once(" failed: (Exit ")
+        && let Some((code, tail)) = rest.split_once("): ")
+        && code.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        message = tail.to_owned();
+    }
     let mut detail = Msg::new().str(1, "message", message);
     if spawn_exit {
         detail = detail.msg(
@@ -2284,9 +2351,14 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
         )
         .timestamp_millis(5, "finish_time", millis(now));
     if exit_code != 0 {
+        // An action's failure is BuildFinished's detail for a `build` (or
+        // `run`), --keep_going or not; `test` reports none (genuine captures
+        // tests/fixtures/test_dep_failure, tests/fixtures/bep).
+        let action_detail = state.header.command != "test";
         let message = state
             .actions
             .iter()
+            .filter(|_| action_detail)
             .find(|action| !action.success)
             .and_then(|action| action.error.clone())
             .or_else(|| failure.map(str::to_owned));
@@ -2414,6 +2486,21 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             {
                 payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
             }
+            // A test a failure kept from completing: `test` aborts its
+            // TargetComplete without a reason (B108, genuine
+            // tests/fixtures/test_dep_failure; `build` says INCOMPLETE).
+            _ if state.header.command == "test"
+                && state.planned.as_ref().is_some_and(|planned| {
+                    planned.plan.targets.iter().any(|target| {
+                        let configuration = planned
+                            .plan
+                            .configurations
+                            .get(target.configuration)
+                            .map_or("none", |configuration| configuration.id.as_str());
+                        id::target_completed(&target.label, configuration).encode()
+                            == aborted.encode()
+                    })
+                }) => {}
             _ => payload = payload.enumeration(1, "reason", reason),
         }
         state

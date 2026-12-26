@@ -1,0 +1,8 @@
+# A load after another statement.
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)
+
+load(":defs.bzl", "V")
