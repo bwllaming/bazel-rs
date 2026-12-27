@@ -244,13 +244,14 @@ DEEP_NESTING_KINDS = {
     "method": lambda n: '"a"' + ".upper()" * n,
     "comprehension": lambda n: "[" * n + "a" + " for b in l]" * n,
     "clauses": lambda n: "[a" + " for b in l" * n + "]",
-    # Chains of a hundred operators over the wrapped expression,
+    # Chains of twenty operators over the wrapped expression,
     # parenthesised, in a call, under method calls, in a conditional (the
-    # review's blocker 1: the left operand's height counts).
-    "parens+infix": lambda n: _wrapped(n, "a", lambda x: f"({x})" + " + a" * 100),
-    "call+infix": lambda n: _wrapped(n, "a", lambda x: f"f({x})" + " + a" * 100),
-    "method+infix": lambda n: _wrapped(n, '"a"', lambda x: f"({x})" + ".upper()" * 25 + ' + "a"' * 50),
-    "ternary+infix": lambda n: _wrapped(n, "a", lambda x: f"({x} if a else a)" + " + a" * 100),
+    # review's blocker 1: the left operand's height counts). (Short enough
+    # for an unoptimized build's limit, 100, which CI's smoke tests run.)
+    "parens+infix": lambda n: _wrapped(n, "a", lambda x: f"({x})" + " + a" * 20),
+    "call+infix": lambda n: _wrapped(n, "a", lambda x: f"f({x})" + " + a" * 20),
+    "method+infix": lambda n: _wrapped(n, '"a"', lambda x: f"({x})" + ".upper()" * 5 + ' + "a"' * 10),
+    "ternary+infix": lambda n: _wrapped(n, "a", lambda x: f"({x} if a else a)" + " + a" * 20),
 }
 DEEP_NESTING_REJECTED = "internal error: stack overflow in Starlark parser"
 DEEP_NESTING_MAX = 2048
