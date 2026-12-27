@@ -1580,35 +1580,40 @@ where
                 if workers == running_count + lane.running {
                     let done = done_sender.clone();
                     let (receiver, failed) = (&job_receiver, &failed);
-                    let spawn = thread::Builder::new().spawn_scoped(scope, move || {
-                        loop {
-                            let work = {
-                                let receiver = receiver.lock().unwrap_or_else(|e| e.into_inner());
-                                receiver.recv()
-                            };
-                            // Closed: everything was dispatched.
-                            let Ok(work) = work else {
-                                return;
-                            };
-                            let finished = match work {
-                                Work::Action(job) => {
-                                    Done::Action(run_job(*job, cache, failed, keep_going, execute))
+                    // (Starlark: a deferred command line calls its
+                    // `map_each` functions, Deferred::apply.)
+                    let spawn = thread::Builder::new()
+                        .stack_size(crate::bazel_syntax::STARLARK_STACK)
+                        .spawn_scoped(scope, move || {
+                            loop {
+                                let work = {
+                                    let receiver =
+                                        receiver.lock().unwrap_or_else(|e| e.into_inner());
+                                    receiver.recv()
+                                };
+                                // Closed: everything was dispatched.
+                                let Ok(work) = work else {
+                                    return;
+                                };
+                                let finished = match work {
+                                    Work::Action(job) => Done::Action(run_job(
+                                        *job, cache, failed, keep_going, execute,
+                                    )),
+                                    Work::Leaf(leaf, inputs) => {
+                                        let leaves = leaves.expect("leaf work has leaves");
+                                        let panicked = run_leaf(leaves, leaf, &inputs, failed);
+                                        // The inputs' results are released before
+                                        // the completion: the dispatcher unwraps
+                                        // them once every worker is joined.
+                                        drop(inputs);
+                                        Done::Leaf(leaf, panicked)
+                                    }
+                                };
+                                if done.send(finished).is_err() {
+                                    return;
                                 }
-                                Work::Leaf(leaf, inputs) => {
-                                    let leaves = leaves.expect("leaf work has leaves");
-                                    let panicked = run_leaf(leaves, leaf, &inputs, failed);
-                                    // The inputs' results are released before
-                                    // the completion: the dispatcher unwraps
-                                    // them once every worker is joined.
-                                    drop(inputs);
-                                    Done::Leaf(leaf, panicked)
-                                }
-                            };
-                            if done.send(finished).is_err() {
-                                return;
                             }
-                        }
-                    });
+                        });
                     match spawn {
                         Ok(_) => workers += 1,
                         Err(error) => {

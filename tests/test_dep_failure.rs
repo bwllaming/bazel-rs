@@ -67,5 +67,5 @@ const MODES: &[(&str, Mode)] = &[
 
 #[test]
 fn tests_whose_dependency_fails_to_build_print_like_genuine() {
-    replay_receipt("test-dep-failure-", 14, MODES);
+    replay_receipt("test-dep-failure-", 15, MODES);
 }

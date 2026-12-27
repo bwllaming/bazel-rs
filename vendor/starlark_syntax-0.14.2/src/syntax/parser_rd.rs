@@ -44,19 +44,40 @@ pub(crate) type Lexeme = Result<(usize, Token, usize), EvalException>;
 // Modified (bazel-rs, B109): the parser and every pass over the syntax tree
 // (validation, compilation, `Drop`) recurse, so input nested deep enough
 // overflowed the thread's stack (SIGSEGV) before any error was reported.
-// The parser now counts how deep it is: its recursion (`depth`) and the
-// nesting of the tree it builds (`nesting`: one per unary operator, operand
-// of a chained binary operator, container, conditional, block, three per
-// `lambda` or `def`, two per `.`/call/index suffix — the passes' measured
-// cost per level). Past either limit it fails with an
-// `ErrorKind::StackOverflow` error at the current token, as Bazel's parser
-// reports its StackOverflowError (Parser.java:1371-1390). The limits keep
-// the deepest pass well inside an 8 MiB thread (bazel-rs runs Starlark on
-// threads of 8 MiB or more); an unoptimized build spends about six times the
-// stack per level, so its limit is lower.
+// The parser now bounds both. `depth` counts its own recursion. `peak`
+// bounds the height of the tree it builds, by this invariant: every node
+// built so far lies no deeper than `peak` (in weighted levels below the
+// statement's root), checked against `MAX_NESTING` at every step. `nesting`
+// is the level the fresh children of the node being parsed start at. A
+// production keeps the invariant in one of three ways: it parses fresh
+// children deeper (`nest`: a container's elements, a unary operand, a
+// block, a `lambda`'s body); it puts a node with children of its own over
+// what it already built — a chain's operator over its left operand, a call
+// or index over its function or object, a conditional over its first
+// branch — whose other children are parsed deeper (`open`) and which then
+// counts everything built before it as deeper too (`close`: what was built
+// now hangs below the node); or it puts a node without children of its
+// own over it (`cover`: an `.attr`, a tuple, a comprehension's clause, a
+// statement). So the left side's height counts: a parenthesised chain
+// under a chain, a call's or a conditional's, and a comprehension's
+// clauses, which the parser builds in loops, reach the limit too. Each
+// production measures from its own start (`scope`: `peak` set to
+// `nesting`, the larger of the two kept on return), so siblings do not add
+// up. The weights follow the passes' measured cost per level: one per
+// unary operator, chained operator, container, conditional, comprehension
+// clause and block; two per `.attr`/call/index suffix; three per `lambda`
+// or `def`. Past `MAX_NESTING` (or `MAX_RECURSION` frames) the parser fails
+// with an `ErrorKind::StackOverflow` error at the current token, as Bazel's
+// parser reports its StackOverflowError (Parser.java:1371-1390), so no tree
+// is ever higher than the limit. The limits keep the deepest pass inside
+// half of an 8 MiB thread (bazel-rs runs Starlark on threads of 8 MiB or
+// more) and the parser and `Drop` inside 2 MiB; an unoptimized build spends
+// five to eight times the stack per level, so its limit is lower
+// (docs/STARLARK_VENDOR.md "Deep nesting").
 
-/// The deepest nesting of the syntax tree the parser builds.
-pub(crate) const MAX_NESTING: usize = if cfg!(debug_assertions) { 150 } else { 800 };
+/// The greatest height (in weighted levels) of the syntax tree the parser
+/// builds.
+pub(crate) const MAX_NESTING: usize = if cfg!(debug_assertions) { 100 } else { 800 };
 
 /// The deepest recursion of the parser itself (about four frames per level
 /// of nesting at most).
@@ -90,8 +111,11 @@ pub(crate) struct ParserRd<'a, I: Iterator<Item = Lexeme>> {
     state: ParserState<'a>,
     /// The parser's recursion ([`MAX_RECURSION`]).
     depth: usize,
-    /// The nesting of the tree being built ([`MAX_NESTING`]).
+    /// The levels of the tree around the production being parsed.
     nesting: usize,
+    /// The height bound of the tree being built ([`MAX_NESTING`]; the
+    /// invariant above).
+    peak: usize,
 }
 
 impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
@@ -108,6 +132,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             state,
             depth: 0,
             nesting: 0,
+            peak: 0,
         }
     }
 
@@ -128,28 +153,80 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         )
     }
 
-    /// Enter a recursive production `nesting` levels deeper in the tree.
+    /// Enter a recursive production `nesting` levels deeper in the tree,
+    /// measuring its subtree from there ([`Self::scope`]); the saved peak
+    /// for [`Self::leave`].
     #[inline]
-    fn enter(&mut self, nesting: usize) -> Result<(), EvalException> {
+    fn enter(&mut self, nesting: usize) -> Result<usize, EvalException> {
         self.depth += 1;
-        self.nest(nesting)
+        self.nest(nesting)?;
+        Ok(self.scope())
     }
 
     #[inline]
-    fn leave(&mut self, nesting: usize) {
+    fn leave(&mut self, nesting: usize, peak: usize) {
+        self.unscope(peak);
         self.depth -= 1;
         self.nesting -= nesting;
     }
 
-    /// Go `nesting` levels deeper in the tree (a container's elements, a
-    /// chain's next operand) without recursing.
+    /// Parse the next children `nesting` levels deeper in the tree (a
+    /// container's elements, a unary operand) without recursing; undone by
+    /// `self.nesting -= nesting`.
     #[inline]
     fn nest(&mut self, nesting: usize) -> Result<(), EvalException> {
         self.nesting += nesting;
-        if self.depth > MAX_RECURSION || self.nesting > MAX_NESTING {
+        self.peak = self.peak.max(self.nesting);
+        self.check()
+    }
+
+    /// A node `levels` above what the production built so far, without
+    /// children of its own (an `.attr` suffix over its object, a tuple over
+    /// its elements, a comprehension's clause).
+    #[inline]
+    fn cover(&mut self, levels: usize) -> Result<(), EvalException> {
+        self.peak += levels;
+        self.check()
+    }
+
+    /// A node `levels` above what the production built so far (a chain's
+    /// operator over its left operand, a call over its function, a
+    /// conditional over its first branch), before its fresh children
+    /// `levels` deeper: the bound of what was built, for [`Self::close`].
+    #[inline]
+    fn open(&mut self, levels: usize) -> Result<usize, EvalException> {
+        let built = self.peak;
+        self.nest(levels)?;
+        Ok(built)
+    }
+
+    /// After the children of a node [`Self::open`] began: the node's
+    /// level again, the bound covering it over what was built before.
+    #[inline]
+    fn close(&mut self, levels: usize, built: usize) -> Result<(), EvalException> {
+        self.nesting -= levels;
+        self.peak = self.peak.max(built + levels);
+        self.check()
+    }
+
+    #[inline]
+    fn check(&mut self) -> Result<(), EvalException> {
+        if self.depth > MAX_RECURSION || self.peak > MAX_NESTING {
             return Err(self.too_deep());
         }
         Ok(())
+    }
+
+    /// Measure the production starting here from its own level: the saved
+    /// peak, restored (the larger kept) by [`Self::unscope`].
+    #[inline]
+    fn scope(&mut self) -> usize {
+        std::mem::replace(&mut self.peak, self.nesting)
+    }
+
+    #[inline]
+    fn unscope(&mut self, peak: usize) {
+        self.peak = self.peak.max(peak);
     }
 
     #[inline]
@@ -293,6 +370,16 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     // ==================== Statements ====================
 
     fn parse_stmt(&mut self) -> Result<AstStmt, EvalException> {
+        // (Each statement measured from its own level: siblings never add up.)
+        let peak = self.scope();
+        let stmt = self.parse_stmt_inner()?;
+        // (The statement's node over its children.)
+        self.cover(1)?;
+        self.unscope(peak);
+        Ok(stmt)
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<AstStmt, EvalException> {
         match self.peek() {
             Some(Token::Def) => self.parse_def_stmt(),
             Some(Token::If) => self.parse_if_stmt(),
@@ -302,9 +389,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_def_stmt(&mut self) -> Result<AstStmt, EvalException> {
-        self.enter(3)?;
+        let peak = self.enter(3)?;
         let result = self.parse_def_stmt_inner();
-        self.leave(3);
+        self.leave(3, peak);
         result
     }
 
@@ -340,9 +427,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_if_body(&mut self, l: usize) -> Result<AstStmt, EvalException> {
-        self.enter(1)?;
+        let peak = self.enter(1)?;
         let result = self.parse_if_body_inner(l);
-        self.leave(1);
+        self.leave(1, peak);
         result
     }
 
@@ -371,6 +458,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_for_stmt(&mut self) -> Result<AstStmt, EvalException> {
+        let peak = self.enter(1)?;
+        let result = self.parse_for_stmt_inner();
+        self.leave(1, peak);
+        result
+    }
+
+    fn parse_for_stmt_inner(&mut self) -> Result<AstStmt, EvalException> {
         let l = self.pos();
         self.consume(&Token::For);
         let var_expr = self.parse_expr_list()?;
@@ -393,9 +487,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_suite(&mut self) -> Result<AstStmt, EvalException> {
-        self.enter(1)?;
+        let peak = self.enter(1)?;
         let result = self.parse_suite_inner();
-        self.leave(1);
+        self.leave(1, peak);
         result
     }
 
@@ -693,6 +787,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         } else if trailing_comma && !allow_trailing_comma {
             grammar_util::reject_unparenthesized_tuple_trailing_comma(self.state.codemap, l, r)
         } else {
+            // (Over its elements, parsed at the same level.)
+            self.cover(1)?;
             Ok(Expr::Tuple(items).ast(l, r))
         }
     }
@@ -732,8 +828,11 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
 
     /// Parse at the BitOrExpr precedence level (excludes comparisons, and, or).
     fn parse_bitor_expr(&mut self) -> Result<AstExpr, EvalException> {
+        let peak = self.scope();
         let lhs = self.parse_unary()?;
-        self.continue_infix(lhs, 7)
+        let result = self.continue_infix(lhs, 7);
+        self.unscope(peak);
+        result
     }
 
     fn is_test_start(&self) -> bool {
@@ -763,9 +862,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
 
     /// Parse a `Test` expression (includes ternary if/else and lambda).
     fn parse_test(&mut self) -> Result<AstExpr, EvalException> {
-        self.enter(0)?;
+        let peak = self.enter(0)?;
         let result = self.parse_test_inner();
-        self.leave(0);
+        self.leave(0, peak);
         result
     }
 
@@ -783,9 +882,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_lambda(&mut self) -> Result<AstExpr, EvalException> {
-        self.enter(3)?;
+        let peak = self.enter(3)?;
         let result = self.parse_lambda_inner();
-        self.leave(3);
+        self.leave(3, peak);
         result
     }
 
@@ -875,9 +974,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_expr(&mut self, min_bp: u8) -> Result<AstExpr, EvalException> {
-        self.enter(0)?;
+        let peak = self.enter(0)?;
         let result = self.parse_expr_inner(min_bp);
-        self.leave(0);
+        self.leave(0, peak);
         result
     }
 
@@ -897,9 +996,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             self.parse_unary()?
         };
 
-        // Each operand of a chain nests the tree one level deeper (left
-        // associative: the first operator is the deepest).
-        let mut chain = 0;
+        // Each operator of a chain wraps the left operand one level higher
+        // (left associative: the first operator is the deepest).
         while let Some(tok) = self.peek() {
             // Handle `not in` as a two-token operator
             if matches!(tok, Token::Not) {
@@ -914,9 +1012,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     return Err(self.error_expected("'in' after 'not'"));
                 }
                 self.consume(&Token::In);
-                self.nest(1)?;
-                chain += 1;
+                let built = self.open(1)?;
                 let rhs = self.parse_expr(right_bp)?;
+                self.close(1, built)?;
                 let r = rhs.span.end();
                 lhs = Expr::Op(Box::new(lhs), BinOp::NotIn, Box::new(rhs))
                     .ast(l.get() as usize, r.get() as usize);
@@ -932,9 +1030,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
             let l = lhs.span.begin();
             self.advance(); // consume operator
-            self.nest(1)?;
-            chain += 1;
+            let built = self.open(1)?;
             let rhs = self.parse_expr(right_bp)?;
+            self.close(1, built)?;
             let r = rhs.span.end();
             lhs =
                 Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
@@ -943,14 +1041,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
         }
 
-        self.nesting -= chain;
         Ok(lhs)
     }
 
     fn parse_unary(&mut self) -> Result<AstExpr, EvalException> {
-        self.enter(0)?;
+        let peak = self.enter(0)?;
         let result = self.parse_unary_inner();
-        self.leave(0);
+        self.leave(0, peak);
         result
     }
 
@@ -990,9 +1087,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     // ==================== Primary Expressions ====================
 
     fn parse_primary(&mut self) -> Result<AstExpr, EvalException> {
-        self.enter(0)?;
+        let peak = self.enter(0)?;
         let result = self.parse_primary_inner();
-        self.leave(0);
+        self.leave(0, peak);
         result
     }
 
@@ -1001,18 +1098,11 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         self.suffixes(lhs)
     }
 
-    /// The `.attr`, `(call)` and `[index]` suffixes of `lhs`: each nests the
-    /// tree two levels deeper (their passes' cost).
+    /// The `.attr`, `(call)` and `[index]` suffixes of `lhs`, which the
+    /// calling production built: each wraps it, and its own children parsed
+    /// at the same level, two levels higher (their passes' cost).
     fn suffixes(&mut self, mut lhs: AstExpr) -> Result<AstExpr, EvalException> {
-        let mut chain = 0;
         loop {
-            if matches!(
-                self.peek(),
-                Some(Token::Dot | Token::OpeningRound | Token::OpeningSquare)
-            ) {
-                self.nest(2)?;
-                chain += 2;
-            }
             match self.peek() {
                 Some(Token::Dot) => {
                     let l = lhs.span.begin().get() as usize;
@@ -1020,11 +1110,14 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     let ident = self.parse_identifier_string()?;
                     let r = self.last_end;
                     lhs = Expr::Dot(Box::new(lhs), ident).ast(l, r);
+                    self.cover(2)?;
                 }
                 Some(Token::OpeningRound) => {
                     let l = lhs.span.begin().get() as usize;
                     self.consume(&Token::OpeningRound);
+                    let built = self.open(2)?;
                     let args = self.parse_comma_separated_args()?;
+                    self.close(2, built)?;
                     self.expect(&Token::ClosingRound)?;
                     let r = self.last_end;
                     lhs = Expr::check_call(lhs, args, &mut self.state).ast(l, r);
@@ -1032,13 +1125,14 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                 Some(Token::OpeningSquare) => {
                     let l = lhs.span.begin().get() as usize;
                     self.consume(&Token::OpeningSquare);
+                    let built = self.open(2)?;
                     lhs = self.parse_index_or_slice(lhs, l)?;
+                    self.close(2, built)?;
                 }
                 _ => break,
             }
         }
 
-        self.nesting -= chain;
         Ok(lhs)
     }
 
@@ -1327,7 +1421,10 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     /// Parse the `{CompClause}` tail of a comprehension. `Comp` matches the
     /// spec's `CompClause` non-terminal: `for LoopVariables in Test | if Test`.
     fn parse_comp_clauses(&mut self) -> Result<(ForClause, Vec<Clause>), EvalException> {
+        // Each clause nests what follows it one level deeper (the compiler
+        // writes a `for` clause around the rest, ClauseCompiled::write_bc).
         let for_clause = self.parse_for_clause()?;
+        self.cover(1)?;
         let mut clauses = Vec::new();
         loop {
             match self.peek() {
@@ -1338,6 +1435,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                 }
                 _ => break,
             }
+            self.cover(1)?;
         }
         Ok((for_clause, clauses))
     }
@@ -1534,6 +1632,14 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_argument(&mut self) -> Result<AstArgument, EvalException> {
+        // (A recursive production: `f(f(f(…)))` recurses through here.)
+        let peak = self.enter(0)?;
+        let result = self.parse_argument_inner();
+        self.leave(0, peak);
+        result
+    }
+
+    fn parse_argument_inner(&mut self) -> Result<AstArgument, EvalException> {
         let l = self.pos();
         match self.peek() {
             Some(Token::StarStar) => {
@@ -1589,7 +1695,6 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
 
     /// Continue parsing infix operators on an already-parsed LHS.
     fn continue_infix(&mut self, mut lhs: AstExpr, min_bp: u8) -> Result<AstExpr, EvalException> {
-        let mut chain = 0;
         while let Some(tok) = self.peek() {
             if matches!(tok, Token::Not) {
                 let (_, left_bp, right_bp) = (BinOp::NotIn, 5u8, 6u8);
@@ -1602,9 +1707,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     return Err(self.error_expected("'in' after 'not'"));
                 }
                 self.advance();
-                self.nest(1)?;
-                chain += 1;
+                let built = self.open(1)?;
                 let rhs = self.parse_expr(right_bp)?;
+                self.close(1, built)?;
                 let r = rhs.span.end();
                 lhs = Expr::Op(Box::new(lhs), BinOp::NotIn, Box::new(rhs))
                     .ast(l.get() as usize, r.get() as usize);
@@ -1620,9 +1725,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
             let l = lhs.span.begin();
             self.advance();
-            self.nest(1)?;
-            chain += 1;
+            let built = self.open(1)?;
             let rhs = self.parse_expr(right_bp)?;
+            self.close(1, built)?;
             let r = rhs.span.end();
             lhs =
                 Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
@@ -1630,7 +1735,6 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                 self.reject_chained_comparison()?;
             }
         }
-        self.nesting -= chain;
         Ok(lhs)
     }
 
@@ -1639,11 +1743,12 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         if self.peek() == Some(&Token::If) {
             let l = expr.span.begin().get() as usize;
             self.advance();
-            self.nest(1)?;
+            // (Over the branch the calling production built.)
+            let built = self.open(1)?;
             let cond = self.parse_or_test()?;
             self.expect(&Token::Else)?;
             let else_expr = self.parse_test()?;
-            self.nesting -= 1;
+            self.close(1, built)?;
             let r = self.last_end;
             Ok(Expr::If(Box::new((cond, expr, else_expr))).ast(l, r))
         } else {

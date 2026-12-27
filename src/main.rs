@@ -3552,8 +3552,10 @@ fn release_engine(engine: Engine) {
         _ if engine.skips_teardown() => std::mem::forget(engine),
         _ => {
             // A thread that cannot be spawned drops the engine right here.
+            // (Its Starlark modules' compiled functions drop recursively.)
             let _ = std::thread::Builder::new()
                 .name("engine-drop".to_owned())
+                .stack_size(bazel_rs::bazel_syntax::STARLARK_STACK)
                 .spawn(move || drop(engine));
         }
     }

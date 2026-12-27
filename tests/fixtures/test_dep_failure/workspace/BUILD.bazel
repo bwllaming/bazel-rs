@@ -75,3 +75,10 @@ script_test(
     name = "fast2",
     shard_count = 2,
 )
+
+# A test --test_tag_filters excludes: built, never tested (B111: no test
+# events announced).
+script_test(
+    name = "fast_tagged",
+    tags = ["skipme"],
+)

@@ -2189,17 +2189,17 @@ fn post_execution(state: &mut State, exit_code: i32) {
             }
             if summaries.contains_key(target.label.as_str()) {
                 children.push(id::test_summary(&target.label, &configuration));
-            } else if tests.is_none_or(Vec::is_empty) {
+            } else if tests.is_none_or(Vec::is_empty)
+                && let Some(&(runs, shards)) = state.test_plan.get(target.label.as_str())
+            {
                 // A test that built but did not run (a failure stopped the
                 // build first): TargetCompleteEvent still announces its
                 // attempts and summary — each run and shard's first
                 // attempt — which the end aborts (B111, genuine
-                // tests/fixtures/test_dep_failure `test_built`).
-                let (runs, shards) = state
-                    .test_plan
-                    .get(target.label.as_str())
-                    .copied()
-                    .unwrap_or((1, 1));
+                // tests/fixtures/test_dep_failure `test_built`). Only a test
+                // the command runs (TargetCompletor: skyKey.willTest()):
+                // one the test filters excluded announces none
+                // (`test_tag_filtered`).
                 for run in 1..=runs {
                     for shard in 1..=shards {
                         children.push(id::test_result(

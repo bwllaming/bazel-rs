@@ -48,6 +48,8 @@ CASES += [
     ("test_built", "test", [], ["//:fast1", "//:t_data", "//:fast2"]),
     ("test_built_runs", "test", ["--runs_per_test=2"], ["//:fast1", "//:t_data"]),
     ("test_built_kg", "test", [KG], ["//:fast1", "//:t_data", "//:fast2"]),
+    # A test the tag filter excludes, the command successful.
+    ("test_tag_filtered", "test", ["--test_tag_filters=-skipme"], ["//:fast1", "//:fast_tagged"]),
 ]
 
 # Lines that depend on timing, loading or the host.

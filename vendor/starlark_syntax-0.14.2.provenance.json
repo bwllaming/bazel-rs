@@ -39,8 +39,8 @@
         "sha256": "7137152ed9df2b8bcf0d610c306e9c0473f520806edd2b7ddfe9cfaaeb0b148b"
       },
       "current": {
-        "size": 63202,
-        "sha256": "30d537a6983a891b147558ef427312ad4ca025ab436b41f7cdb1a3443708cd0d"
+        "size": 68181,
+        "sha256": "c247da6fb8197fea035995fc7fa84dd804dc7694d3fec253e2a18d1ba9f51ae9"
       }
     }
   ],
@@ -53,5 +53,5 @@
       "sha256": "50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a"
     }
   },
-  "scope": "Tab whitespace lexing and backslash-literal-tab rejection (src/lexer.rs); unparenthesized tuples where Bazel's grammar takes `expr` (src/syntax/parser_rd.rs: for iterable, subscripts of any arity indexing with a tuple, tuple expression statements; Index2 kept only for dialects with types; a recursion and nesting limit failing with ErrorKind::StackOverflow instead of overflowing the thread's stack, B109). No general string/Unicode/byte semantics, dialect, AST type, source rewriting, dependency version or feature change. All published archive files preserved; LICENSE is the sole addition."
+  "scope": "Tab whitespace lexing and backslash-literal-tab rejection (src/lexer.rs); unparenthesized tuples where Bazel's grammar takes `expr` (src/syntax/parser_rd.rs: for iterable, subscripts of any arity indexing with a tuple, tuple expression statements; Index2 kept only for dialects with types; a recursion limit and a bound on the syntax tree's height failing with ErrorKind::StackOverflow instead of overflowing the thread's stack, B109). No general string/Unicode/byte semantics, dialect, AST type, source rewriting, dependency version or feature change. All published archive files preserved; LICENSE is the sole addition."
 }

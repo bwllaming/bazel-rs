@@ -2016,42 +2016,15 @@ pub(crate) mod tests {
         );
     }
 
-    /// A loopback port nothing listens on and nothing CAN listen on while
-    /// the returned sockets live. Binding port 0 and dropping the listener
-    /// (the old recipe) freed the port at once: any other test server binding
-    /// port 0 could get it, and the "refused" request then reached that
-    /// server, failed this test (a status instead of a refusal, or a reset)
-    /// and consumed a response the other test expected. Here the port is the
-    /// local end of an established connection: its socket has no
-    /// SO_REUSEADDR, so the kernel refuses every bind of the port (explicit or
-    /// port 0) while it lives, and a SYN to it finds no listener (RST, i.e.
-    /// ECONNREFUSED). The peer listener must stay open too, or it would reset
-    /// the connection and release the port.
-    #[cfg(target_os = "linux")]
-    fn refused_port() -> ((std::net::TcpListener, std::net::TcpStream), u16) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let port = stream.local_addr().unwrap().port();
-        assert_eq!(
-            std::net::TcpListener::bind(("127.0.0.1", port))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AddrInUse
-        );
-        ((listener, stream), port)
-    }
-
     /// B100: a refused connection (java.net.ConnectException) makes
     /// DownloadManager try the whole download again
     /// `--experimental_repository_downloader_retries` (5) more times, every
     /// mirror in every round, each failure reported; so does a round in
     /// which one mirror was refused and another answered 404 (the
     /// aggregated failure's suppressed causes count); a 404 alone is final.
-    /// (Linux only: refused_port.)
-    #[cfg(target_os = "linux")]
     #[test]
     fn refused_connections_make_the_whole_download_try_again() {
-        let (_held, port) = refused_port();
+        let port = crate::test_ports::refused_port();
         let refused = Url::parse(&format!("http://127.0.0.1:{port}/f")).unwrap();
         let rounds = DOWNLOAD_RETRIES as usize + 1;
         for (missing_mirror, refused_mirror, reports) in [
@@ -2103,8 +2076,6 @@ pub(crate) mod tests {
         }
     }
 
-    // Linux only: Linux's refusal to bind a port held by a connected socket.
-    #[cfg(target_os = "linux")]
     #[test]
     fn bazel_failure_classes_and_messages_for_status_and_connection_errors() {
         let server = Server::new(
@@ -2147,7 +2118,7 @@ pub(crate) mod tests {
             BazelFailure::new(UNRECOVERABLE, "GET returned 418 Fixture")
         );
         // A closed port: java.net.ConnectException "Connection refused".
-        let (_held, port) = refused_port();
+        let port = crate::test_ports::refused_port();
         let refused = open_detailed(
             &client().unwrap(),
             &Url::parse(&format!("http://127.0.0.1:{port}/x")).unwrap(),

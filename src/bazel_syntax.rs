@@ -125,6 +125,25 @@ pub fn render(path: &str, errors: &[SyntaxError]) -> Option<String> {
     )
 }
 
+/// The stack of a thread that parses, compiles, evaluates or drops Starlark
+/// (B109): the vendored parser's `MAX_NESTING` bounds a tree's height to
+/// what evaluates on 8 MiB with room to spare (docs/STARLARK_VENDOR.md
+/// "Deep nesting"); the threads bazel-rs starts for it have 16 MiB (the
+/// main thread has the platform's 8 MiB).
+pub const STARLARK_STACK: usize = 16 << 20;
+
+/// `scope.spawn(f)` on a thread of [`STARLARK_STACK`]: one that can reach
+/// Starlark (B109).
+pub(crate) fn spawn_scoped<'scope, 'env, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    f: impl FnOnce() -> T + Send + 'scope,
+) -> std::thread::ScopedJoinHandle<'scope, T> {
+    std::thread::Builder::new()
+        .stack_size(STARLARK_STACK)
+        .spawn_scoped(scope, f)
+        .expect("failed to spawn thread")
+}
+
 /// Bazel's report of a file nested deeper than its parser's stack (B109):
 /// Parser.parseFile catches the StackOverflowError (Parser.java:1371-1390)
 /// and reports it at the current token, followed by the Java stack trace
@@ -3388,20 +3407,20 @@ mod tests {
     #[test]
     fn starlark_parser_stops_at_its_nesting_limit() {
         use starlark::syntax::{AstModule, Dialect};
-        // Below the unoptimized build's limit (150 levels; three per
+        // Below the unoptimized build's limit (100 levels; three per
         // lambda, four per `.method()`), then far beyond any.
         type Chain = (&'static str, fn(usize) -> String, usize);
         let chains: [Chain; 10] = [
-            ("not", |n| "not ".repeat(n) + "True", 120),
-            ("if/else", |n| "1 if True else ".repeat(n) + "1", 120),
-            ("lambda", |n| "lambda: ".repeat(n) + "1", 40),
-            ("minus", |n| "-".repeat(n) + "1", 120),
-            ("paren", |n| "(".repeat(n) + "1" + &")".repeat(n), 120),
-            ("list", |n| "[".repeat(n) + "1" + &"]".repeat(n), 120),
-            ("dict", |n| "{1: ".repeat(n) + "1" + &"}".repeat(n), 120),
-            ("plus", |n| vec!["1"; n].join(" + "), 120),
-            ("method", |n| "\"a\"".to_owned() + &".upper()".repeat(n), 30),
-            ("call", |n| "len(".repeat(n) + "[]" + &")".repeat(n), 60),
+            ("not", |n| "not ".repeat(n) + "True", 80),
+            ("if/else", |n| "1 if True else ".repeat(n) + "1", 80),
+            ("lambda", |n| "lambda: ".repeat(n) + "1", 25),
+            ("minus", |n| "-".repeat(n) + "1", 80),
+            ("paren", |n| "(".repeat(n) + "1" + &")".repeat(n), 80),
+            ("list", |n| "[".repeat(n) + "1" + &"]".repeat(n), 80),
+            ("dict", |n| "{1: ".repeat(n) + "1" + &"}".repeat(n), 80),
+            ("plus", |n| vec!["1"; n].join(" + "), 80),
+            ("method", |n| "\"a\"".to_owned() + &".upper()".repeat(n), 20),
+            ("call", |n| "len(".repeat(n) + "[]" + &")".repeat(n), 40),
         ];
         for (name, chain, shallow) in chains {
             let (shallow, deep) = std::thread::Builder::new()
@@ -3446,6 +3465,218 @@ mod tests {
         assert_eq!(
             stack_overflow("p", "x = '\u{c3}\u{a9}' (", 12, true).column,
             11
+        );
+    }
+
+    /// The vendored parser's `MAX_NESTING` (parser_rd.rs, not exported):
+    /// the tree's height bound in weighted levels.
+    const MAX_NESTING: usize = if cfg!(debug_assertions) { 100 } else { 800 };
+
+    /// The height of `ast`'s expression trees, counted without recursion
+    /// (each expression node one level).
+    fn expression_height(ast: &starlark::syntax::AstModule) -> usize {
+        let mut stack = Vec::new();
+        ast.statement().visit_expr(|expr| stack.push((expr, 1)));
+        let mut height = 0;
+        while let Some((expr, depth)) = stack.pop() {
+            height = height.max(depth);
+            expr.visit_expr(|child| stack.push((child, depth + 1)));
+        }
+        height
+    }
+
+    /// What became of `source` (a `.bzl` module with `a`, `l`, `s` and `f`
+    /// in scope): parsed on a 2 MiB thread — the smallest — its expression
+    /// height measured and the tree dropped there (Ok), or the nesting
+    /// limit's error (Err(true)) or another error (Err(false)); when it
+    /// parsed, compiled and evaluated on an 8 MiB thread (the smallest
+    /// that evaluates Starlark). A stack overflow aborts the test process.
+    fn parse_and_run(source: String) -> Result<usize, bool> {
+        use starlark::syntax::{AstModule, Dialect};
+        let program = format!(
+            "a = 1\nl = [1]\ns = \"s\"\ndef f(*args, **kwargs):\n    return 1\nX = {source}\n"
+        );
+        let dialect = || Dialect {
+            enable_lambda: true,
+            ..Dialect::Extended
+        };
+        let parsed = {
+            let program = program.clone();
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(
+                    move || match AstModule::parse("x.bzl", program, &dialect()) {
+                        Ok(ast) => Ok(expression_height(&ast)),
+                        Err(error) => Err(matches!(
+                            error.kind(),
+                            starlark::ErrorKind::StackOverflow(_)
+                        )),
+                    },
+                )
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        if parsed.is_ok() {
+            std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(move || {
+                    let ast = AstModule::parse("x.bzl", program, &dialect()).unwrap();
+                    let globals = starlark::environment::Globals::standard();
+                    starlark::environment::Module::with_temp_heap(|module| {
+                        let mut eval = starlark::eval::Evaluator::new(&module);
+                        let _ = eval.eval_module(ast, &globals);
+                    });
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+        parsed
+    }
+
+    /// Review blocker 1 (B109): a node over a left side the production
+    /// already built — a chain's operator, a suffix, a conditional — counts
+    /// that side's height, so parenthesised chains of chains, calls,
+    /// attribute chains and conditionals wrapping chains stay below the
+    /// limit or fail with its error; the tree is never higher than the
+    /// limit (plus the leaves' own levels).
+    #[test]
+    fn left_operands_count_their_height() {
+        let m = MAX_NESTING - 20;
+        let nested = |k: usize, wrap: &dyn Fn(String) -> String| {
+            let mut x = "a".to_owned();
+            for _ in 0..k {
+                x = wrap(x);
+            }
+            x
+        };
+        let terms = |m: usize| " + a".repeat(m);
+        type Wrap = Box<dyn Fn(String) -> String>;
+        let forms: Vec<(&str, Wrap)> = vec![
+            (
+                "parens+infix",
+                Box::new(move |x| format!("({x}){}", terms(m))),
+            ),
+            (
+                "call+infix",
+                Box::new(move |x| format!("f({x}){}", terms(m))),
+            ),
+            (
+                "attributes+infix",
+                Box::new(move |x| format!("({x}){}{}", ".upper".repeat(m / 4), terms(m / 2))),
+            ),
+            (
+                "ternary",
+                Box::new(move |x| format!("({x}{} if a else a)", terms(m))),
+            ),
+            (
+                "index+infix",
+                Box::new(move |x| format!("l[{x}]{}", terms(m))),
+            ),
+            (
+                "comprehension+infix",
+                Box::new(move |x| format!("[{x}{} for b in l]", terms(m))),
+            ),
+        ];
+        for (name, wrap) in &forms {
+            for k in [1, 2, 4, 40] {
+                match parse_and_run(nested(k, wrap)) {
+                    Ok(height) => assert!(
+                        height <= MAX_NESTING + 4,
+                        "{name} x{k}: height {height} above the limit"
+                    ),
+                    Err(overflow) => assert!(overflow, "{name} x{k}: not the limit's error"),
+                }
+            }
+            // Two of them exceed the limit.
+            assert_eq!(parse_and_run(nested(2, wrap)), Err(true), "{name}");
+        }
+    }
+
+    /// Random nestings of every construct, up to tens of thousands of
+    /// tokens: each parses on a 2 MiB thread and, when it parsed, compiles
+    /// and evaluates on an 8 MiB one, without overflowing a stack, and the
+    /// tree is never higher than the limit.
+    #[test]
+    fn random_nestings_never_overflow() {
+        type Wrapper = dyn Fn(&str, usize) -> String;
+        let wrappers: &[&Wrapper] = &[
+            &|x, _| format!("({x})"),
+            &|x, _| format!("[{x}]"),
+            &|x, _| format!("[{x}, a]"),
+            &|x, _| format!("{{a: {x}}}"),
+            &|x, _| format!("{{{x}: a for b in l}}"),
+            &|x, _| format!("f({x})"),
+            &|x, _| format!("f(a, b = {x})"),
+            &|x, _| format!("f({x})(a)"),
+            &|x, _| format!("{x}.upper"),
+            &|x, _| format!("({x}).upper()"),
+            &|x, _| format!("{x}[0]"),
+            &|x, _| format!("l[{x}]"),
+            &|x, _| format!("l[{x}:]"),
+            &|x, _| format!("-({x})"),
+            &|x, _| format!("-{x}"),
+            &|x, _| format!("not ({x})"),
+            &|x, _| format!("not {x}"),
+            &|x, _| format!("({x}) + a"),
+            &|x, _| format!("a + ({x})"),
+            &|x, _| format!("{x} + a"),
+            &|x, _| format!("{x} * a == a"),
+            &|x, _| format!("{x} in l"),
+            &|x, _| format!("({x} if a else a)"),
+            &|x, _| format!("(a if {x} else a)"),
+            &|x, _| format!("(a if a else {x})"),
+            &|x, _| format!("{x} if a else a"),
+            &|x, _| format!("(lambda: {x})"),
+            &|x, _| format!("(lambda b = {x}: b)"),
+            &|x, _| format!("[{x} for b in l]"),
+            &|x, _| format!("[a for b in l if {x}]"),
+            &|x, _| format!("[a for b in {x}]"),
+            &|x, _| format!("({x}, a)"),
+            &|x, n| format!("({x}){}", " + a".repeat(n)),
+            &|x, n| format!("[{x}{}]", " for b in l".repeat(n)),
+            &|x, n| format!("({x}){}", ".upper()".repeat(n)),
+            &|x, n| format!("{}{x}", "not ".repeat(n)),
+            &|x, n| format!("{}({x})", "-".repeat(n)),
+            &|x, n| format!("{}{x}{}", "f(".repeat(n), ")".repeat(n)),
+        ];
+        // A fixed linear congruential sequence: the same cases every run.
+        let mut seed: u64 = 0x5eed_b109;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % bound.max(1)
+        };
+        let (mut parsed, mut overflowed) = (0, 0);
+        for case in 0..300 {
+            let mut x = "a".to_owned();
+            // A third deep (thousands of wrappers, long bursts), the rest
+            // around the limit.
+            let deep = case % 3 == 0;
+            let wraps = 1 + next(if deep { 3_000 } else { MAX_NESTING * 3 / 10 });
+            for _ in 0..wraps {
+                let long = deep && next(10) == 0;
+                let burst = 1 + next(if long { 2_000 } else { 4 });
+                x = wrappers[next(wrappers.len())](&x, burst);
+                if x.len() > 400_000 {
+                    break;
+                }
+            }
+            match parse_and_run(x) {
+                Ok(height) => {
+                    assert!(height <= MAX_NESTING + 4, "case {case}: height {height}");
+                    parsed += 1;
+                }
+                Err(true) => overflowed += 1,
+                Err(false) => {}
+            }
+        }
+        // (Both outcomes are exercised.)
+        assert!(
+            parsed > 50 && overflowed > 50,
+            "{parsed} parsed, {overflowed} overflowed"
         );
     }
 

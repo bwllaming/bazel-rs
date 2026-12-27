@@ -3,6 +3,8 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 #[cfg(test)]
 include!("../tests/support/temp_root.rs");
+#[cfg(test)]
+mod test_ports;
 /// Semantics targeted by the native implementation, not a full-parity claim.
 pub const COMPATIBILITY_VERSION: &str = "9.3.1";
 

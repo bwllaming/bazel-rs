@@ -45,6 +45,8 @@ const MODES: &[(&str, Mode)] = &[
     ("test_z_missing_comma_all_kg", Mode::Console),
     ("test_z_missing_comma_x_kg", Mode::Console),
     ("test_z_missing_comma_dots_kg", Mode::Console),
+    ("build_n_nested_dots_kg", Mode::Console),
+    ("test_n_nested_dots_kg", Mode::Console),
     // `test`: whether genuine prints the failed pattern's `Skipping` line is
     // Skymeld's scheduling (docs/PROGRESS.md "Failed builds"; native always
     // does); its Pattern event's abort reason follows it.
@@ -60,11 +62,15 @@ const MODES: &[(&str, Mode)] = &[
         "test_z_missing_comma_x",
         Mode::ConsoleWithout("ERROR: Skipping '"),
     ),
+    (
+        "test_n_nested_dots",
+        Mode::ConsoleWithout("ERROR: Skipping '"),
+    ),
 ];
 
 #[test]
 fn syntax_errors_print_like_genuine() {
-    replay_receipt("syntax-errors-", 92, MODES);
+    replay_receipt("syntax-errors-", 98, MODES);
 }
 
 /// Input nested deeper than the port follows (review S1): Bazel would

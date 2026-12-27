@@ -49,6 +49,11 @@ CASES += [
 # whose loaded .bzl file) does not compile, through each pattern form —
 # its targets (`:all`), one target, the directory (`/...`) — with and
 # without --keep_going.
+# The failing package below the pattern's directory (`n_nested/sub`):
+# `error loading package under directory 'n_nested'`.
+for command in ("build", "test", "query"):
+    for flags, tail in (([], ""), (["--keep_going"], "_kg")):
+        CASES.append((f"{command}_n_nested_dots{tail}", command, flags, ["//n_nested/..."]))
 for command in ("build", "test", "query"):
     for package in ("b_missing_comma", "z_missing_comma"):
         for form, suffix in (("all", ":all"), ("x", ":x"), ("dots", "/...")):

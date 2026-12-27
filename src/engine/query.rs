@@ -1745,7 +1745,27 @@ impl Env<'_> {
                 Ok(Ok(targets))
             }
             Err(crate::engine::PatternError::Parsing(message)) => Ok(Err(message)),
-            Err(crate::engine::PatternError::Loading(message)) => match classify(message) {
+            Err(crate::engine::PatternError::Loading(message)) => match classify(
+                // A failed `load()` of the package the pattern names is
+                // BuildFileContainsErrorsException (`error loading package
+                // 'P': cannot load …`), a missing package (exit 7, skipped
+                // under --keep_going; genuine tests/fixtures/package_errors).
+                match &parsed.kind {
+                    crate::target_pattern::Kind::SingleTarget { .. }
+                    | crate::target_pattern::Kind::TargetsInPackage { .. }
+                        if parsed.repo.is_none() =>
+                    {
+                        crate::engine::load_failure(
+                            &PackageId {
+                                repository: String::new(),
+                                package: parsed.package.clone(),
+                            },
+                            message,
+                        )
+                    }
+                    _ => message,
+                },
+            ) {
                 // The BUILD file is a target of its package
                 // (Package.Builder.createBuildFile), which the build's
                 // pattern expansion does not offer.

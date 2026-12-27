@@ -78,12 +78,6 @@ fn core(line: &str) -> Option<String> {
     (!rest.starts_with("Traceback")).then(|| rest.to_owned())
 }
 
-/// Cases whose difference is not about packages with errors: a package
-/// whose `load()` fails is NoSuchPackage in Bazel (skipped under
-/// `--keep_going`, exit 3/7); native's query fails such a single-package
-/// pattern (exit 1).
-const LOAD_FAILURES: [&str; 2] = ["query_all", "query_loadfail_keep_going"];
-
 #[test]
 fn packages_with_errors_match_genuine() {
     let reference: serde_json::Value = serde_json::from_str(
@@ -92,9 +86,6 @@ fn packages_with_errors_match_genuine() {
     .unwrap();
     let mut failures = Vec::new();
     for (name, case) in reference["cases"].as_object().unwrap() {
-        if LOAD_FAILURES.contains(&name.as_str()) {
-            continue;
-        }
         let temp = tempfile::tempdir_in(test_temp::root()).unwrap();
         let workspace = temp.path().join("ws");
         copy(&fixture().join("workspace"), &workspace);
