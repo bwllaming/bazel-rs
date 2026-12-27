@@ -301,6 +301,108 @@
     "ERROR: no such target '//b_missing_comma:x': target 'x' not declared in package 'b_missing_comma' defined by <WS>/b_missing_comma/BUILD.bazel"
    ]
   },
+  "build_b_nonascii_char": {
+   "argv": [
+    "build",
+    "//b_nonascii_char:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:5: invalid character: '\ufffd'",
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:6: invalid character: '\ufffd'",
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:7: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_nonascii_char:x': no such target '//b_nonascii_char:x': target 'x' not declared in package 'b_nonascii_char' defined by <WS>/b_nonascii_char/BUILD.bazel",
+    "ERROR: no such target '//b_nonascii_char:x': target 'x' not declared in package 'b_nonascii_char' defined by <WS>/b_nonascii_char/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_nonascii_char:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_nonascii_char:x': target 'x' not declared in package 'b_nonascii_char' defined by <WS>/b_nonascii_char/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_nonascii_char:x': target 'x' not declared in package 'b_nonascii_char' defined by <WS>/b_nonascii_char/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_nonascii_char": {
+   "argv": [
+    "query",
+    "//b_nonascii_char:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:5: invalid character: '\ufffd'",
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:6: invalid character: '\ufffd'",
+    "ERROR: <WS>/b_nonascii_char/BUILD.bazel:3:7: syntax error at 'newline': expected expression",
+    "ERROR: no such target '//b_nonascii_char:x': target 'x' not declared in package 'b_nonascii_char' defined by <WS>/b_nonascii_char/BUILD.bazel"
+   ]
+  },
+  "build_b_nonascii_string": {
+   "argv": [
+    "build",
+    "//b_nonascii_string:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_nonascii_string/BUILD.bazel:2:7: syntax error at '\"\u00e9t\u00e9\"': expected newline",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//b_nonascii_string:x': no such target '//b_nonascii_string:x': target 'x' not declared in package 'b_nonascii_string' defined by <WS>/b_nonascii_string/BUILD.bazel",
+    "ERROR: no such target '//b_nonascii_string:x': target 'x' not declared in package 'b_nonascii_string' defined by <WS>/b_nonascii_string/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //b_nonascii_string:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//b_nonascii_string:x': target 'x' not declared in package 'b_nonascii_string' defined by <WS>/b_nonascii_string/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//b_nonascii_string:x': target 'x' not declared in package 'b_nonascii_string' defined by <WS>/b_nonascii_string/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_b_nonascii_string": {
+   "argv": [
+    "query",
+    "//b_nonascii_string:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/b_nonascii_string/BUILD.bazel:2:7: syntax error at '\"\u00e9t\u00e9\"': expected newline",
+    "ERROR: no such target '//b_nonascii_string:x': target 'x' not declared in package 'b_nonascii_string' defined by <WS>/b_nonascii_string/BUILD.bazel"
+   ]
+  },
   "build_b_tab": {
    "argv": [
     "build",
@@ -905,6 +1007,55 @@
    "stderr": [
     "ERROR: <WS>/z_missing_comma/defs.bzl:2:9: syntax error at 'b': expected ,",
     "ERROR: error loading package 'z_missing_comma': compilation of module 'z_missing_comma/defs.bzl' failed"
+   ]
+  },
+  "build_z_nonascii_string": {
+   "argv": [
+    "build",
+    "//z_nonascii_string:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_nonascii_string/defs.bzl:3:7: syntax error at '\"\u00e9t\u00e9\"': expected newline",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//z_nonascii_string:x': error loading package 'z_nonascii_string': compilation of module 'z_nonascii_string/defs.bzl' failed",
+    "ERROR: error loading package 'z_nonascii_string': compilation of module 'z_nonascii_string/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //z_nonascii_string:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'z_nonascii_string': compilation of module 'z_nonascii_string/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'z_nonascii_string/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_z_nonascii_string": {
+   "argv": [
+    "query",
+    "//z_nonascii_string:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/z_nonascii_string/defs.bzl:3:7: syntax error at '\"\u00e9t\u00e9\"': expected newline",
+    "ERROR: error loading package 'z_nonascii_string': compilation of module 'z_nonascii_string/defs.bzl' failed"
    ]
   },
   "build_z_tab_mix": {

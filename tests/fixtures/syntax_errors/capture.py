@@ -9,7 +9,8 @@ file loads (an unclosed call or list, a missing comma, a bad indentation,
 an unterminated string, an invalid character, `=` for `==`, a trailing
 operator, a function definition or a late load in a BUILD file, a load
 inside a function, a tab in the indentation, a Python keyword, two errors
-in one file). Each package's `x` target is built and queried; two
+in one file, a non-ASCII character outside a string, a non-ASCII string in
+an error). Each package's `x` target is built and queried; two
 packages also through patterns.
 
 Every case runs on a fresh output base (genuine) or cache (native) with
@@ -149,7 +150,13 @@ def main():
             os.makedirs(os.path.dirname(bep), exist_ok=True)
             argv.append(f"--build_event_json_file={bep}")
         argv += flags + targets
-        run = subprocess.run(argv, cwd=ws, env=env, capture_output=True, text=True)
+        run = subprocess.run(argv, cwd=ws, env=env, capture_output=True)
+        # Genuine writes an event's text as ISO-8859-1 (blaze.cc): the
+        # bytes of the file's chars. A byte that is no UTF-8 sequence
+        # (`invalid character: 'Ã'`: one byte of `é`) is read as U+FFFD, as
+        # the native replay reads both consoles (String::from_utf8_lossy).
+        run.stdout = run.stdout.decode("utf-8", errors="replace")
+        run.stderr = run.stderr.decode("utf-8", errors="replace")
         rows[name] = {
             "argv": [command] + flags + targets,
             "exit_code": run.returncode,

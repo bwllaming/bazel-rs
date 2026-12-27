@@ -52,6 +52,9 @@ pub fn errors(source: &str, kind: FileKind) -> Vec<SyntaxError> {
     let bzl = kind == FileKind::Bzl;
     let mut parser = Parser::new(Lexer::new(buffer, bzl), bzl);
     parser.parse_file_input();
+    if parser.overflow {
+        return Vec::new();
+    }
     let Parser { lexer, facts, .. } = parser;
     let mut errors: Vec<(usize, String)> = lexer.errors;
     match kind {
@@ -65,7 +68,7 @@ pub fn errors(source: &str, kind: FileKind) -> Vec<SyntaxError> {
         }
         FileKind::Bzl => errors.extend(resolver_errors(&facts, true)),
     }
-    let locations = Locations::new(&lexer.buffer);
+    let locations = &lexer.locations;
     errors
         .into_iter()
         .map(|(offset, message)| {
@@ -74,17 +77,42 @@ pub fn errors(source: &str, kind: FileKind) -> Vec<SyntaxError> {
                 offset,
                 line,
                 column,
-                message,
+                message: printed_message(&message),
             }
         })
         .collect()
+}
+
+/// A message as Bazel prints it: its chars (the file's Latin-1 chars,
+/// [`errors`]) written as ISO-8859-1 bytes (blaze.cc), so a UTF-8 sequence
+/// of the file prints as itself (`syntax error at '"é"'`). A byte that is
+/// not part of one (`invalid character: 'Ã'`, the first byte of `é` alone)
+/// prints as U+FFFD: genuine writes the raw byte, which a `String` cannot
+/// hold (declared, docs/STARLARK_VENDOR.md "Syntax errors").
+fn printed_message(message: &str) -> String {
+    if message.is_ascii() {
+        return message.to_owned();
+    }
+    let mut bytes = Vec::with_capacity(message.len());
+    for c in message.chars() {
+        match u8::try_from(u32::from(c)) {
+            Ok(byte) => bytes.push(byte),
+            Err(_) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Bazel's report of a file starlark-rust rejected, read as `kind` at
 /// `path`: its errors as events (`PATH:LINE:COLUMN: MESSAGE`, one per
 /// line); None when the port finds none (native's message stands).
 pub fn report(path: &str, source: &str, kind: FileKind) -> Option<String> {
-    let errors = errors(source, kind);
+    render(path, &errors(source, kind))
+}
+
+/// `errors` of the file at `path` as events ([`report`]); None without
+/// errors.
+pub fn render(path: &str, errors: &[SyntaxError]) -> Option<String> {
     if errors.is_empty() {
         return None;
     }
@@ -110,29 +138,53 @@ pub struct BuildReport {
     pub build_file: String,
     /// The first error's message (`package contains errors: PKG: MESSAGE`).
     pub first_message: String,
+    /// The errors as the load reported them ([`render`]).
+    pub events: String,
 }
 
-static BUILD_REPORTS: std::sync::Mutex<Vec<(String, BuildReport)>> =
-    std::sync::Mutex::new(Vec::new());
+/// The recorded [`BuildReport`]s by (package, BUILD file path) — one file
+/// can be two packages' (a repository whose directory is inside
+/// another's) — and the keys of each events text.
+#[derive(Default)]
+struct BuildReports {
+    reports: std::collections::HashMap<(String, String), BuildReport>,
+    by_events: std::collections::HashMap<String, Vec<(String, String)>>,
+}
 
-/// Record `events` ([`report`]) as `report`'s package's BUILD file errors.
-pub fn record_build_report(events: &str, report: BuildReport) {
+static BUILD_REPORTS: std::sync::LazyLock<std::sync::Mutex<BuildReports>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Record `report`, its package's BUILD file errors.
+pub fn record_build_report(report: BuildReport) {
     let mut reports = BUILD_REPORTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !reports.iter().any(|(known, _)| known == events) {
-        reports.push((events.to_owned(), report));
+    let key = (report.package.clone(), report.build_file.clone());
+    let keys = reports.by_events.entry(report.events.clone()).or_default();
+    if !keys.contains(&key) {
+        keys.push(key.clone());
     }
+    reports.reports.insert(key, report);
 }
 
-/// The package whose BUILD file errors are `events`, if recorded.
-pub fn build_report(events: &str) -> Option<BuildReport> {
-    BUILD_REPORTS
+/// The recorded report whose errors are `events` (a load's error): the
+/// package's `wanted` accepts (its PackageIdentifier.toString), else the
+/// only one recorded with them.
+pub fn build_report(events: &str, wanted: impl Fn(&str) -> bool) -> Option<BuildReport> {
+    let reports = BUILD_REPORTS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(known, _)| known == events)
-        .map(|(_, report)| report.clone())
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let keys = reports.by_events.get(events)?;
+    let key = match keys.iter().find(|(package, _)| wanted(package)) {
+        Some(key) => key,
+        None if keys.len() == 1 => &keys[0],
+        None => return None,
+    };
+    reports
+        .reports
+        .get(key)
+        .filter(|report| report.events == events)
+        .cloned()
 }
 
 /// The label of `target` in `package` (PackageIdentifier.toString's form,
@@ -568,11 +620,14 @@ struct Lexer {
     line_only_whitespace_or_comments: bool,
     /// FileOptions.allowTypeSyntax: `cast` and `isinstance` are keywords.
     type_syntax: bool,
+    /// The buffer's line starts (FileLocations), computed once.
+    locations: Locations,
 }
 
 impl Lexer {
     fn new(buffer: Vec<char>, type_syntax: bool) -> Self {
         Self {
+            locations: Locations::new(&buffer),
             buffer,
             pos: 0,
             kind: None,
@@ -881,15 +936,14 @@ impl Lexer {
     fn doc_comments(&mut self, first_start: usize, block: bool) {
         let mut last_end = self.pos;
         if block {
-            let locations = Locations::new(&self.buffer);
-            let mut prev_line = locations.at(first_start).0;
+            let mut prev_line = self.locations.at(first_start).0;
             while self.peek(0) == Some('\n') {
                 self.check_indentation = false;
                 self.compute_indentation();
                 if self.peek(0) != Some('#') || self.peek(1) != Some(':') {
                     break;
                 }
-                let line = locations.at(self.pos).0;
+                let line = self.locations.at(self.pos).0;
                 if line != prev_line + 1 {
                     break;
                 }
@@ -1405,9 +1459,17 @@ const AUGMENTED: &[Tok] = &[
     Tok::LessLessEquals,
 ];
 
-/// Deeper than this, Bazel's JVM stack would overflow (a StackOverflowError
-/// it reports as an internal error); the port stops descending instead.
-const MAX_DEPTH: usize = 1000;
+/// How deep the port's recursive productions (`parse_test`,
+/// `parse_test_prec`, `parse_primary`, `parse_type_argument`,
+/// `parse_suite`) may nest. Bazel has no limit: its parser runs until the
+/// JVM stack overflows, and reports the StackOverflowError as an internal
+/// error with a Java trace (Parser.java:1371-1390), which the port cannot
+/// reproduce. Deeper input sets [`Parser::overflow`] and the port reports
+/// nothing, so native's message stands. The limit keeps the port's stack
+/// well inside the smallest thread that runs it (2 MiB: a Rust thread's
+/// default, the test harness's; loading workers have 16 MiB), in debug
+/// builds too (`deep_nesting_falls_back_to_native` measures it).
+const MAX_DEPTH: usize = 500;
 
 struct Parser {
     lexer: Lexer,
@@ -1425,7 +1487,11 @@ struct Parser {
     block_depth: usize,
     /// DotBazelFileSyntaxChecker prunes below a def or lambda.
     pruned: usize,
+    /// The recursive productions entered ([`MAX_DEPTH`]).
     depth: usize,
+    /// The input nests deeper than [`MAX_DEPTH`]: the lexer is pinned at
+    /// the end of the file and [`errors`] reports nothing.
+    overflow: bool,
     /// The end of the last token consumed (an expression's end offset).
     previous_end: usize,
 }
@@ -1444,6 +1510,7 @@ impl Parser {
             block_depth: 0,
             pruned: 0,
             depth: 0,
+            overflow: false,
             previous_end: 0,
         };
         parser.next_token();
@@ -1452,6 +1519,26 @@ impl Parser {
 
     fn kind(&self) -> Tok {
         self.lexer.kind()
+    }
+
+    /// Enter a recursive production: false (enter nothing) past
+    /// [`MAX_DEPTH`], which ends the input ([`Parser::overflow`]).
+    fn descend(&mut self) -> bool {
+        if self.depth >= MAX_DEPTH {
+            self.overflow = true;
+        }
+        if self.overflow {
+            self.lexer.kind = Some(Tok::Eof);
+            return false;
+        }
+        self.depth += 1;
+        #[cfg(test)]
+        tests::note_stack();
+        true
+    }
+
+    fn ascend(&mut self) {
+        self.depth -= 1;
     }
 
     fn token_string(kind: Tok, value: &Value) -> String {
@@ -2036,6 +2123,13 @@ impl Parser {
     }
 
     fn parse_suite(&mut self) {
+        if self.descend() {
+            self.parse_suite_inner();
+            self.ascend();
+        }
+    }
+
+    fn parse_suite_inner(&mut self) {
         self.block_depth += 1;
         if self.kind() == Tok::DocCommentTrailing {
             self.next_token();
@@ -2093,6 +2187,15 @@ impl Parser {
     }
 
     fn parse_test(&mut self) -> Expr {
+        if !self.descend() {
+            return Expr::other();
+        }
+        let expr = self.parse_test_inner();
+        self.ascend();
+        expr
+    }
+
+    fn parse_test_inner(&mut self) -> Expr {
         let start = self.lexer.start;
         if self.kind() == Tok::Lambda {
             return self.parse_lambda(true);
@@ -2118,6 +2221,15 @@ impl Parser {
     }
 
     fn parse_test_prec(&mut self, prec: usize) -> Expr {
+        if !self.descend() {
+            return Expr::other();
+        }
+        let expr = self.parse_test_prec_inner(prec);
+        self.ascend();
+        expr
+    }
+
+    fn parse_test_prec_inner(&mut self, prec: usize) -> Expr {
         if prec >= PRECEDENCE.len() {
             return self.parse_primary_with_suffix();
         }
@@ -2514,20 +2626,16 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Expr {
-        self.depth += 1;
-        let expr = if self.depth > MAX_DEPTH {
-            // (Bazel: a StackOverflowError.)
-            let start = self.lexer.start;
-            self.syntax_error("expected expression");
-            let end = self.sync_to(EXPR_TERMINATORS);
-            self.error_expression(start, end, Vec::new())
-        } else {
-            self.parse_primary_inner()
-        };
-        self.depth -= 1;
+        if !self.descend() {
+            return Expr::other();
+        }
+        let expr = self.parse_primary_inner();
+        self.ascend();
         expr
     }
 
+    /// (Each larger production in its own function: the frame of this one,
+    /// which unary operators recurse through, stays small.)
     fn parse_primary_inner(&mut self) -> Expr {
         match self.kind() {
             Tok::Int | Tok::Float => {
@@ -2538,70 +2646,13 @@ impl Parser {
             Tok::Identifier => self.parse_ident(),
             Tok::Lbracket => self.parse_list_maker(),
             Tok::Lbrace => self.parse_dict_expression(),
-            Tok::Lparen => {
-                let open = self.next_token();
-                if self.kind() == Tok::Rparen {
-                    self.next_token();
-                    return Expr::other();
-                }
-                let expr = self.parse_test();
-                if self.kind() == Tok::Rparen {
-                    self.next_token();
-                    return expr;
-                }
-                if self.kind() == Tok::Comma {
-                    let rest = self.parse_expr_list(true);
-                    self.expect(Tok::Rparen);
-                    return expr.with(rest).into_other();
-                }
-                if self.kind() == Tok::For {
-                    self.syntax_error(
-                        "Starlark does not support Python-style generator expressions",
-                    );
-                }
-                self.expect(Tok::Rparen);
-                let end = self.sync_to(EXPR_TERMINATORS);
-                self.error_expression(open, end, vec![expr])
-            }
+            Tok::Lparen => self.parse_parenthesized(),
             Tok::Minus | Tok::Plus | Tok::Tilde => {
                 self.next_token();
                 self.parse_primary_with_suffix().into_other()
             }
-            Tok::Cast => {
-                let start = self.lexer.start;
-                self.check_allow_type_syntax(start, Tok::Cast, &Value::None);
-                self.expect(Tok::Cast);
-                self.expect(Tok::Lparen);
-                self.parse_type_expr_with_fallback();
-                self.expect(Tok::Comma);
-                let value = self.parse_test();
-                if self.kind() == Tok::Comma {
-                    self.expect(Tok::Comma);
-                }
-                self.expect(Tok::Rparen);
-                value.into_other()
-            }
-            Tok::Isinstance => {
-                let start = self.lexer.start;
-                self.check_allow_type_syntax(start, Tok::Isinstance, &Value::None);
-                // Resolver.visit(IsInstanceExpression), its operands unvisited.
-                let index =
-                    self.resolver_error(start, "isinstance() is not yet supported".to_owned());
-                self.expect(Tok::Isinstance);
-                self.expect(Tok::Lparen);
-                let value = self.parse_test();
-                self.drop_expr(value);
-                self.expect(Tok::Comma);
-                self.parse_type_expr_with_fallback();
-                if self.kind() == Tok::Comma {
-                    self.expect(Tok::Comma);
-                }
-                self.expect(Tok::Rparen);
-                Expr {
-                    kind: ExprKind::Other,
-                    refs: vec![index],
-                }
-            }
+            Tok::Cast => self.parse_cast(),
+            Tok::Isinstance => self.parse_isinstance(),
             Tok::Ellipsis => {
                 if !self.inside_type_expr {
                     self.syntax_error("ellipsis ('...') is not allowed outside type expressions");
@@ -2609,13 +2660,75 @@ impl Parser {
                 self.next_token();
                 Expr::other()
             }
-            _ => {
-                let start = self.lexer.start;
-                self.syntax_error("expected expression");
-                let end = self.sync_to(EXPR_TERMINATORS);
-                self.error_expression(start, end, Vec::new())
-            }
+            _ => self.parse_missing_expression(),
         }
+    }
+
+    fn parse_parenthesized(&mut self) -> Expr {
+        let open = self.next_token();
+        if self.kind() == Tok::Rparen {
+            self.next_token();
+            return Expr::other();
+        }
+        let expr = self.parse_test();
+        if self.kind() == Tok::Rparen {
+            self.next_token();
+            return expr;
+        }
+        if self.kind() == Tok::Comma {
+            let rest = self.parse_expr_list(true);
+            self.expect(Tok::Rparen);
+            return expr.with(rest).into_other();
+        }
+        if self.kind() == Tok::For {
+            self.syntax_error("Starlark does not support Python-style generator expressions");
+        }
+        self.expect(Tok::Rparen);
+        let end = self.sync_to(EXPR_TERMINATORS);
+        self.error_expression(open, end, vec![expr])
+    }
+
+    fn parse_cast(&mut self) -> Expr {
+        let start = self.lexer.start;
+        self.check_allow_type_syntax(start, Tok::Cast, &Value::None);
+        self.expect(Tok::Cast);
+        self.expect(Tok::Lparen);
+        self.parse_type_expr_with_fallback();
+        self.expect(Tok::Comma);
+        let value = self.parse_test();
+        if self.kind() == Tok::Comma {
+            self.expect(Tok::Comma);
+        }
+        self.expect(Tok::Rparen);
+        value.into_other()
+    }
+
+    fn parse_isinstance(&mut self) -> Expr {
+        let start = self.lexer.start;
+        self.check_allow_type_syntax(start, Tok::Isinstance, &Value::None);
+        // Resolver.visit(IsInstanceExpression), its operands unvisited.
+        let index = self.resolver_error(start, "isinstance() is not yet supported".to_owned());
+        self.expect(Tok::Isinstance);
+        self.expect(Tok::Lparen);
+        let value = self.parse_test();
+        self.drop_expr(value);
+        self.expect(Tok::Comma);
+        self.parse_type_expr_with_fallback();
+        if self.kind() == Tok::Comma {
+            self.expect(Tok::Comma);
+        }
+        self.expect(Tok::Rparen);
+        Expr {
+            kind: ExprKind::Other,
+            refs: vec![index],
+        }
+    }
+
+    fn parse_missing_expression(&mut self) -> Expr {
+        let start = self.lexer.start;
+        self.syntax_error("expected expression");
+        let end = self.sync_to(EXPR_TERMINATORS);
+        self.error_expression(start, end, Vec::new())
     }
 
     // --- type syntax ---
@@ -2708,6 +2821,13 @@ impl Parser {
     }
 
     fn parse_type_argument(&mut self) {
+        if self.descend() {
+            self.parse_type_argument_inner();
+            self.ascend();
+        }
+    }
+
+    fn parse_type_argument_inner(&mut self) {
         match self.kind() {
             Tok::Lbracket => {
                 self.expect(Tok::Lbracket);
@@ -3113,6 +3233,121 @@ mod tests {
         for (source, kind, expected) in cases {
             assert_eq!(rendered(source, *kind), *expected, "{source:?} ({kind:?})");
         }
+    }
+
+    thread_local! {
+        /// The lowest stack address [`note_stack`] saw on this thread.
+        static STACK_LOW: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+
+    /// Note how deep the stack is ([`Parser::descend`], tests only).
+    pub(super) fn note_stack() {
+        let marker = 0u8;
+        let address = std::hint::black_box(std::ptr::addr_of!(marker)) as usize;
+        STACK_LOW.with(|low| low.set(low.get().min(address)));
+    }
+
+    /// S1 of the review: input nested deeper than MAX_DEPTH makes the port
+    /// report nothing (native's message stands; Bazel would report a
+    /// StackOverflowError), on the smallest thread that runs it (a 2 MiB
+    /// stack) with room to spare, whatever recursion the nesting goes
+    /// through.
+    #[test]
+    fn deep_nesting_falls_back_to_native() {
+        let chain = |prefix: &str, count: usize, rest: &str| {
+            format!("z = 1 2\nx = {}{rest}\n", prefix.repeat(count))
+        };
+        let cases: Vec<(&str, String, FileKind)> = vec![
+            ("not", chain("not ", 50_000, "1"), FileKind::Build),
+            (
+                "if/else",
+                chain("1 if 1 else ", 50_000, "1"),
+                FileKind::Build,
+            ),
+            ("lambda", chain("lambda: ", 50_000, "1"), FileKind::Bzl),
+            ("paren", chain("(", 50_000, "1"), FileKind::Build),
+            ("list", chain("[", 50_000, "1"), FileKind::Build),
+            ("dict", chain("{1: ", 50_000, "1"), FileKind::Build),
+            ("call", chain("f(", 50_000, "1"), FileKind::Build),
+            ("index", chain("a[", 50_000, "1"), FileKind::Build),
+            ("unary", chain("-", 50_000, "1"), FileKind::Build),
+            (
+                "comprehension",
+                chain("[x for x in ", 50_000, "1"),
+                FileKind::Build,
+            ),
+            (
+                "type",
+                format!("type X = a{}\n", "[".repeat(100_000)),
+                FileKind::Bzl,
+            ),
+            (
+                "default",
+                format!("def f(a = {}1):\n    pass\n", "(".repeat(50_000)),
+                FileKind::Bzl,
+            ),
+            (
+                "suite",
+                (0..3_000)
+                    .map(|depth| format!("{}if x:\n", " ".repeat(depth)))
+                    .collect::<String>()
+                    + &" ".repeat(3_000)
+                    + "pass\n",
+                FileKind::Bzl,
+            ),
+        ];
+        for (name, source, kind) in cases {
+            let (used, errors) = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let base = 0u8;
+                    let top = std::hint::black_box(std::ptr::addr_of!(base)) as usize;
+                    let errors = errors(&source, kind);
+                    (
+                        top.saturating_sub(STACK_LOW.with(std::cell::Cell::get)),
+                        errors,
+                    )
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(errors, [], "{name}");
+            // Debug builds use about 1 KiB per level (release far less).
+            assert!(used < 1 << 20, "{name}: {used} bytes of stack");
+        }
+        // Nesting below the limit is reported.
+        assert_eq!(
+            rendered(
+                &format!("x = {}1 2{}\n", "(".repeat(30), ")".repeat(30)),
+                FileKind::Build
+            ),
+            ["1:37: syntax error at '2': expected )"]
+        );
+    }
+
+    /// S2 of the review: doc comment blocks cost the same each (the line
+    /// starts are computed once): 40,000 blocks, quadratic before
+    /// (14.8 s in a release build), take well under a second in release
+    /// and a few in debug.
+    #[test]
+    fn doc_comment_blocks_are_linear() {
+        let blocks = |count: usize| format!("x = )\n{}", "#: c\ny = 1\n".repeat(count));
+        let time = |source: &str| {
+            let started = std::time::Instant::now();
+            assert!(!errors(source, FileKind::Bzl).is_empty());
+            started.elapsed()
+        };
+        let small = time(&blocks(4_000));
+        let large = time(&blocks(40_000));
+        assert!(
+            large < std::time::Duration::from_secs(10),
+            "40,000 doc comment blocks: {large:?}"
+        );
+        // Ten times the blocks, not a hundred times the time.
+        assert!(
+            large < small * 30 + std::time::Duration::from_millis(200),
+            "4,000 blocks {small:?}, 40,000 blocks {large:?}"
+        );
     }
 
     #[test]

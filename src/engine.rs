@@ -14571,7 +14571,18 @@ fn package_error_message(pattern: &crate::target_pattern::Pattern, message: Stri
     // contains errors: PKG`, Package's `package contains errors: PKG:
     // MESSAGE`) and fails with BuildFileContainsErrorsException (genuine
     // capture tests/fixtures/syntax_errors).
-    if let Some(report) = crate::bazel_syntax::build_report(&message) {
+    // (The package the pattern names, else one of the pattern's
+    // repository: a BUILD file can be two repositories' packages.)
+    let report = crate::bazel_syntax::build_report(&message, |package| match &pattern.kind {
+        Kind::SingleTarget { .. } | Kind::TargetsInPackage { .. } if pattern.repo.is_none() => {
+            package == pattern.package
+        }
+        _ => {
+            package.starts_with("@@")
+                == pattern.repo.as_deref().is_some_and(|repo| !repo.is_empty())
+        }
+    });
+    if let Some(report) = report {
         return match &pattern.kind {
             Kind::SingleTarget { target } => format!(
                 "{message}\nno such target '{}': target '{target}' not declared in package '{}' defined by {}",
