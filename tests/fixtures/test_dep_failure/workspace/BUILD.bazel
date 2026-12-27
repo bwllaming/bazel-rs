@@ -63,3 +63,15 @@ script_test(
     name = "ok2",
     data = [":slow"],
 )
+
+# Tests that finish building before the failure stops the build: they are
+# skipped (NO STATUS) after a successful TargetComplete, and their test
+# events are aborted (B111).
+script_test(
+    name = "fast1",
+)
+
+script_test(
+    name = "fast2",
+    shard_count = 2,
+)

@@ -549,6 +549,12 @@ struct State {
     target_failures: HashMap<String, String>,
     /// Requested targets a failure stopped before they completed.
     unbuilt_targets: HashSet<String>,
+    /// `test`: each test target's runs and shards ([`test_plan`]).
+    test_plan: HashMap<String, (u32, u32)>,
+    /// The TestResult and TestSummary ids of the tests that built but did
+    /// not run (B111): announced by their TargetComplete, aborted at the
+    /// end.
+    skipped_tests: Vec<Msg>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -730,6 +736,8 @@ pub fn install(options: &Options, header: Header) -> Result<(), (i32, String)> {
         early: None,
         target_failures: HashMap::new(),
         unbuilt_targets: HashSet::new(),
+        test_plan: HashMap::new(),
+        skipped_tests: Vec::new(),
     };
     post_header(&mut state, &options.build_metadata);
     state.streamer.flush();
@@ -1014,6 +1022,22 @@ pub fn target_outcomes(failed: Vec<(String, String)>, unbuilt: Vec<String>) {
     with_state(|state| {
         state.target_failures = failed.into_iter().collect();
         state.unbuilt_targets = unbuilt.into_iter().collect();
+    });
+}
+
+/// `test`: the runs (`--runs_per_test`) and shards (`shard_count` under
+/// `--test_sharding_strategy`, 1 unsharded) of each test target, by label
+/// (crate::test_runner::label_print): the TestResult ids a test that built
+/// but did not run announces (B111).
+pub fn test_plan(tests: Vec<(String, u32, u32)>) {
+    if !active() {
+        return;
+    }
+    with_state(|state| {
+        state.test_plan = tests
+            .into_iter()
+            .map(|(label, runs, shards)| (label, (runs.max(1), shards.max(1))))
+            .collect();
     });
 }
 
@@ -1743,6 +1767,91 @@ pub fn finish(exit_code: i32, failure: Option<&str>) -> Option<i32> {
 
 /// The targets' completion, the failed (or, publishing all actions, every
 /// executed) actions, the tests and the convenience symlinks.
+/// The NamedSetOfFiles events of a stream: their index in its events, id
+/// and files (completed once every file's digest is known).
+type NamedSets = Vec<(usize, usize, Vec<PendingFile>)>;
+
+/// The output groups of `target`'s TargetComplete, their NamedSetOfFiles
+/// events pushed to `events`. With `built`, only the files it keeps (a
+/// failed target lists the files that built, its other groups left out:
+/// genuine tests/fixtures/test_dep_failure, B111).
+fn completion_groups(
+    target: &plan::BepTarget,
+    planned: &PlannedState,
+    outputs: &HashMap<String, Vec<PathBuf>>,
+    roots: (&Path, &Path),
+    built: Option<&dyn Fn(&Produced) -> bool>,
+    sets: (&mut usize, &mut NamedSets),
+    events: &mut Vec<Event>,
+) -> Vec<Msg> {
+    let (execution_root, workspace) = roots;
+    let (named_set, named_sets) = sets;
+    let mut groups = Vec::new();
+    for (group, files) in &target.groups {
+        let mut entries = Vec::new();
+        for &file in files {
+            let Some(produced) = planned.requested.get(file) else {
+                continue;
+            };
+            if built.is_some_and(|built| !built(produced)) {
+                continue;
+            }
+            // A generated file at its place in the output tree below
+            // the execution root (crate::output_tree), else in its
+            // action's cache entry.
+            let entry = produced.producer.as_ref().and_then(|(producer, output)| {
+                outputs
+                    .get(producer)
+                    .and_then(|outputs| outputs.get(*output))
+            });
+            let location = match &produced.producer {
+                Some(_) => {
+                    let published = execution_root.join(&produced.real);
+                    if published.is_file() {
+                        published
+                    } else {
+                        entry.cloned().unwrap_or_else(|| produced.real.clone())
+                    }
+                }
+                None => produced.real.clone(),
+            };
+            let exec = if produced.producer.is_some() {
+                produced.real.display().to_string()
+            } else {
+                produced
+                    .real
+                    .strip_prefix(workspace)
+                    .unwrap_or(&produced.real)
+                    .display()
+                    .to_string()
+            };
+            entries.push(artifact_file(
+                &exec,
+                &location,
+                entry.map(PathBuf::as_path),
+                execution_root,
+                workspace,
+            ));
+        }
+        if built.is_some() && entries.is_empty() {
+            continue;
+        }
+        let set = *named_set;
+        *named_set += 1;
+        named_sets.push((events.len(), set, entries));
+        events.push(Event::new(
+            id::named_set(set),
+            (15, "named_set_of_files", Msg::new()),
+        ));
+        groups.push(Msg::new().str(1, "name", group.clone()).msgs(
+            3,
+            "file_sets",
+            [Msg::new().str(1, "id", set.to_string())],
+        ));
+    }
+    groups
+}
+
 fn post_execution(state: &mut State, exit_code: i32) {
     let Some(planned) = state.planned.take() else {
         return;
@@ -1758,7 +1867,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
     let mut events: Vec<Event> = Vec::new();
     // The NamedSetOfFiles events (their index in `events`, id and files),
     // completed once every file's digest is known (resolve_files).
-    let mut named_sets: Vec<(usize, usize, Vec<PendingFile>)> = Vec::new();
+    let mut named_sets: NamedSets = Vec::new();
     let configuration_of = |index: usize| -> String {
         planned.plan.configurations.get(index).map_or_else(
             || "none".to_owned(),
@@ -1885,6 +1994,10 @@ fn post_execution(state: &mut State, exit_code: i32) {
         .map(|summary| (summary.label.as_str(), summary))
         .collect();
     let testing = state.header.command == "test";
+    let mut skipped_tests: Vec<Msg> = Vec::new();
+    // The failed actions' ActionExecuted ids once posted (B111: every
+    // TargetComplete they stopped names theirs as a child).
+    let mut posted_failures: HashMap<usize, Msg> = HashMap::new();
     for target in &planned.plan.targets {
         let configuration = configuration_of(target.configuration);
         let completed_id = id::target_completed(&target.label, &configuration);
@@ -1942,16 +2055,39 @@ fn post_execution(state: &mut State, exit_code: i32) {
         // A failed action kept the target from completing (B108): its own
         // or a dependency's (TargetCompleteEvent with the root cause's
         // failure detail; no TestSummary for a test that did not build).
+        // The files of a failed target that built (its other groups left
+        // out: genuine lists a test's executable, not a failed genrule's
+        // output, B111).
+        let built = |produced: &Produced| match &produced.producer {
+            None => true,
+            Some((producer, _)) => by_id
+                .get(producer.as_str())
+                .is_some_and(|index| state.actions[*index].success),
+        };
         if let Some(root) = state.target_failures.get(&target.label)
             && let Some(&index) = by_id.get(root.as_str())
         {
             let mut children = Vec::new();
             if let Some(event) = failed_events.remove(&index) {
+                posted_failures.insert(index, event.id.clone());
                 children.push(event.id.clone());
                 events.push(event);
+            } else if let Some(id) = posted_failures.get(&index) {
+                // (Each target the failure stopped names it.)
+                children.push(id.clone());
             }
+            let groups = completion_groups(
+                target,
+                &planned,
+                &state.outputs,
+                (&execution_root, &workspace),
+                Some(&built),
+                (&mut named_set, &mut named_sets),
+                &mut events,
+            );
             let error = state.actions[index].error.clone().unwrap_or_default();
             let payload = Msg::new()
+                .msgs(2, "output_group", groups)
                 .strs(3, "tag", target.completion_tags.iter().cloned())
                 .msg(
                     9,
@@ -1990,12 +2126,25 @@ fn post_execution(state: &mut State, exit_code: i32) {
             let mut children = Vec::new();
             for index in &failed {
                 if let Some(event) = failed_events.remove(index) {
+                    posted_failures.insert(*index, event.id.clone());
                     children.push(event.id.clone());
                     events.push(event);
+                } else if let Some(id) = posted_failures.get(index) {
+                    children.push(id.clone());
                 }
             }
+            let groups = completion_groups(
+                target,
+                &planned,
+                &state.outputs,
+                (&execution_root, &workspace),
+                Some(&built),
+                (&mut named_set, &mut named_sets),
+                &mut events,
+            );
             let error = state.actions[failed[0]].error.clone().unwrap_or_default();
             let payload = Msg::new()
+                .msgs(2, "output_group", groups)
                 .strs(3, "tag", target.completion_tags.iter().cloned())
                 .msg(
                     9,
@@ -2010,64 +2159,15 @@ fn post_execution(state: &mut State, exit_code: i32) {
             // an Aborted event at the end.
             continue;
         }
-        let mut groups = Vec::new();
-        for (group, files) in &target.groups {
-            let mut entries = Vec::new();
-            for &file in files {
-                let Some(produced) = planned.requested.get(file) else {
-                    continue;
-                };
-                // A generated file at its place in the output tree below
-                // the execution root (crate::output_tree), else in its
-                // action's cache entry.
-                let entry = produced.producer.as_ref().and_then(|(producer, output)| {
-                    state
-                        .outputs
-                        .get(producer)
-                        .and_then(|outputs| outputs.get(*output))
-                });
-                let location = match &produced.producer {
-                    Some(_) => {
-                        let published = execution_root.join(&produced.real);
-                        if published.is_file() {
-                            published
-                        } else {
-                            entry.cloned().unwrap_or_else(|| produced.real.clone())
-                        }
-                    }
-                    None => produced.real.clone(),
-                };
-                let exec = if produced.producer.is_some() {
-                    produced.real.display().to_string()
-                } else {
-                    produced
-                        .real
-                        .strip_prefix(&workspace)
-                        .unwrap_or(&produced.real)
-                        .display()
-                        .to_string()
-                };
-                entries.push(artifact_file(
-                    &exec,
-                    &location,
-                    entry.map(PathBuf::as_path),
-                    &execution_root,
-                    &workspace,
-                ));
-            }
-            let set = named_set;
-            named_set += 1;
-            named_sets.push((events.len(), set, entries));
-            events.push(Event::new(
-                id::named_set(set),
-                (15, "named_set_of_files", Msg::new()),
-            ));
-            groups.push(Msg::new().str(1, "name", group.clone()).msgs(
-                3,
-                "file_sets",
-                [Msg::new().str(1, "id", set.to_string())],
-            ));
-        }
+        let groups = completion_groups(
+            target,
+            &planned,
+            &state.outputs,
+            (&execution_root, &workspace),
+            None,
+            (&mut named_set, &mut named_sets),
+            &mut events,
+        );
         let mut payload = Msg::new()
             .bool(1, "success", true)
             .msgs(2, "output_group", groups)
@@ -2089,6 +2189,30 @@ fn post_execution(state: &mut State, exit_code: i32) {
             }
             if summaries.contains_key(target.label.as_str()) {
                 children.push(id::test_summary(&target.label, &configuration));
+            } else if tests.is_none_or(Vec::is_empty) {
+                // A test that built but did not run (a failure stopped the
+                // build first): TargetCompleteEvent still announces its
+                // attempts and summary — each run and shard's first
+                // attempt — which the end aborts (B111, genuine
+                // tests/fixtures/test_dep_failure `test_built`).
+                let (runs, shards) = state
+                    .test_plan
+                    .get(target.label.as_str())
+                    .copied()
+                    .unwrap_or((1, 1));
+                for run in 1..=runs {
+                    for shard in 1..=shards {
+                        children.push(id::test_result(
+                            &target.label,
+                            &configuration,
+                            run as i32,
+                            shard as i32,
+                            1,
+                        ));
+                    }
+                }
+                children.push(id::test_summary(&target.label, &configuration));
+                skipped_tests.extend(children.iter().cloned());
             }
         }
         events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
@@ -2151,6 +2275,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
     for event in events {
         state.streamer.post(event);
     }
+    state.skipped_tests = skipped_tests;
     state.planned = Some(planned);
 }
 
@@ -2316,6 +2441,40 @@ fn test_summary_event(
 /// BuildFinished, the final progress event, Aborted events for every
 /// announced event that never posted, BuildToolLogs, `run`'s exec
 /// request and BuildMetrics (the last message).
+/// BuildToolLogs: the elapsed time, critical path and process stats (and
+/// the profile's location).
+fn build_tool_logs(state: &State) -> Event {
+    let elapsed = state.clock.elapsed();
+    let mut logs = vec![
+        Msg::new().str(1, "name", "elapsed time").bytes(
+            3,
+            "contents",
+            format!("{:.6}", elapsed.as_secs_f64()).into_bytes(),
+        ),
+        Msg::new().str(1, "name", "critical path").bytes(
+            3,
+            "contents",
+            critical_path_text(&state.actions).into_bytes(),
+        ),
+        Msg::new().str(1, "name", "process stats").bytes(
+            3,
+            "contents",
+            process_stats(&state.actions).into_bytes(),
+        ),
+    ];
+    if let Some(profile) = &state.header.profile {
+        logs.push(
+            Msg::new()
+                .str(1, "name", "command.profile.gz")
+                .str(2, "uri", file_uri(profile)),
+        );
+    }
+    Event::new(
+        id::build_tool_logs(),
+        (23, "build_tool_logs", Msg::new().msgs(1, "log", logs)),
+    )
+}
+
 fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     let now = SystemTime::now();
     // A command that failed before its workspace status posted: the empty
@@ -2393,6 +2552,14 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     state
         .streamer
         .post(Event::new(id::build_finished(), (14, "finished", finished)).children(children));
+    // `test` and `run` post BuildToolLogs right after BuildFinished, `build`
+    // after the final progress and the aborted events (genuine
+    // tests/fixtures/bep, tests/fixtures/test_dep_failure's `bep_order`).
+    let logs_first = matches!(state.header.command.as_str(), "test" | "run");
+    if logs_first {
+        let logs = build_tool_logs(state);
+        state.streamer.post(logs);
+    }
     // ProgressEvent.finalProgressUpdate: the chain's last link.
     let final_progress = Event::new(
         id::progress(state.streamer.progress_count),
@@ -2456,6 +2623,7 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
                 .collect();
             (completions, analysis_failed)
         });
+    let skipped_tests: HashSet<Vec<u8>> = state.skipped_tests.iter().map(Msg::encode).collect();
     for aborted in pending_ids {
         let mut payload = Msg::new();
         let key = aborted.encode();
@@ -2501,42 +2669,20 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             // A test a failure kept from completing: `test` aborts its
             // TargetComplete without a reason (B108, genuine
             // tests/fixtures/test_dep_failure; `build` says INCOMPLETE).
-            _ if state.header.command == "test" && planned_completions.contains(&key) => {}
+            // A test that built but did not run: `test` aborts its attempts
+            // and summary without a reason (B111).
+            _ if state.header.command == "test"
+                && (planned_completions.contains(&key) || skipped_tests.contains(&key)) => {}
             _ => payload = payload.enumeration(1, "reason", reason),
         }
         state
             .streamer
             .post(Event::new(aborted, (4, "aborted", payload)));
     }
-    let elapsed = state.clock.elapsed();
-    let mut logs = vec![
-        Msg::new().str(1, "name", "elapsed time").bytes(
-            3,
-            "contents",
-            format!("{:.6}", elapsed.as_secs_f64()).into_bytes(),
-        ),
-        Msg::new().str(1, "name", "critical path").bytes(
-            3,
-            "contents",
-            critical_path_text(&state.actions).into_bytes(),
-        ),
-        Msg::new().str(1, "name", "process stats").bytes(
-            3,
-            "contents",
-            process_stats(&state.actions).into_bytes(),
-        ),
-    ];
-    if let Some(profile) = &state.header.profile {
-        logs.push(
-            Msg::new()
-                .str(1, "name", "command.profile.gz")
-                .str(2, "uri", file_uri(profile)),
-        );
+    if !logs_first {
+        let logs = build_tool_logs(state);
+        state.streamer.post(logs);
     }
-    state.streamer.post(Event::new(
-        id::build_tool_logs(),
-        (23, "build_tool_logs", Msg::new().msgs(1, "log", logs)),
-    ));
     if let Some(request) = state.exec_request.take() {
         use std::os::unix::ffi::OsStrExt as _;
         let payload = Msg::new()
@@ -2567,7 +2713,7 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             (29, "exec_request", payload),
         ));
     }
-    let metrics = build_metrics(state, elapsed);
+    let metrics = build_metrics(state, state.clock.elapsed());
     state.streamer.post(Event::new(
         id::build_metrics(),
         (24, "build_metrics", metrics),
@@ -2611,6 +2757,7 @@ fn aborted_ids(state: &State, pending: &[Vec<u8>]) -> Vec<Msg> {
     for count in 0..=state.streamer.progress_count + 1 {
         known.push(id::progress(count));
     }
+    known.extend(state.skipped_tests.iter().cloned());
     let by_key: HashMap<Vec<u8>, Msg> = known
         .into_iter()
         .map(|message| (message.encode(), message))

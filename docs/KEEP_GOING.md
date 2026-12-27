@@ -22,7 +22,15 @@ TargetPatternPhaseFunction.getTargetsToBuild (:280-335) with keepGoing
   a package that fails to load for a single target) is skipped the same way;
 * a wildcard (`//...`, `//pkg/...`) keeps every package that loads; each
   package that fails to load is reported once (`ERROR: <loading error>`,
-  in loading order) and skipped;
+  in loading order) and skipped; when none of the directory's packages
+  loaded the pattern is skipped too (`no targets found beneath 'DIR'`,
+  B110: a `.bzl` file that does not compile);
+* a package whose BUILD file does not compile is a package with errors and
+  no targets, not a failed pattern (B110, genuine
+  tests/fixtures/syntax_errors): `//pkg:all` reports its errors and
+  `package contains errors: PKG: FIRST ERROR`, `//pkg/...` also
+  `package contains errors: PKG` before it, and neither is skipped (a
+  single target of it is: `no such target`);
 * then `WARNING: Target pattern parsing failed.`; the build goes on with the
   remaining targets, and a build that otherwise succeeds ends with
   `ERROR: command succeeded, but there were errors parsing the target

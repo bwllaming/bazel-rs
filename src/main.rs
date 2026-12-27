@@ -4761,6 +4761,18 @@ fn test_tail(
         bazel_rs::request::RequestCommand::Test { tests, .. } => tests,
         _ => Vec::new(),
     };
+    // The attempts each test's TargetComplete announces (B111).
+    bazel_rs::bep::test_plan(
+        planned_tests
+            .iter()
+            .map(|test| {
+                let label = label_print(&test.label);
+                let runs = options.runs(&label);
+                let shards = options.sharding.shards(test.info.shard_count).max(1) as u32;
+                (label, runs, shards)
+            })
+            .collect(),
+    );
     // Bazel reports built targets on stderr; stdout carries the
     // program's or the tests' output.
     bazel_rs::build_results::print(&summary, bazel_rs::build_results::NativeLines::Stderr)?;
@@ -4806,8 +4818,17 @@ fn test_tail(
         exit(0);
     }
     if planned_tests.is_empty() {
-        if let Some(result) = &keep_going {
-            if let Some(message) = keep_going_failure_detail(result, pattern_failure) {
+        // --keep_going: the build part's failure — a failed build, or a
+        // target pattern that failed and left no target (B110: a package
+        // whose BUILD file does not compile) — before the test command's
+        // own error.
+        let failure = match &keep_going {
+            Some(result) => Some(keep_going_failure_detail(result, pattern_failure)),
+            None if options.keep_going && pattern_failure.is_some() => Some(pattern_failure),
+            None => None,
+        };
+        if let Some(message) = failure {
+            if let Some(message) = message {
                 eprintln!("ERROR: {message}");
             }
             bazel_rs::progress::failed_build_summary();
@@ -7057,13 +7078,22 @@ fn fail_loading(
     }
     eprintln!("ERROR: {message}");
     // The failure detail of TargetParsingException: the message without
+    // TargetPatternResolverUtil's `while parsing 'P': `, ProcessPackage
+    // Directory's `error loading package under directory 'D': ` and
     // BuildFileContainsErrorsException's `error loading package 'P': `.
-    let detail = match own.strip_prefix("error loading package '") {
-        Some(rest) => rest
-            .split_once("': ")
-            .map_or(own.as_str(), |(_, message)| message),
-        None => own.as_str(),
-    };
+    let mut detail = own.as_str();
+    for prefix in [
+        "while parsing '",
+        "error loading package under directory '",
+        "error loading package '",
+    ] {
+        if let Some((_, message)) = detail
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once("': "))
+        {
+            detail = message;
+        }
+    }
     bazel_rs::bep::failed_before_execution(bazel_rs::bep::EarlyFailure {
         kind: bazel_rs::bep::EarlyKind::Loading {
             reported: pattern.is_some(),

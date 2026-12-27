@@ -41,6 +41,27 @@ use crate::syntax::state::ParserState;
 
 pub(crate) type Lexeme = Result<(usize, Token, usize), EvalException>;
 
+// Modified (bazel-rs, B109): the parser and every pass over the syntax tree
+// (validation, compilation, `Drop`) recurse, so input nested deep enough
+// overflowed the thread's stack (SIGSEGV) before any error was reported.
+// The parser now counts how deep it is: its recursion (`depth`) and the
+// nesting of the tree it builds (`nesting`: one per unary operator, operand
+// of a chained binary operator, container, conditional, block, three per
+// `lambda` or `def`, two per `.`/call/index suffix — the passes' measured
+// cost per level). Past either limit it fails with an
+// `ErrorKind::StackOverflow` error at the current token, as Bazel's parser
+// reports its StackOverflowError (Parser.java:1371-1390). The limits keep
+// the deepest pass well inside an 8 MiB thread (bazel-rs runs Starlark on
+// threads of 8 MiB or more); an unoptimized build spends about six times the
+// stack per level, so its limit is lower.
+
+/// The deepest nesting of the syntax tree the parser builds.
+pub(crate) const MAX_NESTING: usize = if cfg!(debug_assertions) { 150 } else { 800 };
+
+/// The deepest recursion of the parser itself (about four frames per level
+/// of nesting at most).
+const MAX_RECURSION: usize = 5 * MAX_NESTING;
+
 /// Pop the current token after the caller has already verified (via peek/match)
 /// that it is the named variant. Returns `(start, payload, end)`. In debug
 /// builds, the inner `unreachable!` arm acts as an assertion of the invariant.
@@ -67,6 +88,10 @@ pub(crate) struct ParserRd<'a, I: Iterator<Item = Lexeme>> {
     /// token, used to construct EOF spans when `current` is None.
     last_end: usize,
     state: ParserState<'a>,
+    /// The parser's recursion ([`MAX_RECURSION`]).
+    depth: usize,
+    /// The nesting of the tree being built ([`MAX_NESTING`]).
+    nesting: usize,
 }
 
 impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
@@ -81,7 +106,50 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             pending_error,
             last_end: 0,
             state,
+            depth: 0,
+            nesting: 0,
         }
+    }
+
+    /// The error of input nested too deep: at the end of the current token
+    /// (where Bazel's parser reports its StackOverflowError).
+    #[cold]
+    fn too_deep(&mut self) -> EvalException {
+        if let Some(err) = self.pending_error.take() {
+            return err;
+        }
+        let end = self.current.as_ref().map_or(self.last_end, |(_, _, end)| *end);
+        EvalException::new(
+            crate::Error::new_kind(crate::ErrorKind::StackOverflow(anyhow::anyhow!(
+                "Parse error: nesting deeper than the parser supports ({MAX_NESTING} levels)"
+            ))),
+            Span::new(Pos::new(end as u32), Pos::new(end as u32)),
+            self.state.codemap,
+        )
+    }
+
+    /// Enter a recursive production `nesting` levels deeper in the tree.
+    #[inline]
+    fn enter(&mut self, nesting: usize) -> Result<(), EvalException> {
+        self.depth += 1;
+        self.nest(nesting)
+    }
+
+    #[inline]
+    fn leave(&mut self, nesting: usize) {
+        self.depth -= 1;
+        self.nesting -= nesting;
+    }
+
+    /// Go `nesting` levels deeper in the tree (a container's elements, a
+    /// chain's next operand) without recursing.
+    #[inline]
+    fn nest(&mut self, nesting: usize) -> Result<(), EvalException> {
+        self.nesting += nesting;
+        if self.depth > MAX_RECURSION || self.nesting > MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        Ok(())
     }
 
     #[inline]
@@ -234,6 +302,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_def_stmt(&mut self) -> Result<AstStmt, EvalException> {
+        self.enter(3)?;
+        let result = self.parse_def_stmt_inner();
+        self.leave(3);
+        result
+    }
+
+    fn parse_def_stmt_inner(&mut self) -> Result<AstStmt, EvalException> {
         let l = self.pos();
         self.consume(&Token::Def);
         let name = self.parse_assign_ident()?;
@@ -265,6 +340,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_if_body(&mut self, l: usize) -> Result<AstStmt, EvalException> {
+        self.enter(1)?;
+        let result = self.parse_if_body_inner(l);
+        self.leave(1);
+        result
+    }
+
+    fn parse_if_body_inner(&mut self, l: usize) -> Result<AstStmt, EvalException> {
         let cond = self.parse_test()?;
         self.expect(&Token::Colon)?;
         let suite = self.parse_suite()?;
@@ -311,6 +393,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_suite(&mut self) -> Result<AstStmt, EvalException> {
+        self.enter(1)?;
+        let result = self.parse_suite_inner();
+        self.leave(1);
+        result
+    }
+
+    fn parse_suite_inner(&mut self) -> Result<AstStmt, EvalException> {
         if self.peek() == Some(&Token::Newline) {
             // Indented block
             self.skip_newlines();
@@ -674,6 +763,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
 
     /// Parse a `Test` expression (includes ternary if/else and lambda).
     fn parse_test(&mut self) -> Result<AstExpr, EvalException> {
+        self.enter(0)?;
+        let result = self.parse_test_inner();
+        self.leave(0);
+        result
+    }
+
+    fn parse_test_inner(&mut self) -> Result<AstExpr, EvalException> {
         if self.peek() == Some(&Token::Lambda) {
             return self.parse_lambda();
         }
@@ -687,6 +783,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_lambda(&mut self) -> Result<AstExpr, EvalException> {
+        self.enter(3)?;
+        let result = self.parse_lambda_inner();
+        self.leave(3);
+        result
+    }
+
+    fn parse_lambda_inner(&mut self) -> Result<AstExpr, EvalException> {
         let l = self.pos();
         self.consume(&Token::Lambda);
         let params = self.parse_comma_separated_lambda_params()?;
@@ -772,19 +875,31 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     fn parse_expr(&mut self, min_bp: u8) -> Result<AstExpr, EvalException> {
+        self.enter(0)?;
+        let result = self.parse_expr_inner(min_bp);
+        self.leave(0);
+        result
+    }
+
+    fn parse_expr_inner(&mut self, min_bp: u8) -> Result<AstExpr, EvalException> {
         // Handle `not` as a prefix at binding power 5 (same level as comparisons).
         // In the LALRPOP grammar: NotTest = "not" NotTest | CompTest
         // This means `not x in y` parses as `not (x in y)`.
         let mut lhs = if self.peek() == Some(&Token::Not) && min_bp <= 5 {
             let l = self.pos();
             self.advance();
+            self.nest(1)?;
             let e = self.parse_expr(5)?;
+            self.nesting -= 1;
             let r = self.last_end;
             Expr::Not(Box::new(e)).ast(l, r)
         } else {
             self.parse_unary()?
         };
 
+        // Each operand of a chain nests the tree one level deeper (left
+        // associative: the first operator is the deepest).
+        let mut chain = 0;
         while let Some(tok) = self.peek() {
             // Handle `not in` as a two-token operator
             if matches!(tok, Token::Not) {
@@ -799,6 +914,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     return Err(self.error_expected("'in' after 'not'"));
                 }
                 self.consume(&Token::In);
+                self.nest(1)?;
+                chain += 1;
                 let rhs = self.parse_expr(right_bp)?;
                 let r = rhs.span.end();
                 lhs = Expr::Op(Box::new(lhs), BinOp::NotIn, Box::new(rhs))
@@ -815,6 +932,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
             let l = lhs.span.begin();
             self.advance(); // consume operator
+            self.nest(1)?;
+            chain += 1;
             let rhs = self.parse_expr(right_bp)?;
             let r = rhs.span.end();
             lhs =
@@ -824,29 +943,43 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
         }
 
+        self.nesting -= chain;
         Ok(lhs)
     }
 
     fn parse_unary(&mut self) -> Result<AstExpr, EvalException> {
+        self.enter(0)?;
+        let result = self.parse_unary_inner();
+        self.leave(0);
+        result
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<AstExpr, EvalException> {
         match self.peek() {
             Some(Token::Plus) => {
                 let l = self.pos();
                 self.advance();
+                self.nest(1)?;
                 let e = self.parse_unary()?;
+                self.nesting -= 1;
                 let r = self.last_end;
                 Ok(Expr::Plus(Box::new(e)).ast(l, r))
             }
             Some(Token::Minus) => {
                 let l = self.pos();
                 self.advance();
+                self.nest(1)?;
                 let e = self.parse_unary()?;
+                self.nesting -= 1;
                 let r = self.last_end;
                 Ok(Expr::Minus(Box::new(e)).ast(l, r))
             }
             Some(Token::Tilde) => {
                 let l = self.pos();
                 self.advance();
+                self.nest(1)?;
                 let e = self.parse_unary()?;
+                self.nesting -= 1;
                 let r = self.last_end;
                 Ok(Expr::BitNot(Box::new(e)).ast(l, r))
             }
@@ -857,9 +990,29 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     // ==================== Primary Expressions ====================
 
     fn parse_primary(&mut self) -> Result<AstExpr, EvalException> {
-        let mut lhs = self.parse_atom()?;
+        self.enter(0)?;
+        let result = self.parse_primary_inner();
+        self.leave(0);
+        result
+    }
 
+    fn parse_primary_inner(&mut self) -> Result<AstExpr, EvalException> {
+        let lhs = self.parse_atom()?;
+        self.suffixes(lhs)
+    }
+
+    /// The `.attr`, `(call)` and `[index]` suffixes of `lhs`: each nests the
+    /// tree two levels deeper (their passes' cost).
+    fn suffixes(&mut self, mut lhs: AstExpr) -> Result<AstExpr, EvalException> {
+        let mut chain = 0;
         loop {
+            if matches!(
+                self.peek(),
+                Some(Token::Dot | Token::OpeningRound | Token::OpeningSquare)
+            ) {
+                self.nest(2)?;
+                chain += 2;
+            }
             match self.peek() {
                 Some(Token::Dot) => {
                     let l = lhs.span.begin().get() as usize;
@@ -885,6 +1038,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
         }
 
+        self.nesting -= chain;
         Ok(lhs)
     }
 
@@ -1019,7 +1173,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                         }
                         Some(Token::FStringExprStart) => {
                             self.advance();
+                            self.nest(1)?;
                             let expr = self.parse_test()?;
+                            self.nesting -= 1;
                             let conv = match self.peek() {
                                 Some(Token::FStringBang) => {
                                     let bl = self.pos();
@@ -1070,12 +1226,24 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     let r = self.last_end;
                     return Ok(Expr::Tuple(vec![]).ast(l, r));
                 }
+                self.nest(1)?;
                 let expr = self.parse_test_list(true)?;
+                self.nesting -= 1;
                 self.expect(&Token::ClosingRound)?;
                 Ok(expr)
             }
-            Some(Token::OpeningSquare) => self.parse_list_or_comprehension(),
-            Some(Token::OpeningCurly) => self.parse_dict_or_comprehension(),
+            Some(Token::OpeningSquare) => {
+                self.nest(1)?;
+                let list = self.parse_list_or_comprehension()?;
+                self.nesting -= 1;
+                Ok(list)
+            }
+            Some(Token::OpeningCurly) => {
+                self.nest(1)?;
+                let dict = self.parse_dict_or_comprehension()?;
+                self.nesting -= 1;
+                Ok(dict)
+            }
             _ => Err(self.error_expected("expression")),
         }
     }
@@ -1415,37 +1583,13 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     }
 
     /// Continue parsing primary suffixes (.attr, [index], (call)) on an already-parsed LHS.
-    fn continue_primary(&mut self, mut lhs: AstExpr) -> Result<AstExpr, EvalException> {
-        loop {
-            match self.peek() {
-                Some(Token::Dot) => {
-                    let l = lhs.span.begin().get() as usize;
-                    self.advance();
-                    let ident = self.parse_identifier_string()?;
-                    let r = self.last_end;
-                    lhs = Expr::Dot(Box::new(lhs), ident).ast(l, r);
-                }
-                Some(Token::OpeningRound) => {
-                    let l = lhs.span.begin().get() as usize;
-                    self.advance();
-                    let args = self.parse_comma_separated_args()?;
-                    self.expect(&Token::ClosingRound)?;
-                    let r = self.last_end;
-                    lhs = Expr::check_call(lhs, args, &mut self.state).ast(l, r);
-                }
-                Some(Token::OpeningSquare) => {
-                    let l = lhs.span.begin().get() as usize;
-                    self.advance();
-                    lhs = self.parse_index_or_slice(lhs, l)?;
-                }
-                _ => break,
-            }
-        }
-        Ok(lhs)
+    fn continue_primary(&mut self, lhs: AstExpr) -> Result<AstExpr, EvalException> {
+        self.suffixes(lhs)
     }
 
     /// Continue parsing infix operators on an already-parsed LHS.
     fn continue_infix(&mut self, mut lhs: AstExpr, min_bp: u8) -> Result<AstExpr, EvalException> {
+        let mut chain = 0;
         while let Some(tok) = self.peek() {
             if matches!(tok, Token::Not) {
                 let (_, left_bp, right_bp) = (BinOp::NotIn, 5u8, 6u8);
@@ -1458,6 +1602,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     return Err(self.error_expected("'in' after 'not'"));
                 }
                 self.advance();
+                self.nest(1)?;
+                chain += 1;
                 let rhs = self.parse_expr(right_bp)?;
                 let r = rhs.span.end();
                 lhs = Expr::Op(Box::new(lhs), BinOp::NotIn, Box::new(rhs))
@@ -1474,6 +1620,8 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             }
             let l = lhs.span.begin();
             self.advance();
+            self.nest(1)?;
+            chain += 1;
             let rhs = self.parse_expr(right_bp)?;
             let r = rhs.span.end();
             lhs =
@@ -1482,6 +1630,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                 self.reject_chained_comparison()?;
             }
         }
+        self.nesting -= chain;
         Ok(lhs)
     }
 
@@ -1490,9 +1639,11 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         if self.peek() == Some(&Token::If) {
             let l = expr.span.begin().get() as usize;
             self.advance();
+            self.nest(1)?;
             let cond = self.parse_or_test()?;
             self.expect(&Token::Else)?;
             let else_expr = self.parse_test()?;
+            self.nesting -= 1;
             let r = self.last_end;
             Ok(Expr::If(Box::new((cond, expr, else_expr))).ast(l, r))
         } else {

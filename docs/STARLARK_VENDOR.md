@@ -135,6 +135,52 @@ tests/fatal_console.rs now compares its syntax rows in full; the port's own unit
 test `errors_match_genuine` holds 44 sources with the errors genuine
 reported for them.
 
+## Deep nesting (B109)
+
+starlark-rust's parser is recursive descent (`src/syntax/parser_rd.rs`),
+and every pass over its tree recurses too (validation, bazel-rs's own
+checks, compilation, `Drop`). A valid file nested a few thousand levels
+deep overflowed the thread's stack, SIGSEGV, before anything was reported
+(0.5.31 too). Measured, release build, 16 MiB thread: the parser alone
+gives out at about 10,000 nested lists or parentheses and 18,000–144,000
+chained `not`/`if`-`else`/`+`/`.method()`; parse, compile and evaluate
+together at 1,700 (`lambda`) to 4,500 levels. An unoptimized build spends
+five to eight times the stack per level.
+
+The vendored parser now counts how deep it is: its recursion (`depth`) and
+the nesting of the tree it builds (`nesting`: one per unary operator,
+operand of a chained binary operator, container, conditional and block,
+three per `lambda` or `def`, two per `.attr`/call/index suffix, after the
+passes' measured cost per level). Past `MAX_NESTING` (800; 150 in an
+unoptimized build) or five times that many frames it fails with an
+`ErrorKind::StackOverflow` error at the end of the current token, which is
+where Bazel's parser reports its StackOverflowError (Parser.java:1371-1390).
+The tree is never deeper than the limit, so no later pass is either. At the
+limit, a release build's parse, compile and evaluation use under half of an
+8 MiB thread (the main thread, the smallest that evaluates Starlark;
+loading workers have 16 MiB) and its parse under a quarter of the 4 MiB
+module-root warmers'.
+
+bazel-rs reports the error as Bazel does: `PATH:LINE:COLUMN: internal
+error: stack overflow in Starlark parser. Please report the bug and include
+the text of PATH.` (crate::bazel_syntax::stack_overflow), then a BUILD
+file's package with errors or a `.bzl` file's `compilation of module …
+failed`, as for any syntax error ([Syntax errors](#syntax-errors-b107)).
+Declared: genuine prints the StackOverflowError's Java trace after the
+message and reports wherever its JVM stack ran out — which varies run to
+run (parentheses: 280–920 levels, lists 630–850, unary `-` about 5,300,
+`not` and `lambda` 3,000–18,000, `if`/`else` 3,700–16,800) — natively at
+the fixed limit, so a file between the two parses in one and not the
+other; chains genuine's parser loops over (`+`, `.method()`) crash genuine's
+evaluator past a few thousand terms (`FATAL: bazel crashed due to an
+internal error`, exit 37), natively they fail at the limit like the rest.
+Genuine capture `tests/fixtures/deep_nesting` (28 rows, packages generated
+by capture.py and the test), `tests/deep_nesting.rs` (also the chains
+genuine crashes on, and nesting below the limit building); unit test
+`starlark_parser_stops_at_its_nesting_limit`. A file the parser rejects
+for another error and that nests deeper than the port follows keeps
+native's message ([Syntax errors](#syntax-errors-b107)).
+
 ## Interpreter vendor
 
 The root `[patch.crates-io]` selects `vendor/starlark-0.14.2`. The dependency
@@ -534,6 +580,9 @@ took a single `test` at some of these positions:
 The return value and both sides of an assignment already took the tuple.
 A trailing comma stays an error at all these positions, as in Bazel. The
 behaviour is pinned by `tests/bench_parity.rs`.
+
+The same file also bounds how deep the parser goes (B109, a `Modified
+(bazel-rs, B109)` notice; [Deep nesting](#deep-nesting-b109)).
 
 ## Original published contents
 

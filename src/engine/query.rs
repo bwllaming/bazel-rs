@@ -407,6 +407,7 @@ fn classify(error: String) -> Lookup {
         || last.starts_with("no such package '")
         || last.starts_with("no such target '")
         || last.starts_with("error loading package '")
+        || last.starts_with("error loading package under directory '")
     {
         Lookup::Missing(error)
     } else {
@@ -1709,14 +1710,35 @@ impl Env<'_> {
                         .map(|(id, error)| (id.clone(), error.clone()))
                         .collect();
                     empty.sort();
+                    let recursive = matches!(
+                        parsed.kind,
+                        crate::target_pattern::Kind::TargetsBelowDirectory { .. }
+                    );
+                    let mut failed = None;
                     for (id, error) in empty {
                         if let Some(report) = build_report(&id, &error) {
-                            let error = report.first_message;
+                            let display = package_display(&id);
+                            // A directory's package with errors (B110):
+                            // RecursiveDirectoryTraversalFunction's report
+                            // first, and without --keep_going the pattern
+                            // fails with BuildFileContainsErrorsException
+                            // (genuine tests/fixtures/syntax_errors).
+                            if recursive {
+                                self.error_event(format!("package contains errors: {display}"));
+                                failed.get_or_insert(display.clone());
+                            }
                             self.error_event(format!(
-                                "package contains errors: {}: {error}",
-                                package_display(&id)
+                                "package contains errors: {display}: {}",
+                                report.first_message
                             ));
                         }
+                    }
+                    if let Some(display) = failed
+                        && !self.options.keep_going
+                    {
+                        return Ok(Err(format!(
+                            "Error evaluating '{pattern}': error loading package '{display}': Package '{display}' contains errors"
+                        )));
                     }
                 }
                 self.pattern_edges(&targets)?;

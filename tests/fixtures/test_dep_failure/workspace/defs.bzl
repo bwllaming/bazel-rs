@@ -1,6 +1,8 @@
 def _script_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(out, "#!/bin/sh\nexit %d\n" % ctx.attr.code, is_executable = True)
+    # (A sharded test advertises its sharding support.)
+    script = "#!/bin/sh\n[ -z \"$TEST_SHARD_STATUS_FILE\" ] || touch \"$TEST_SHARD_STATUS_FILE\"\nexit %d\n"
+    ctx.actions.write(out, script % ctx.attr.code, is_executable = True)
     runfiles = ctx.runfiles(files = ctx.files.data)
     for dep in ctx.attr.deps:
         runfiles = runfiles.merge(dep[DefaultInfo].default_runfiles)

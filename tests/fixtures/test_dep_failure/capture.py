@@ -7,13 +7,17 @@ the failing dependency, each beside passing tests, with and without
 `--keep_going`.
 
 The passing tests depend on a genrule that sleeps 3 s: without
-`--keep_going` the failure comes first and they never run.
+`--keep_going` the failure comes first and they never run. B111: `fast1`
+and `fast2` (two shards) have no such dependency, so they finish building
+before the failure stops the build and are skipped after a successful
+TargetComplete (also with `--runs_per_test=2`).
 
 Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` and a build event JSON file; a row records the exit code,
 stdout and stderr without the lines that depend on timing, loading or the
 host (see `console`), and the build events that tell how the command ended
-(see `bep_events`).
+(see `bep_events`; TargetComplete with its output groups' names and its
+children's ids) and the order of the stream's end (see `bep_order`).
 
   capture.py --bazel <genuine bazel 9.3.1 binary> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -40,6 +44,10 @@ CASES += [
     ("test_alone", "test", [], ["//:t_data"]),
     ("test_all_kg", "test", [KG], ["//:all"]),
     ("build_data", "build", [], ["//:t_data", "//:ok1"]),
+    # B111: tests built before the failure, skipped.
+    ("test_built", "test", [], ["//:fast1", "//:t_data", "//:fast2"]),
+    ("test_built_runs", "test", ["--runs_per_test=2"], ["//:fast1", "//:t_data"]),
+    ("test_built_kg", "test", [KG], ["//:fast1", "//:t_data", "//:fast2"]),
 ]
 
 # Lines that depend on timing, loading or the host.
@@ -68,6 +76,9 @@ def id_text(event_id):
     label = body.get("label") if isinstance(body, dict) else None
     if kind == "pattern" or kind == "patternSkipped":
         return f"{kind} {' '.join(body.get('pattern', []))}"
+    if kind == "testResult":
+        return (f"{kind} {label} run {body.get('run')} shard {body.get('shard')}"
+                f" attempt {body.get('attempt')}")
     return f"{kind} {label}" if label else kind
 
 
@@ -94,7 +105,11 @@ def bep_events(path, ws, scratch):
         elif "completed" in event:
             events.append({"completed": ident,
                            "success": event["completed"].get("success", False),
-                           "failureDetail": event["completed"].get("failureDetail")})
+                           "failureDetail": event["completed"].get("failureDetail"),
+                           "outputGroups": [group.get("name") for group in
+                                            event["completed"].get("outputGroup", [])],
+                           "children": sorted(id_text(child)
+                                              for child in event.get("children", []))})
         elif "action" in event:
             action = event["action"]
             events.append({"action": action.get("label"), "type": action.get("type"),
@@ -107,6 +122,21 @@ def bep_events(path, ws, scratch):
             events.append({"finished": event["finished"].get("exitCode"),
                            "failureDetail": event["finished"].get("failureDetail")})
     return events
+
+
+def bep_order(path, ws, scratch):
+    """How the stream ends: the ids from BuildFinished on, in order."""
+    if not os.path.exists(path):
+        return None
+    ids = []
+    with open(path) as f:
+        for line in f:
+            event = json.loads(line)
+            ident = id_text(event["id"])
+            if ident == "buildFinished" or ids:
+                if not ident.startswith("progress"):
+                    ids.append(ident + (" (aborted)" if "aborted" in event else ""))
+    return ids
 
 
 def main():
@@ -157,6 +187,7 @@ def main():
             "stdout": console(run.stdout, ws, scratch),
             "stderr": console(run.stderr, ws, scratch),
             "bep": bep_events(bep, ws, scratch),
+            "bep_order": bep_order(bep, ws, scratch),
         }
         print(f"{name}: {run.returncode}", file=sys.stderr)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,

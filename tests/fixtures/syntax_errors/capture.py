@@ -11,7 +11,9 @@ operator, a function definition or a late load in a BUILD file, a load
 inside a function, a tab in the indentation, a Python keyword, two errors
 in one file, a non-ASCII character outside a string, a non-ASCII string in
 an error). Each package's `x` target is built and queried; two
-packages also through patterns.
+packages also through patterns, and (B110) `build`, `test` and `query` of
+the missing-comma packages through `:all`, `:x` and `/...`, with and
+without --keep_going.
 
 Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` (`build`: and a build event JSON file); a row records the
@@ -43,6 +45,16 @@ CASES += [
     ("build_keep_going", "build", ["--keep_going"], ["//b_missing_comma:x", "//ok:x"]),
     ("query_keep_going", "query", ["--keep_going"], ["//z_missing_comma:x + //ok:x"]),
 ]
+# B110: `build`, `test` and `query` of a package whose BUILD file (and one
+# whose loaded .bzl file) does not compile, through each pattern form —
+# its targets (`:all`), one target, the directory (`/...`) — with and
+# without --keep_going.
+for command in ("build", "test", "query"):
+    for package in ("b_missing_comma", "z_missing_comma"):
+        for form, suffix in (("all", ":all"), ("x", ":x"), ("dots", "/...")):
+            for flags, tail in (([], ""), (["--keep_going"], "_kg")):
+                CASES.append((f"{command}_{package}_{form}{tail}", command, flags,
+                              [f"//{package}{suffix}"]))
 
 # Lines that depend on timing, loading or the host.
 DROP = re.compile(r"^(INFO: Analyzed |INFO: Found |INFO: Elapsed time|INFO: Invocation ID|"
@@ -146,7 +158,7 @@ def main():
             argv += os.environ.get("NATIVE_FLAGS", "").split()
         argv.append("--curses=no")
         bep = os.path.join(scratch, "bep", name + ".json")
-        if command == "build":
+        if command in ("build", "test"):
             os.makedirs(os.path.dirname(bep), exist_ok=True)
             argv.append(f"--build_event_json_file={bep}")
         argv += flags + targets
@@ -163,7 +175,7 @@ def main():
             "stdout": console(run.stdout, ws, scratch),
             "stderr": console(run.stderr, ws, scratch),
         }
-        if command == "build":
+        if command in ("build", "test"):
             rows[name]["bep"] = bep_events(bep, ws, scratch)
         print(f"{name}: {run.returncode}", file=sys.stderr)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,

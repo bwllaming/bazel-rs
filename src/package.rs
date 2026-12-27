@@ -3166,20 +3166,17 @@ fn no_build_file(root: &std::path::Path, package: &PackageId) -> Option<String> 
 }
 
 /// A BUILD file Bazel does not compile (B107, crate::bazel_syntax): its
-/// errors as events, recorded with the package (crate::bazel_syntax's
+/// `errors` as events, recorded with the package (crate::bazel_syntax's
 /// BuildReport), and `partial` its package with errors and without targets
-/// (`query` keeps it, Package.containsErrors). None when the port finds no
-/// error (native's message stands).
+/// (`query` keeps it, Package.containsErrors). None without errors (the
+/// port found none: native's message stands).
 fn build_syntax_failure(
     repositories: &RepositorySet,
     filename: &str,
     package: &PackageId,
-    source: &str,
+    errors: Vec<crate::bazel_syntax::SyntaxError>,
     partial: &mut Option<Package>,
 ) -> Option<String> {
-    // Bazel lexes the Latin-1 chars of the file's bytes (columns count them).
-    let source = crate::host_os::latin1_text(source.as_bytes());
-    let errors = crate::bazel_syntax::errors(&source, crate::bazel_syntax::FileKind::Build);
     let events = crate::bazel_syntax::render(filename, &errors)?;
     crate::bazel_syntax::record_build_report(crate::bazel_syntax::BuildReport {
         package: if package.repository.is_empty() {
@@ -3225,16 +3222,18 @@ fn evaluate_at(
     let ast = match AstModule::parse(filename, source, &dialect) {
         Ok(ast) => ast,
         Err(error) => {
-            // Bazel's errors for the file (B107, crate::bazel_syntax): its
-            // package with errors and without targets.
+            // Bazel's errors for the file (B107; a file nested too deep:
+            // B109, crate::bazel_syntax): its package with errors and
+            // without targets.
             let syntax = error.span().and_then(|span| {
-                build_syntax_failure(
-                    &repositories,
+                let errors = crate::bazel_syntax::rejected(
                     filename,
-                    package,
                     span.file.source(),
-                    partial,
-                )
+                    false,
+                    crate::bazel_syntax::FileKind::Build,
+                    &error,
+                );
+                build_syntax_failure(&repositories, filename, package, errors, partial)
             });
             return Err(syntax.unwrap_or_else(|| format!("{error:#}")));
         }
@@ -3252,13 +3251,10 @@ fn evaluate_at(
         {
             // DotBazelFileSyntaxChecker's text (B107), else native's.
             let span = ast.file_span(expr.span);
-            let syntax = build_syntax_failure(
-                &repositories,
-                filename,
-                package,
-                span.file.source(),
-                partial,
-            );
+            // Bazel lexes the Latin-1 chars of the file's bytes.
+            let source = crate::host_os::latin1_text(span.file.source().as_bytes());
+            let errors = crate::bazel_syntax::errors(&source, crate::bazel_syntax::FileKind::Build);
+            let syntax = build_syntax_failure(&repositories, filename, package, errors, partial);
             return Err(syntax.unwrap_or_else(|| {
                 format!(
                     "{}: *args and **kwargs calls are not allowed in BUILD files",
