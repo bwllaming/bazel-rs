@@ -77,11 +77,24 @@ fn deep_nesting_fails_like_genuine() {
     replay_receipt_with("deep-nesting-", 28, MODES, generate);
 }
 
+/// Review 2's comprehensions: `C_0 = iterable`, `C_k = [1 for a in l` +
+/// `for b in l` × (n − 2) + ` for c in C_{k−1}]` — n clauses around a
+/// nested iterable, compiled one inside the other, `levels` deep.
+fn clauses_around(levels: usize, n: usize, iterable: &str) -> String {
+    (0..levels).fold(iterable.to_owned(), |inner, _| {
+        format!(
+            "[1 for a in {iterable}{} for c in {inner}]",
+            format!(" for b in {iterable}").repeat(n - 2)
+        )
+    })
+}
+
 /// Chains genuine crashes on (`FATAL: bazel crashed due to an internal
 /// error`, exit 37: its parser loops over them, its evaluator overflows)
 /// fail natively with the parser's stack overflow, exit 1 (declared); so do
 /// the review's trees whose height a loop of the parser builds (chains
-/// under chains, a comprehension's clauses), which crashed natively.
+/// under chains, a comprehension's clauses), which crashed natively, and
+/// review 2's clauses around nested iterables, which the compiler nests.
 #[test]
 fn chains_genuine_crashes_on_fail_cleanly() {
     let scratch = Scratch(
@@ -108,6 +121,12 @@ fn chains_genuine_crashes_on_fail_cleanly() {
             "clauses",
             "[1".to_owned() + &" for a in []".repeat(100_000) + "]",
         ),
+        // Review 2: clauses around a nested iterable, which crashed the
+        // compiler (exit 139) after the first review's fix: L levels of N.
+        ("clauses_100_598", clauses_around(100, 598, "l")),
+        ("clauses_200_398", clauses_around(200, 398, "l")),
+        ("clauses_266_266", clauses_around(266, 266, "l")),
+        ("clauses_20_758", clauses_around(20, 758, "l")),
         ("if_blocks", String::new()),
     ] {
         let ws = scratch.0.path().join(name);
@@ -126,7 +145,7 @@ fn chains_genuine_crashes_on_fail_cleanly() {
             .unwrap();
             format!("load(\":defs.bzl\", \"V\")\n\n{GENRULE}")
         } else {
-            format!("X = {chain}\n\n{GENRULE}")
+            format!("l = []\nX = {chain}\n\n{GENRULE}")
         };
         fs::write(ws.join("p/BUILD.bazel"), build).unwrap();
         let cache = scratch.0.path().join("cache").join(name);
@@ -158,7 +177,8 @@ fn chains_genuine_crashes_on_fail_cleanly() {
 /// three per `lambda`, four per `.method()`) builds: no stack overflow in
 /// the parser or any pass after it, the evaluation included, on the main
 /// thread the command loads its packages on; so do the review's chains
-/// under chains (a parenthesised one, a call's, a conditional's) below it.
+/// under chains (a parenthesised one, a call's, a conditional's) and
+/// clauses around nested iterables below it.
 #[test]
 fn nesting_below_the_limit_builds() {
     let scratch = Scratch(
@@ -196,6 +216,7 @@ fn nesting_below_the_limit_builds() {
             "clauses",
             "[1".to_owned() + &" for a in [1]".repeat(80) + "]",
         ),
+        ("clauses_iterable", clauses_around(3, 20, "[1]")),
     ];
     let mut targets = Vec::new();
     for (kind, chain) in chains {

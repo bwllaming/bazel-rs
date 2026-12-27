@@ -167,7 +167,14 @@ no tree higher than the limit is ever completed:
   parsed `w` deeper, and on `close` everything built before it is counted
   `w` deeper too (`peak = max(peak, built + w)`), as it now hangs below the
   node; a node without children of its own over them (an `.attr`, a tuple,
-  a comprehension's clause, a statement) `cover`s them: `peak += w`.
+  a statement) `cover`s them: `peak += w`;
+- a comprehension's clauses lie side by side in the tree, but the compiler
+  writes each around the rest (ClauseCompiled::write_bc: clause j's
+  iterable or condition inside the j clauses before it, the element inside
+  all of them): clause j is parsed j levels deeper, and the element, built
+  before them, is counted below all of them (`peak = max(peak, built +
+  clauses)`). So the bound is on the depth the passes recurse to, which
+  follows the tree but for this.
 
 So the left side's height counts: a parenthesised chain under a chain
 (`((a + a…) + a…) + a…`), a call's or an attribute chain's, a conditional
@@ -175,7 +182,10 @@ wrapping one, and a comprehension's `for` clauses — which the parser builds
 in loops, without recursing — reach the limit like a nesting does (the
 review of the first version found them: a thousand-term chain under a few
 parentheses crashed in compilation, a hundred thousand clauses in its
-recursion over them). Its recursion (`depth`) has a bound too, five times
+recursion over them; the second review the clauses' own iterables, counted
+at the comprehension's level though compiled inside its clauses: `L`
+comprehensions of `N` clauses each nested in the last one's iterable
+compiled `L × N` deep, and crashed at 100 × 598, 200 × 398 or 266 × 266). Its recursion (`depth`) has a bound too, five times
 the limit. Past either it fails with an `ErrorKind::StackOverflow` error at
 the end of the current token, which is where Bazel's parser reports its
 StackOverflowError (Parser.java:1371-1390). Since no tree is higher than
@@ -186,16 +196,23 @@ other passes use explicit stacks), compilation, evaluation, `Drop`.
 Measured at the limit, release build (`scripts/release.py`'s deep nesting
 smoke test, every release: each construct and the review's chains under
 chains at the deepest nesting the parser accepts, loaded by `query` on the
-main thread): parse, compile and evaluation pass on a 4 MiB main thread and
-overflow a 3 MiB one (800 nested lists), so they use under half of the 8
-MiB main thread, the smallest that evaluates Starlark; the parse alone
-passes on 2 MiB (the module-root warmers have 4 MiB). An unoptimized build
-spends five to eight times the stack per level: at its limit of 100 a
-parse and drop pass on 2 MiB, compilation and evaluation on 8 MiB (unit
-tests `left_operands_count_their_height`, per form, and
-`random_nestings_never_overflow`, 300 random nestings of every construct up
-to tens of thousands of tokens, each parsed and dropped on a 2 MiB thread,
-evaluated on an 8 MiB one, its height checked against the limit).
+main thread; comprehension clauses around a nested iterable as wide as
+half the deepest clause chain and as its square root): parse, compile and
+evaluation pass on a 4 MiB main thread and overflow a 3 MiB one (800
+nested lists), so they use under half of the 8 MiB main thread, the
+smallest that evaluates Starlark; the parse alone passes on 2 MiB (the
+module-root warmers have 4 MiB). An unoptimized build spends five to eight
+times the stack per level: at its limit of 100 a parse and drop pass on 2
+MiB, compilation and evaluation on 4 MiB (unit tests
+`left_operands_count_their_height`, per form, and
+`random_nestings_never_overflow`, 300 random nestings of every construct
+up to tens of thousands of tokens — a tenth of the steps families of one
+construct repeated, as wide and as deep as half the limit or its square
+root — each parsed and dropped on a 2 MiB thread, compiled and evaluated
+on a 4 MiB one, half the main thread, and its compiled depth, which counts
+a comprehension's clauses where the compiler nests them, checked against
+the limit; the compiled depth check fails on the first review's parser in
+either test).
 
 Every thread bazel-rs starts that parses, compiles, evaluates or drops
 Starlark has at least 16 MiB (crate::bazel_syntax::STARLARK_STACK and

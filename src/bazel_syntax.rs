@@ -3468,30 +3468,67 @@ mod tests {
         );
     }
 
+    /// The stack a parsed program compiles and evaluates on in these tests:
+    /// half the smallest thread bazel-rs evaluates Starlark on (the 8 MiB
+    /// main thread), the margin the parser's limit keeps.
+    const RUN_STACK: usize = 4 << 20;
+
     /// The vendored parser's `MAX_NESTING` (parser_rd.rs, not exported):
     /// the tree's height bound in weighted levels.
     const MAX_NESTING: usize = if cfg!(debug_assertions) { 100 } else { 800 };
 
-    /// The height of `ast`'s expression trees, counted without recursion
-    /// (each expression node one level).
-    fn expression_height(ast: &starlark::syntax::AstModule) -> usize {
+    /// The depth `ast`'s expressions are compiled at, counted without
+    /// recursion: each expression one level below its parent, but for a
+    /// comprehension's clauses, which the compiler writes one inside the
+    /// other (ClauseCompiled::write_bc): clause j's expressions j levels
+    /// deeper, the element below all of them (review 2: the tree's height
+    /// alone does not show it).
+    fn compiled_depth(ast: &starlark::syntax::AstModule) -> usize {
+        use starlark::syntax::ast::{ClauseP, Expr};
         let mut stack = Vec::new();
         ast.statement().visit_expr(|expr| stack.push((expr, 1)));
         let mut height = 0;
         while let Some((expr, depth)) = stack.pop() {
             height = height.max(depth);
-            expr.visit_expr(|child| stack.push((child, depth + 1)));
+            let (for_clause, clauses) = match &expr.node {
+                Expr::ListComprehension(element, for_clause, clauses) => {
+                    stack.push((&**element, depth + 1 + 1 + clauses.len()));
+                    (for_clause, clauses)
+                }
+                Expr::DictComprehension(entry, for_clause, clauses) => {
+                    stack.push((&entry.0, depth + 1 + 1 + clauses.len()));
+                    stack.push((&entry.1, depth + 1 + 1 + clauses.len()));
+                    (for_clause, clauses)
+                }
+                _ => {
+                    expr.visit_expr(|child| stack.push((child, depth + 1)));
+                    continue;
+                }
+            };
+            stack.push((&for_clause.over, depth + 1));
+            for (j, clause) in clauses.iter().enumerate() {
+                match clause {
+                    ClauseP::For(for_clause) => stack.push((&for_clause.over, depth + 2 + j)),
+                    ClauseP::If(condition) => stack.push((condition, depth + 2 + j)),
+                }
+            }
         }
         height
     }
 
     /// What became of `source` (a `.bzl` module with `a`, `l`, `s` and `f`
-    /// in scope): parsed on a 2 MiB thread — the smallest — its expression
-    /// height measured and the tree dropped there (Ok), or the nesting
-    /// limit's error (Err(true)) or another error (Err(false)); when it
-    /// parsed, compiled and evaluated on an 8 MiB thread (the smallest
-    /// that evaluates Starlark). A stack overflow aborts the test process.
+    /// in scope): parsed on a 2 MiB thread — the smallest — its compiled
+    /// depth measured ([`compiled_depth`]) and the tree dropped there (Ok),
+    /// or the nesting limit's error (Err(true)) or another error
+    /// (Err(false)); when it
+    /// parsed, compiled and evaluated on a [`RUN_STACK`] thread (half the
+    /// smallest that evaluates Starlark). A stack overflow aborts the test
+    /// process.
     fn parse_and_run(source: String) -> Result<usize, bool> {
+        // (Compilation and evaluation recurse where the tree does not: a
+        // comprehension's clauses, side by side in it, are compiled one
+        // inside the other. A tree the parser accepted must compile and
+        // evaluate within RUN_STACK whatever its shape.)
         use starlark::syntax::{AstModule, Dialect};
         let program = format!(
             "a = 1\nl = [1]\ns = \"s\"\ndef f(*args, **kwargs):\n    return 1\nX = {source}\n"
@@ -3506,7 +3543,7 @@ mod tests {
                 .stack_size(2 << 20)
                 .spawn(
                     move || match AstModule::parse("x.bzl", program, &dialect()) {
-                        Ok(ast) => Ok(expression_height(&ast)),
+                        Ok(ast) => Ok(compiled_depth(&ast)),
                         Err(error) => Err(matches!(
                             error.kind(),
                             starlark::ErrorKind::StackOverflow(_)
@@ -3519,7 +3556,7 @@ mod tests {
         };
         if parsed.is_ok() {
             std::thread::Builder::new()
-                .stack_size(8 << 20)
+                .stack_size(RUN_STACK)
                 .spawn(move || {
                     let ast = AstModule::parse("x.bzl", program, &dialect()).unwrap();
                     let globals = starlark::environment::Globals::standard();
@@ -3540,7 +3577,9 @@ mod tests {
     /// that side's height, so parenthesised chains of chains, calls,
     /// attribute chains and conditionals wrapping chains stay below the
     /// limit or fail with its error; the tree is never higher than the
-    /// limit (plus the leaves' own levels).
+    /// limit (plus the leaves' own levels). Review 2: so do comprehension
+    /// clauses around a nested iterable or condition, counted where they
+    /// compile.
     #[test]
     fn left_operands_count_their_height() {
         let m = MAX_NESTING - 20;
@@ -3578,13 +3617,27 @@ mod tests {
                 "comprehension+infix",
                 Box::new(move |x| format!("[{x}{} for b in l]", terms(m))),
             ),
+            // Review 2: a clause's iterable or condition is compiled inside
+            // the clauses before it (the tree's height does not show it).
+            (
+                "clauses+iterable",
+                Box::new(move |x| format!("[1{} for c in {x}]", " for b in l".repeat(m))),
+            ),
+            (
+                "clauses+condition",
+                Box::new(move |x| format!("[1 for b in l{} if {x}]", " if a".repeat(m))),
+            ),
+            (
+                "dict clauses+iterable",
+                Box::new(move |x| format!("{{1: 1{} for c in {x}}}", " for b in l".repeat(m))),
+            ),
         ];
         for (name, wrap) in &forms {
             for k in [1, 2, 4, 40] {
                 match parse_and_run(nested(k, wrap)) {
-                    Ok(height) => assert!(
-                        height <= MAX_NESTING + 4,
-                        "{name} x{k}: height {height} above the limit"
+                    Ok(depth) => assert!(
+                        depth <= MAX_NESTING + 4,
+                        "{name} x{k}: compiled depth {depth} above the limit"
                     ),
                     Err(overflow) => assert!(overflow, "{name} x{k}: not the limit's error"),
                 }
@@ -3596,8 +3649,11 @@ mod tests {
 
     /// Random nestings of every construct, up to tens of thousands of
     /// tokens: each parses on a 2 MiB thread and, when it parsed, compiles
-    /// and evaluates on an 8 MiB one, without overflowing a stack, and the
-    /// tree is never higher than the limit.
+    /// and evaluates on a [`RUN_STACK`] one, without overflowing a stack,
+    /// and the tree is never higher than the limit. (The compilation is
+    /// and the compiled depth check shapes the tree's height does not show:
+    /// comprehension clauses wrapping a nested iterable or condition,
+    /// review 2.)
     #[test]
     fn random_nestings_never_overflow() {
         type Wrapper = dyn Fn(&str, usize) -> String;
@@ -3636,6 +3692,15 @@ mod tests {
             &|x, _| format!("({x}, a)"),
             &|x, n| format!("({x}){}", " + a".repeat(n)),
             &|x, n| format!("[{x}{}]", " for b in l".repeat(n)),
+            &|x, n| format!("[a{} for c in {x}]", " for b in l".repeat(n)),
+            &|x, n| format!("{{a: a{} for c in {x}}}", " for b in l".repeat(n)),
+            &|x, n| format!("[a for b in l{} if {x}]", " if a".repeat(n)),
+            &|x, n| {
+                format!(
+                    "[a for b in l{} for c in l if {x}]",
+                    " for b in l".repeat(n)
+                )
+            },
             &|x, n| format!("({x}){}", ".upper()".repeat(n)),
             &|x, n| format!("{}{x}", "not ".repeat(n)),
             &|x, n| format!("{}({x})", "-".repeat(n)),
@@ -3653,20 +3718,41 @@ mod tests {
         for case in 0..300 {
             let mut x = "a".to_owned();
             // A third deep (thousands of wrappers, long bursts), the rest
-            // around the limit.
+            // around the limit (up to 30 steps, whatever the limit).
             let deep = case % 3 == 0;
-            let wraps = 1 + next(if deep { 3_000 } else { MAX_NESTING * 3 / 10 });
+            let wraps = 1 + next(if deep { 3_000 } else { 30 });
             for _ in 0..wraps {
-                let long = deep && next(10) == 0;
-                let burst = 1 + next(if long { 2_000 } else { 4 });
-                x = wrappers[next(wrappers.len())](&x, burst);
+                let wrapper = wrappers[next(wrappers.len())];
+                // A tenth of the steps a family: one wrapper repeated with
+                // the same burst, both up to half the limit (wide: clauses
+                // around a nested iterable make a tree L + N high, compiled
+                // L × N deep before review 2) or up to its square root
+                // (near the limit in both directions); else one wrapper,
+                // a short burst (long ones in deep cases).
+                let (repeat, burst) = match next(20) {
+                    0 => (1 + next(MAX_NESTING / 2), 1 + next(MAX_NESTING / 2)),
+                    1 => (1 + next(MAX_NESTING.isqrt()), 1 + next(MAX_NESTING.isqrt())),
+                    _ => {
+                        let long = deep && next(10) == 0;
+                        (1, 1 + next(if long { 2_000 } else { 4 }))
+                    }
+                };
+                for _ in 0..repeat {
+                    x = wrapper(&x, burst);
+                    if x.len() > 400_000 {
+                        break;
+                    }
+                }
                 if x.len() > 400_000 {
                     break;
                 }
             }
             match parse_and_run(x) {
-                Ok(height) => {
-                    assert!(height <= MAX_NESTING + 4, "case {case}: height {height}");
+                Ok(depth) => {
+                    assert!(
+                        depth <= MAX_NESTING + 4,
+                        "case {case}: compiled depth {depth} above the limit"
+                    );
                     parsed += 1;
                 }
                 Err(true) => overflowed += 1,
@@ -3674,6 +3760,7 @@ mod tests {
             }
         }
         // (Both outcomes are exercised.)
+        eprintln!("random nestings: {parsed} parsed, {overflowed} overflowed");
         assert!(
             parsed > 50 && overflowed > 50,
             "{parsed} parsed, {overflowed} overflowed"

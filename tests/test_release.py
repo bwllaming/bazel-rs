@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -451,7 +452,12 @@ class TargetsTest(unittest.TestCase):
             self.assertEqual(depths["paren (BUILD)"], 499)
             self.assertEqual(depths["plus (bzl)"], 250)
             self.assertEqual(depths["lambda (bzl)"], 124)
-            self.assertEqual(len(depths), len(release.DEEP_NESTING_KINDS) + 2)
+            self.assertEqual(len(depths), len(release.DEEP_NESTING_KINDS) + 2 + 2 * len(release.DEEP_NESTING_FAMILIES))
+            # (Families as wide as half the deepest `clauses` and its
+            # square root.)
+            limit = depths["clauses (bzl)"]
+            self.assertIn(f"clauses+iterable x{limit // 2} (bzl)", depths)
+            self.assertIn(f"clauses+iterable x{math.isqrt(limit)} (bzl)", depths)
             with self.assertRaisesRegex(release.ReleaseError, "paren nested [0-9]+ deep in bzl \\(exit -6\\)"):
                 release.deep_nesting_smoke_test(fake(True), Path("/b/bazel-rs"), Path(tmp))
 
