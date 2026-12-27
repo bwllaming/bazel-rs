@@ -31,6 +31,34 @@ const MODES: &[(&str, Mode)] = &[
     ("test_dep_dep", Mode::WithoutProcessesWithEvents),
     ("test_alone", Mode::WithoutProcessesWithEvents),
     ("build_data", Mode::WithoutProcessesWithEvents),
+    ("test_built", Mode::WithoutProcessesWithEvents),
+    ("test_built_runs", Mode::WithoutProcessesWithEvents),
+    // --keep_going `test`: whether genuine prints the `--verbose_failures`
+    // hint after the failed action varies run to run (native always does).
+    (
+        "test_data_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
+    (
+        "test_runfiles_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
+    (
+        "test_dep_dep_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
+    (
+        "test_shared_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
+    (
+        "test_all_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
+    (
+        "test_built_kg",
+        Mode::Without("Use --verbose_failures to see"),
+    ),
     // Two tests share the failing dependency: genuine's error reaches one
     // of them (a race: here t_share2), native reports both FAILED TO
     // BUILD (declared).
@@ -39,5 +67,5 @@ const MODES: &[(&str, Mode)] = &[
 
 #[test]
 fn tests_whose_dependency_fails_to_build_print_like_genuine() {
-    replay_receipt("test-dep-failure-", 11, MODES);
+    replay_receipt("test-dep-failure-", 14, MODES);
 }

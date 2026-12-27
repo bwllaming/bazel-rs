@@ -252,7 +252,24 @@ A BUILD or `.bzl` file with a syntax error prints Bazel's errors, each at
 its line and column, and Bazel's follow-up lines (`no such target …`,
 `package contains errors: …`, `error loading package 'P': compilation of
 module 'P/defs.bzl' failed`), for `build` and `query` (B107,
-docs/STARLARK_VENDOR.md "Syntax errors").
+docs/STARLARK_VENDOR.md "Syntax errors"). Through every pattern form
+(B110; genuine capture tests/fixtures/syntax_errors, `build`, `test` and
+`query` of `//pkg:all`, `//pkg:x` and `//pkg/...` with and without
+`--keep_going`): a package whose BUILD file does not compile reports
+`package contains errors: PKG: FIRST ERROR` (a wildcard over its directory
+`package contains errors: PKG` first) and fails the pattern with `Error
+evaluating 'P': error loading package 'PKG': Package 'PKG' contains
+errors` — no `while parsing 'P':` prefix, which belongs to a `:all`
+pattern's own message after a loaded `.bzl` file's errors (`while parsing
+'//pkg:all': error loading package 'pkg': compilation of module …
+failed`); a directory's package that fails to load says ProcessPackage
+Directory's `error loading package under directory 'PKG': …`; `query` of
+a directory with such a package fails with `Error evaluating '…'` (exit 7).
+A file nested deeper than the parser follows reports Bazel's `internal
+error: stack overflow in Starlark parser…` with the same follow-up lines
+(B109, docs/STARLARK_VENDOR.md "Deep nesting"). Declared: genuine `test`
+prints the failed pattern's `Skipping` line in some runs only (Skymeld's
+scheduling; natively always).
 
 A test whose dependency failed to build — a `data` dependency's action, a
 runfiles-only dependency's, a dependency's dependency's — is `FAILED TO

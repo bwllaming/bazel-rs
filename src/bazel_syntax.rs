@@ -125,6 +125,61 @@ pub fn render(path: &str, errors: &[SyntaxError]) -> Option<String> {
     )
 }
 
+/// Bazel's report of a file nested deeper than its parser's stack (B109):
+/// Parser.parseFile catches the StackOverflowError (Parser.java:1371-1390)
+/// and reports it at the current token, followed by the Java stack trace
+/// (not reproduced: declared, docs/STARLARK_VENDOR.md "Deep nesting").
+/// Natively the vendored parser stops at its nesting limit and reports
+/// `ErrorKind::StackOverflow` at `offset` (bytes of the `source` it parsed;
+/// a column counts the Latin-1 chars Bazel lexes: the bytes of a UTF-8
+/// source, the chars of one `latin1` decoded already).
+pub fn stack_overflow(path: &str, source: &str, offset: usize, latin1: bool) -> SyntaxError {
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let before = &source[..offset];
+    let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+    let line = &before[line_start..];
+    SyntaxError {
+        offset,
+        line: before.matches('\n').count() + 1,
+        column: if latin1 {
+            line.chars().count()
+        } else {
+            line.len()
+        } + 1,
+        message: format!(
+            "internal error: stack overflow in Starlark parser. Please report the bug and include the text of {path}."
+        ),
+    }
+}
+
+/// Bazel's errors for a file starlark-rust's parser rejected with `error`
+/// (read as `kind` at `path` from `source`, the text it parsed: the file's
+/// UTF-8, or its Latin-1 chars when `latin1`): the stack overflow of a file
+/// nested too deep ([`stack_overflow`]), else the port's ([`errors`] of the
+/// file's Latin-1 chars).
+pub fn rejected(
+    path: &str,
+    source: &str,
+    latin1: bool,
+    kind: FileKind,
+    error: &starlark::Error,
+) -> Vec<SyntaxError> {
+    if matches!(error.kind(), starlark::ErrorKind::StackOverflow(_)) {
+        let offset = error
+            .span()
+            .map_or(source.len(), |span| span.span.begin().get() as usize);
+        return vec![stack_overflow(path, source, offset, latin1)];
+    }
+    if latin1 {
+        errors(source, kind)
+    } else {
+        errors(&crate::host_os::latin1_text(source.as_bytes()), kind)
+    }
+}
+
 /// A BUILD file that does not parse (or that DotBazelFileSyntaxChecker
 /// rejects): Bazel creates its package with errors and without targets
 /// (PackageFunction.compileBuildFile's errors as events). Recorded by the
@@ -3322,6 +3377,75 @@ mod tests {
                 FileKind::Build
             ),
             ["1:37: syntax error at '2': expected )"]
+        );
+    }
+
+    /// B109: the vendored parser stops at its nesting limit with an
+    /// `ErrorKind::StackOverflow` error (Bazel's StackOverflowError), on a
+    /// thread of the smallest stack that parses and evaluates Starlark (8
+    /// MiB), and nesting below the limit parses; the error is reported in
+    /// Bazel's words at its position.
+    #[test]
+    fn starlark_parser_stops_at_its_nesting_limit() {
+        use starlark::syntax::{AstModule, Dialect};
+        // Below the unoptimized build's limit (150 levels; three per
+        // lambda, four per `.method()`), then far beyond any.
+        type Chain = (&'static str, fn(usize) -> String, usize);
+        let chains: [Chain; 10] = [
+            ("not", |n| "not ".repeat(n) + "True", 120),
+            ("if/else", |n| "1 if True else ".repeat(n) + "1", 120),
+            ("lambda", |n| "lambda: ".repeat(n) + "1", 40),
+            ("minus", |n| "-".repeat(n) + "1", 120),
+            ("paren", |n| "(".repeat(n) + "1" + &")".repeat(n), 120),
+            ("list", |n| "[".repeat(n) + "1" + &"]".repeat(n), 120),
+            ("dict", |n| "{1: ".repeat(n) + "1" + &"}".repeat(n), 120),
+            ("plus", |n| vec!["1"; n].join(" + "), 120),
+            ("method", |n| "\"a\"".to_owned() + &".upper()".repeat(n), 30),
+            ("call", |n| "len(".repeat(n) + "[]" + &")".repeat(n), 60),
+        ];
+        for (name, chain, shallow) in chains {
+            let (shallow, deep) = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(move || {
+                    let dialect = Dialect {
+                        enable_lambda: true,
+                        ..Dialect::Extended
+                    };
+                    let parse = |n: usize| {
+                        AstModule::parse("x.bzl", format!("X = {}\n", chain(n)), &dialect)
+                    };
+                    let shallow = parse(shallow).map(drop).map_err(|error| error.to_string());
+                    let deep = match parse(50_000) {
+                        Ok(_) => None,
+                        Err(error) => Some((
+                            matches!(error.kind(), starlark::ErrorKind::StackOverflow(_)),
+                            error.span().map(|span| span.span.begin().get()),
+                        )),
+                    };
+                    (shallow, deep)
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(shallow, Ok(()), "{name}");
+            let Some((overflow, offset)) = deep else {
+                panic!("{name}: 50,000 levels parsed");
+            };
+            assert!(overflow, "{name}: not the nesting limit's error");
+            assert!(offset.is_some(), "{name}: no position");
+        }
+        let error = stack_overflow("/w/p/BUILD", "x = 1\nX = not not", 16, false);
+        assert_eq!((error.line, error.column), (2, 11));
+        assert_eq!(
+            error.message,
+            "internal error: stack overflow in Starlark parser. Please report the bug and include the text of /w/p/BUILD."
+        );
+        // A column counts Latin-1 chars: the bytes of UTF-8 text, the chars
+        // of text decoded already.
+        assert_eq!(stack_overflow("p", "x = '\u{e9}' (", 10, false).column, 11);
+        assert_eq!(
+            stack_overflow("p", "x = '\u{c3}\u{a9}' (", 12, true).column,
+            11
         );
     }
 

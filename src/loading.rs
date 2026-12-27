@@ -2343,21 +2343,21 @@ impl<'a> Loader<'a> {
         };
         let latin1 = self.provenance_capture;
         let ast = AstModule::parse(&label.to_string(), source, &dialect).map_err(|e| {
-            // Bazel's errors for the module and BzlCompileFunction's
-            // `compilation of module 'PATH' failed` (B107, crate::bazel_syntax),
-            // else native's message. (The parsed source is already the
-            // file's Latin-1 chars under provenance capture.)
+            // Bazel's errors for the module (B107; a module nested too
+            // deep: B109, crate::bazel_syntax) and BzlCompileFunction's
+            // `compilation of module 'PATH' failed`, else native's message.
+            // (The parsed source is already the file's Latin-1 chars under
+            // provenance capture.)
             let parsed = e.span().map_or("", |span| span.file.source());
-            let source = if latin1 {
-                parsed.to_owned()
-            } else {
-                crate::host_os::latin1_text(parsed.as_bytes())
-            };
-            match crate::bazel_syntax::report(
-                &path.display().to_string(),
-                &source,
+            let path = path.display().to_string();
+            let errors = crate::bazel_syntax::rejected(
+                &path,
+                parsed,
+                latin1,
                 crate::bazel_syntax::FileKind::Bzl,
-            ) {
+                &e,
+            );
+            match crate::bazel_syntax::render(&path, &errors) {
                 Some(events) => crate::bazel_syntax::bzl_failure(&events, &module_path(label)),
                 None => format!("cannot parse {label}: {e}"),
             }

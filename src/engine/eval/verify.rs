@@ -577,6 +577,7 @@ impl Engine {
             skipped_incompatible: self.skipped_incompatible.clone(),
             incompatible_errors: self.incompatible_errors.clone(),
             pattern_load_errors: self.pattern_load_errors.clone(),
+            pattern_missing_packages: self.pattern_missing_packages,
             failed_pattern: None,
             analysis_requested: Vec::new(),
             analysis_failed_root: None,

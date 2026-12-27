@@ -54,6 +54,8 @@ fn starts_loading_message(line: &str) -> bool {
         "package contains errors: ",
         "Error evaluating '",
         "error loading package '",
+        "error loading package under directory '",
+        "while parsing '",
     ]
     .iter()
     .any(|prefix| line.starts_with(prefix))
@@ -216,7 +218,10 @@ pub fn native_report(error: &str) -> bool {
             || head.contains("not implemented in the native profile")
             || head.contains("not analyzed by the native profile")
             || head.contains("--experimental-builtin-modules=false")
-            || head.contains("internal error")
+            || (head.contains("internal error")
+                // Bazel's own parser report of a file nested too deep (B109,
+                // crate::bazel_syntax::stack_overflow) is genuine's text.
+                && !head.contains("internal error: stack overflow in Starlark parser."))
             || head.contains("limit exceeded")
     })
 }

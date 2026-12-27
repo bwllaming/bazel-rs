@@ -37,11 +37,34 @@ const MODES: &[(&str, Mode)] = &[
     // --keep_going: genuine aborts the failed pattern's Pattern event, native
     // expands it (declared, docs/BEP.md "Failed builds").
     ("build_keep_going", Mode::Console),
+    ("build_b_missing_comma_x_kg", Mode::Console),
+    ("build_z_missing_comma_all_kg", Mode::Console),
+    ("build_z_missing_comma_x_kg", Mode::Console),
+    ("build_z_missing_comma_dots_kg", Mode::Console),
+    ("test_b_missing_comma_x_kg", Mode::Console),
+    ("test_z_missing_comma_all_kg", Mode::Console),
+    ("test_z_missing_comma_x_kg", Mode::Console),
+    ("test_z_missing_comma_dots_kg", Mode::Console),
+    // `test`: whether genuine prints the failed pattern's `Skipping` line is
+    // Skymeld's scheduling (docs/PROGRESS.md "Failed builds"; native always
+    // does); its Pattern event's abort reason follows it.
+    (
+        "test_b_missing_comma_x",
+        Mode::ConsoleWithout("ERROR: Skipping '"),
+    ),
+    (
+        "test_z_missing_comma_all",
+        Mode::ConsoleWithout("ERROR: Skipping '"),
+    ),
+    (
+        "test_z_missing_comma_x",
+        Mode::ConsoleWithout("ERROR: Skipping '"),
+    ),
 ];
 
 #[test]
 fn syntax_errors_print_like_genuine() {
-    replay_receipt("syntax-errors-", 56, MODES);
+    replay_receipt("syntax-errors-", 92, MODES);
 }
 
 /// Input nested deeper than the port follows (review S1): Bazel would

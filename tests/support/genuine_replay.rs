@@ -32,6 +32,9 @@ enum Mode {
     /// stdout, exit code, the build events and stderr without the lines
     /// that contain the text (a genuine report native does not make).
     Without(&'static str),
+    /// [`Mode::Console`] without the stderr lines that contain the text
+    /// (a line genuine prints in some runs only: `test`'s `Skipping`).
+    ConsoleWithout(&'static str),
     /// stdout and exit code (a successful command's console, unchanged:
     /// genuine runs the workspace status action of an empty build and
     /// prints `cquery`'s build summary).
@@ -181,9 +184,44 @@ fn console(text: &str, ws: &str, scratch: &str) -> Vec<String> {
                 }
                 _ => line,
             };
-            normalize_config_ids(&line)
+            stack_overflow_location(&normalize_config_ids(&test_stats(&line)))
         })
         .collect()
+}
+
+/// A test's `Stats over N runs: max = Xs, min = Xs, avg = Xs, dev = Xs`
+/// with its timings as `<T>`.
+fn test_stats(line: &str) -> String {
+    let Some(at) = line.find("Stats over ") else {
+        return line.to_owned();
+    };
+    let Some((head, _)) = line[at..].split_once(": max = ") else {
+        return line.to_owned();
+    };
+    format!(
+        "{}{head}: max = <T>s, min = <T>s, avg = <T>s, dev = <T>s",
+        &line[..at]
+    )
+}
+
+/// A stack overflow's `PATH:LINE:COLUMN: internal error: stack overflow in
+/// Starlark parser…` as `PATH:<L>:<C>: …`: genuine reports it wherever its
+/// JVM stack ran out, which varies run to run (B109, declared; native at
+/// its parser's nesting limit).
+fn stack_overflow_location(line: &str) -> String {
+    const MESSAGE: &str = ": internal error: stack overflow in Starlark parser.";
+    let Some(at) = line.find(MESSAGE) else {
+        return line.to_owned();
+    };
+    let head = &line[..at];
+    let mut parts = head.rsplitn(3, ':');
+    let (Some(column), Some(row), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        return line.to_owned();
+    };
+    if column.parse::<u64>().is_err() || row.parse::<u64>().is_err() {
+        return line.to_owned();
+    }
+    format!("{path}:<L>:<C>{}", &line[at..])
 }
 
 /// An event id as capture.py's `id_text`: `kind` or `kind LABEL`, a pattern
@@ -197,7 +235,16 @@ fn id_text(id: &serde_json::Value) -> String {
             .unwrap_or_default();
         return format!("{kind} {}", patterns.join(" "));
     }
-    match body.get("label").and_then(serde_json::Value::as_str) {
+    let label = body.get("label").and_then(serde_json::Value::as_str);
+    if kind == "testResult"
+        && let Some(label) = label
+    {
+        return format!(
+            "{kind} {label} run {} shard {} attempt {}",
+            body["run"], body["shard"], body["attempt"]
+        );
+    }
+    match label {
         Some(label) => format!("{kind} {label}"),
         None => kind.clone(),
     }
@@ -207,7 +254,7 @@ fn id_text(id: &serde_json::Value) -> String {
 /// comparison's projection: each event as sorted JSON text, the root-cause
 /// ids genuine aborts left out, hex ids normalized, sorted (the order of
 /// concurrent events is no contract).
-fn bep_events(text: &str) -> Vec<String> {
+fn bep_events(text: &str, extended: bool) -> Vec<String> {
     let mut events = Vec::new();
     for line in text.lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -225,9 +272,31 @@ fn bep_events(text: &str) -> Vec<String> {
         } else if event.get("configured").is_some() {
             serde_json::json!({"configured": ident})
         } else if let Some(completed) = event.get("completed") {
-            serde_json::json!({"completed": ident,
+            let mut summary = serde_json::json!({"completed": ident,
                 "success": completed.get("success").cloned().unwrap_or(serde_json::json!(false)),
-                "failureDetail": get(completed, "failureDetail")})
+                "failureDetail": get(completed, "failureDetail")});
+            // A receipt that records them (capture.py of B111): the output
+            // groups' names and the announced children's ids.
+            if extended {
+                let groups: Vec<serde_json::Value> = completed
+                    .get("outputGroup")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|group| group["name"].clone())
+                    .collect();
+                let mut children: Vec<String> = event
+                    .get("children")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(id_text)
+                    .collect();
+                children.sort();
+                summary["outputGroups"] = serde_json::json!(groups);
+                summary["children"] = serde_json::json!(children);
+            }
+            summary
         } else if let Some(action) = event.get("action") {
             serde_json::json!({"action": get(action, "label"), "type": get(action, "type"),
                 "exitCode": get(action, "exitCode"), "failureDetail": get(action, "failureDetail")})
@@ -243,6 +312,44 @@ fn bep_events(text: &str) -> Vec<String> {
     }
     events.sort();
     events
+}
+
+/// capture.py's `bep_order`: the ids from BuildFinished on, in order (no
+/// progress), an aborted one marked; each run of aborted ids sorted
+/// (genuine posts them in its HashSet's order, which varies run to run).
+fn bep_order(ids: Vec<String>) -> Vec<String> {
+    let mut ordered = Vec::new();
+    let mut aborted = Vec::new();
+    for id in ids {
+        if id.ends_with(" (aborted)") {
+            aborted.push(id);
+        } else {
+            aborted.sort();
+            ordered.append(&mut aborted);
+            ordered.push(id);
+        }
+    }
+    aborted.sort();
+    ordered.append(&mut aborted);
+    ordered
+}
+
+/// The native build event file's [`bep_order`] ids.
+fn native_bep_order(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ident = id_text(&event["id"]);
+        if (ident == "buildFinished" || !ids.is_empty()) && !ident.starts_with("progress") {
+            let aborted = if event.get("aborted").is_some() {
+                " (aborted)"
+            } else {
+                ""
+            };
+            ids.push(format!("{ident}{aborted}"));
+        }
+    }
+    bep_order(ids)
 }
 
 /// The receipt's `bep` projection (capture.py's summaries) like
@@ -341,7 +448,19 @@ fn from(lines: &[String], prefix: &str) -> Vec<String> {
 /// workspace (the convenience symlinks are the workspace's), each row
 /// compared per `modes` ([`Mode::Full`] when not listed); every mismatch
 /// fails the test.
+#[allow(dead_code)] // (a test that generates files calls replay_receipt_with)
 fn replay_receipt(scratch_prefix: &str, rows_expected: usize, modes: &[(&str, Mode)]) {
+    replay_receipt_with(scratch_prefix, rows_expected, modes, |_| {});
+}
+
+/// [`replay_receipt`] with `prepare` adding to each worker's copy of the
+/// workspace (files generated rather than kept in the fixture).
+fn replay_receipt_with(
+    scratch_prefix: &str,
+    rows_expected: usize,
+    modes: &[(&str, Mode)],
+    prepare: fn(&Path),
+) {
     let receipt: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(fixture_dir().join("reference_receipt.json")).unwrap(),
     )
@@ -383,6 +502,7 @@ fn replay_receipt(scratch_prefix: &str, rows_expected: usize, modes: &[(&str, Mo
             scope.spawn(move || {
                 let ws = scratch.0.path().join(format!("ws{worker}"));
                 copy_dir(&fixture_dir().join("workspace"), &ws);
+                prepare(&ws);
                 let ws_text = ws.display().to_string();
                 loop {
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -499,7 +619,7 @@ fn replay(
             };
             (without(&stderr), without(&expected_stderr))
         }
-        Mode::Without(text) => {
+        Mode::Without(text) | Mode::ConsoleWithout(text) => {
             let without = |lines: &[String]| -> Vec<String> {
                 lines
                     .iter()
@@ -519,7 +639,27 @@ fn replay(
             .unwrap_or_default()
             .replace(ws_text, "<WS>")
             .replace(scratch_text, "<S>");
-        let events = bep_events(&text);
+        let extended = row["bep"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event.get("completed").is_some() && event.get("children").is_some())
+        });
+        let events = bep_events(&text, extended);
+        // How the stream ends, where the receipt records it.
+        if let Some(order) = row["bep_order"].as_array()
+            && matches!(
+                mode,
+                Mode::Full | Mode::WithoutProcessesWithEvents | Mode::Without(_)
+            )
+        {
+            let expected = bep_order(strings(&serde_json::json!(order)));
+            let native = native_bep_order(&text);
+            if native != expected {
+                problems.push(format!(
+                    "build event order {native:#?}\ngenuine {expected:#?}"
+                ));
+            }
+        }
         if matches!(
             mode,
             Mode::Full | Mode::WithoutProcessesWithEvents | Mode::Without(_)

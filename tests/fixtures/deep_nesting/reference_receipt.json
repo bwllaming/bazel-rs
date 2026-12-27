@@ -1,0 +1,711 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "build_d_not": {
+   "argv": [
+    "build",
+    "//d_not:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_not/BUILD.bazel:1:12168: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_not/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_not:x': no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel",
+    "ERROR: no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_not:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_not": {
+   "argv": [
+    "query",
+    "//d_not:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_not/BUILD.bazel:1:11844: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_not/BUILD.bazel.",
+    "ERROR: no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel"
+   ]
+  },
+  "build_e_not": {
+   "argv": [
+    "build",
+    "//e_not:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_not/defs.bzl:1:12084: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_not/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_not:x': error loading package 'e_not': compilation of module 'e_not/defs.bzl' failed",
+    "ERROR: error loading package 'e_not': compilation of module 'e_not/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_not:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_not': compilation of module 'e_not/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_not/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_not": {
+   "argv": [
+    "query",
+    "//e_not:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_not/defs.bzl:1:12280: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_not/defs.bzl.",
+    "ERROR: error loading package 'e_not': compilation of module 'e_not/defs.bzl' failed"
+   ]
+  },
+  "build_d_ifelse": {
+   "argv": [
+    "build",
+    "//d_ifelse:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_ifelse/BUILD.bazel:1:55041: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_ifelse/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_ifelse:x': no such target '//d_ifelse:x': target 'x' not declared in package 'd_ifelse' defined by <WS>/d_ifelse/BUILD.bazel",
+    "ERROR: no such target '//d_ifelse:x': target 'x' not declared in package 'd_ifelse' defined by <WS>/d_ifelse/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_ifelse:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_ifelse:x': target 'x' not declared in package 'd_ifelse' defined by <WS>/d_ifelse/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_ifelse:x': target 'x' not declared in package 'd_ifelse' defined by <WS>/d_ifelse/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_ifelse": {
+   "argv": [
+    "query",
+    "//d_ifelse:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_ifelse/BUILD.bazel:1:54891: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_ifelse/BUILD.bazel.",
+    "ERROR: no such target '//d_ifelse:x': target 'x' not declared in package 'd_ifelse' defined by <WS>/d_ifelse/BUILD.bazel"
+   ]
+  },
+  "build_e_ifelse": {
+   "argv": [
+    "build",
+    "//e_ifelse:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_ifelse/defs.bzl:1:54906: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_ifelse/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_ifelse:x': error loading package 'e_ifelse': compilation of module 'e_ifelse/defs.bzl' failed",
+    "ERROR: error loading package 'e_ifelse': compilation of module 'e_ifelse/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_ifelse:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_ifelse': compilation of module 'e_ifelse/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_ifelse/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_ifelse": {
+   "argv": [
+    "query",
+    "//e_ifelse:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_ifelse/defs.bzl:1:55056: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_ifelse/defs.bzl.",
+    "ERROR: error loading package 'e_ifelse': compilation of module 'e_ifelse/defs.bzl' failed"
+   ]
+  },
+  "build_d_lambda": {
+   "argv": [
+    "build",
+    "//d_lambda:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_lambda/BUILD.bazel:1:18324: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_lambda/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_lambda:x': no such target '//d_lambda:x': target 'x' not declared in package 'd_lambda' defined by <WS>/d_lambda/BUILD.bazel",
+    "ERROR: no such target '//d_lambda:x': target 'x' not declared in package 'd_lambda' defined by <WS>/d_lambda/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_lambda:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_lambda:x': target 'x' not declared in package 'd_lambda' defined by <WS>/d_lambda/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_lambda:x': target 'x' not declared in package 'd_lambda' defined by <WS>/d_lambda/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_lambda": {
+   "argv": [
+    "query",
+    "//d_lambda:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_lambda/BUILD.bazel:1:18036: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_lambda/BUILD.bazel.",
+    "ERROR: no such target '//d_lambda:x': target 'x' not declared in package 'd_lambda' defined by <WS>/d_lambda/BUILD.bazel"
+   ]
+  },
+  "build_e_lambda": {
+   "argv": [
+    "build",
+    "//e_lambda:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_lambda/defs.bzl:1:18028: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_lambda/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_lambda:x': error loading package 'e_lambda': compilation of module 'e_lambda/defs.bzl' failed",
+    "ERROR: error loading package 'e_lambda': compilation of module 'e_lambda/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_lambda:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_lambda': compilation of module 'e_lambda/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_lambda/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_lambda": {
+   "argv": [
+    "query",
+    "//e_lambda:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_lambda/defs.bzl:1:17996: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_lambda/defs.bzl.",
+    "ERROR: error loading package 'e_lambda': compilation of module 'e_lambda/defs.bzl' failed"
+   ]
+  },
+  "build_d_minus": {
+   "argv": [
+    "build",
+    "//d_minus:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_minus/BUILD.bazel:1:5330: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_minus/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_minus:x': no such target '//d_minus:x': target 'x' not declared in package 'd_minus' defined by <WS>/d_minus/BUILD.bazel",
+    "ERROR: no such target '//d_minus:x': target 'x' not declared in package 'd_minus' defined by <WS>/d_minus/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_minus:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_minus:x': target 'x' not declared in package 'd_minus' defined by <WS>/d_minus/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_minus:x': target 'x' not declared in package 'd_minus' defined by <WS>/d_minus/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_minus": {
+   "argv": [
+    "query",
+    "//d_minus:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_minus/BUILD.bazel:1:5343: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_minus/BUILD.bazel.",
+    "ERROR: no such target '//d_minus:x': target 'x' not declared in package 'd_minus' defined by <WS>/d_minus/BUILD.bazel"
+   ]
+  },
+  "build_e_minus": {
+   "argv": [
+    "build",
+    "//e_minus:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_minus/defs.bzl:1:5331: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_minus/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_minus:x': error loading package 'e_minus': compilation of module 'e_minus/defs.bzl' failed",
+    "ERROR: error loading package 'e_minus': compilation of module 'e_minus/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_minus:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_minus': compilation of module 'e_minus/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_minus/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_minus": {
+   "argv": [
+    "query",
+    "//e_minus:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_minus/defs.bzl:1:5332: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_minus/defs.bzl.",
+    "ERROR: error loading package 'e_minus': compilation of module 'e_minus/defs.bzl' failed"
+   ]
+  },
+  "build_d_paren": {
+   "argv": [
+    "build",
+    "//d_paren:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_paren/BUILD.bazel:1:789: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_paren/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_paren:x': no such target '//d_paren:x': target 'x' not declared in package 'd_paren' defined by <WS>/d_paren/BUILD.bazel",
+    "ERROR: no such target '//d_paren:x': target 'x' not declared in package 'd_paren' defined by <WS>/d_paren/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_paren:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_paren:x': target 'x' not declared in package 'd_paren' defined by <WS>/d_paren/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_paren:x': target 'x' not declared in package 'd_paren' defined by <WS>/d_paren/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_paren": {
+   "argv": [
+    "query",
+    "//d_paren:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_paren/BUILD.bazel:1:281: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_paren/BUILD.bazel.",
+    "ERROR: no such target '//d_paren:x': target 'x' not declared in package 'd_paren' defined by <WS>/d_paren/BUILD.bazel"
+   ]
+  },
+  "build_e_paren": {
+   "argv": [
+    "build",
+    "//e_paren:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_paren/defs.bzl:1:281: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_paren/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_paren:x': error loading package 'e_paren': compilation of module 'e_paren/defs.bzl' failed",
+    "ERROR: error loading package 'e_paren': compilation of module 'e_paren/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_paren:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_paren': compilation of module 'e_paren/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_paren/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_paren": {
+   "argv": [
+    "query",
+    "//e_paren:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_paren/defs.bzl:1:282: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_paren/defs.bzl.",
+    "ERROR: error loading package 'e_paren': compilation of module 'e_paren/defs.bzl' failed"
+   ]
+  },
+  "build_d_list": {
+   "argv": [
+    "build",
+    "//d_list:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_list/BUILD.bazel:1:631: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_list/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_list:x': no such target '//d_list:x': target 'x' not declared in package 'd_list' defined by <WS>/d_list/BUILD.bazel",
+    "ERROR: no such target '//d_list:x': target 'x' not declared in package 'd_list' defined by <WS>/d_list/BUILD.bazel",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_list:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_list:x': target 'x' not declared in package 'd_list' defined by <WS>/d_list/BUILD.bazel"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "no such target '//d_list:x': target 'x' not declared in package 'd_list' defined by <WS>/d_list/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    }
+   ]
+  },
+  "query_d_list": {
+   "argv": [
+    "query",
+    "//d_list:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_list/BUILD.bazel:1:259: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_list/BUILD.bazel.",
+    "ERROR: no such target '//d_list:x': target 'x' not declared in package 'd_list' defined by <WS>/d_list/BUILD.bazel"
+   ]
+  },
+  "build_e_list": {
+   "argv": [
+    "build",
+    "//e_list:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_list/defs.bzl:1:259: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_list/defs.bzl.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//e_list:x': error loading package 'e_list': compilation of module 'e_list/defs.bzl' failed",
+    "ERROR: error loading package 'e_list': compilation of module 'e_list/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //e_list:x",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package 'e_list': compilation of module 'e_list/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'e_list/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "query_e_list": {
+   "argv": [
+    "query",
+    "//e_list:x"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/e_list/defs.bzl:1:631: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_list/defs.bzl.",
+    "ERROR: error loading package 'e_list': compilation of module 'e_list/defs.bzl' failed"
+   ]
+  },
+  "build_ok": {
+   "argv": [
+    "build",
+    "//ok:x"
+   ],
+   "exit_code": 0,
+   "stdout": [],
+   "stderr": [
+    "",
+    "Target //ok:x up-to-date:",
+    "  bazel-bin/ok/x.txt",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 2 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //ok:x"
+    },
+    {
+     "configured": "targetConfigured //ok:x"
+    },
+    {
+     "completed": "targetCompleted //ok:x",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "build_keep_going": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//d_not:x",
+    "//ok:x"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_not/BUILD.bazel:1:13468: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_not/BUILD.bazel.",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//d_not:x': no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel",
+    "",
+    "Target //ok:x up-to-date:",
+    "  bazel-bin/ok/x.txt",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //d_not:x",
+     "reason": "LOADING_FAILURE",
+     "description": "no such target '//d_not:x': target 'x' not declared in package 'd_not' defined by <WS>/d_not/BUILD.bazel"
+    },
+    {
+     "expanded": "pattern //d_not:x //ok:x"
+    },
+    {
+     "configured": "targetConfigured //ok:x"
+    },
+    {
+     "completed": "targetCompleted //ok:x",
+     "success": true,
+     "failureDetail": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "query_keep_going": {
+   "argv": [
+    "query",
+    "--keep_going",
+    "//e_not:x + //ok:x"
+   ],
+   "exit_code": 3,
+   "stdout": [
+    "//ok:x"
+   ],
+   "stderr": [
+    "ERROR: <WS>/e_not/defs.bzl:1:12492: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/e_not/defs.bzl.",
+    "ERROR: Skipping '//e_not:x': error loading package 'e_not': compilation of module 'e_not/defs.bzl' failed",
+    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate"
+   ]
+  },
+  "query_all": {
+   "argv": [
+    "query",
+    "//d_paren:all"
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/d_paren/BUILD.bazel:1:789: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_paren/BUILD.bazel.",
+    "ERROR: package contains errors: d_paren: internal error: stack overflow in Starlark parser. Please report the bug and include the text of <WS>/d_paren/BUILD.bazel.",
+    "ERROR: Evaluation of query \"//d_paren:all\" failed"
+   ]
+  }
+ }
+}

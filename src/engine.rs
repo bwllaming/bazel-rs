@@ -4025,6 +4025,11 @@ pub struct Engine {
     /// loading errors of its packages, each skipped (`Some`), instead of
     /// failing the pattern (`None`).
     pattern_load_errors: Option<Vec<String>>,
+    /// The packages of the wildcard being expanded that failed to load at
+    /// all (a package whose BUILD file does not compile is a package with
+    /// errors, not missing): every one of them missing, the keep-going
+    /// expansion found no target (B110).
+    pattern_missing_packages: usize,
     /// The pattern whose parsing (`true`) or expansion failed a target
     /// pattern phase without `--keep_going` (its `Skipping 'P': …`,
     /// crate::failure_console).
@@ -4196,6 +4201,7 @@ impl Engine {
             skipped_incompatible: BTreeSet::new(),
             incompatible_errors: BTreeMap::new(),
             pattern_load_errors: None,
+            pattern_missing_packages: 0,
             failed_pattern: None,
             analysis_requested: Vec::new(),
             analysis_failed_root: None,
@@ -5051,7 +5057,22 @@ impl Engine {
     fn skip_package_error(&mut self, error: String) -> Result<(), String> {
         match &mut self.pattern_load_errors {
             Some(errors) if !crate::repository_demand::is_inline_rerun_sentinel(&error) => {
+                // A BUILD file that does not compile (B110): a package with
+                // errors, RecursiveDirectoryTraversalFunction's `package
+                // contains errors: P` and the package's own report after
+                // its errors (genuine tests/fixtures/syntax_errors).
+                let report = crate::bazel_syntax::build_report(&error, |_| true);
                 errors.push(error);
+                match report {
+                    Some(report) => {
+                        errors.push(format!("package contains errors: {}", report.package));
+                        errors.push(format!(
+                            "package contains errors: {}: {}",
+                            report.package, report.first_message
+                        ));
+                    }
+                    None => self.pattern_missing_packages += 1,
+                }
                 Ok(())
             }
             _ => Err(error),
@@ -5483,12 +5504,24 @@ impl Engine {
                 // sequential path — stay in pattern order.
                 let rules_only = *rules_only;
                 self.track_pattern_packages(&ids);
+                self.pattern_missing_packages = 0;
                 self.load_packages_parallel(&ids, |engine, id| {
                     found.extend(engine.package_targets(id, rules_only, filter_manual)?);
                     Ok(())
                 })
-                .map_err(Loading)?;
+                .map_err(|error| Loading(under_directory(error)))?;
                 crate::perf_mark("select.loaded");
+                // --keep_going: no package of the directory loaded
+                // (RecursivePackageProviderBackedTargetPatternResolver:
+                // genuine tests/fixtures/syntax_errors, a `.bzl` file that
+                // does not compile).
+                if self.pattern_load_errors.is_some() && self.pattern_missing_packages == ids.len()
+                {
+                    return Err(Parsing(format!(
+                        "no targets found beneath '{}'",
+                        context.package
+                    )));
+                }
             }
             Kind::TargetsInPackage {
                 suffix,
@@ -5520,7 +5553,7 @@ impl Engine {
                 // (pkgcache/TargetPatternResolverUtil.java:33-39).
                 self.load_package(&id).map_err(|error| {
                     Loading(if build {
-                        format!("while parsing '{original}': {error}")
+                        while_parsing(original, error, &id)
                     } else {
                         error
                     })
@@ -8579,9 +8612,31 @@ impl Engine {
                 }
                 Ok(targets) => selected.extend(targets),
                 Err(error) => {
+                    let message = error.into_message();
+                    // A package's targets whose BUILD file does not compile
+                    // (B110): a package with errors and no targets, its
+                    // report an error, the pattern no failure (genuine
+                    // tests/fixtures/syntax_errors `build_b_missing_comma_all_kg`).
+                    if matches!(
+                        pattern.kind,
+                        crate::target_pattern::Kind::TargetsInPackage { .. }
+                    ) && let Some(report) = crate::bazel_syntax::build_report(&message, |_| true)
+                    {
+                        for event in crate::failure_console::events(&message) {
+                            let event = crate::failure_console::printed(event).to_owned();
+                            if !failures.loading.contains(&event) {
+                                failures.loading.push(event);
+                            }
+                        }
+                        failures.loading.push(format!(
+                            "package contains errors: {}: {}",
+                            report.package, report.first_message
+                        ));
+                        continue;
+                    }
                     // A package's events first (as loading errors, before
                     // the warning), the pattern's own message skipped (B107).
-                    let message = package_error_message(pattern, error.into_message());
+                    let message = package_error_message(pattern, message);
                     let events = crate::failure_console::events(&message);
                     let (last, earlier) = events.split_last().expect("an error has an event");
                     for event in earlier {
@@ -14614,6 +14669,65 @@ fn package_error_message(pattern: &crate::target_pattern::Pattern, message: Stri
     } else {
         message
     }
+}
+
+/// A wildcard's package that failed to load (not one with errors):
+/// ProcessPackageDirectory's `error loading package under directory 'DIR':
+/// ` before the pattern's own message (B110, genuine
+/// tests/fixtures/syntax_errors: a `.bzl` file that does not compile).
+fn under_directory(error: String) -> String {
+    if crate::bazel_syntax::build_report(&error, |_| true).is_some() {
+        return error;
+    }
+    let events = crate::failure_console::events(&error);
+    let last = crate::failure_console::printed(events.last().expect("an error has an event"));
+    let Some(package) = last
+        .strip_prefix("error loading package '")
+        .and_then(|rest| rest.split_once("': "))
+        .map(|(package, _)| package)
+        .filter(|package| !package.starts_with('@'))
+    else {
+        return error;
+    };
+    let start: usize = events[..events.len() - 1]
+        .iter()
+        .map(|event| event.len() + 1)
+        .sum();
+    format!(
+        "{}error loading package under directory '{package}': {}",
+        &error[..start],
+        &error[start..]
+    )
+}
+
+/// TargetPatternResolverUtil.getParsingErrorMessage's `while parsing
+/// 'PATTERN': ` on the pattern's own message, the package's events before
+/// it untouched (B110: a loaded `.bzl` file's syntax errors, then `while
+/// parsing '//p:all': error loading package 'p': compilation of module …
+/// failed`). A BUILD file that does not compile is no parsing message:
+/// its package has errors ([`package_error_message`]'s `Error evaluating
+/// '…'`, genuine captures tests/fixtures/syntax_errors).
+fn while_parsing(original: &str, error: String, id: &PackageId) -> String {
+    let display = if id.repository.is_empty() {
+        id.package.to_string()
+    } else {
+        format!("@@{}//{}", id.repository, id.package)
+    };
+    if crate::bazel_syntax::build_report(&error, |package| package == display).is_some() {
+        return error;
+    }
+    // (The events are the error's lines split at each event's start, the
+    // newlines between them left out.)
+    let events = crate::failure_console::events(&error);
+    let start: usize = events[..events.len() - 1]
+        .iter()
+        .map(|event| event.len() + 1)
+        .sum();
+    format!(
+        "{}while parsing '{original}': {}",
+        &error[..start],
+        &error[start..]
+    )
 }
 
 /// `error` of `rule`'s configured target in `config` with

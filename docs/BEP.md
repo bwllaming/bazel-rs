@@ -205,6 +205,22 @@ failure stopped before they completed abort theirs (`INCOMPLETE` by
 action's detail for `build`, with or without `--keep_going`, none for
 `test`.
 
+A test that built but did not run (B111: the failure stopped the build
+before its test action, the summary's NO STATUS) completes like a passing
+one — TargetComplete successful, its output groups — and announces its
+attempts as children: each run's (`--runs_per_test`) and shard's first
+TestResult id, then its TestSummary id (`bep::test_plan`, recorded by
+`test`); the end aborts them without a reason. A failed TargetComplete
+lists the files of the target that built (a test's executable: its
+`default` group; a failed genrule's none) and names the failed action as
+its child, also when another target already did (each target the failure
+stopped). `test` and `run` post BuildToolLogs right after BuildFinished,
+before the final progress and the aborted events; `build` after them
+(genuine tests/fixtures/bep, tests/fixtures/test_dep_failure's
+`bep_order`). Declared: the order of the aborted events themselves —
+genuine posts them in its HashSet's order, which varies run to run
+(captured twice); natively in id order.
+
 ## The stream
 
 `Streamer::post` is BuildEventStreamer.post (runtime/BuildEventStreamer.java
