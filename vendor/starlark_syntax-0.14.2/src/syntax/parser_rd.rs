@@ -57,10 +57,12 @@ pub(crate) type Lexeme = Result<(usize, Token, usize), EvalException>;
 // branch — whose other children are parsed deeper (`open`) and which then
 // counts everything built before it as deeper too (`close`: what was built
 // now hangs below the node); or it puts a node without children of its
-// own over it (`cover`: an `.attr`, a tuple, a comprehension's clause, a
-// statement). So the left side's height counts: a parenthesised chain
-// under a chain, a call's or a conditional's, and a comprehension's
-// clauses, which the parser builds in loops, reach the limit too. Each
+// own over it (`cover`: an `.attr`, a tuple, a statement). So the left
+// side's height counts: a parenthesised chain under a chain, a call's or a
+// conditional's reach the limit too. A comprehension's clauses lie side by
+// side in the tree, but the compiler writes each around the rest: clause j
+// is parsed j levels deeper and the element counts below all of them (the
+// bound is on the passes' recursion, which follows the tree but for this). Each
 // production measures from its own start (`scope`: `peak` set to
 // `nesting`, the larger of the two kept on return), so siblings do not add
 // up. The weights follow the passes' measured cost per level: one per
@@ -182,7 +184,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
 
     /// A node `levels` above what the production built so far, without
     /// children of its own (an `.attr` suffix over its object, a tuple over
-    /// its elements, a comprehension's clause).
+    /// its elements, a statement).
     #[inline]
     fn cover(&mut self, levels: usize) -> Result<(), EvalException> {
         self.peak += levels;
@@ -1421,22 +1423,36 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
     /// Parse the `{CompClause}` tail of a comprehension. `Comp` matches the
     /// spec's `CompClause` non-terminal: `for LoopVariables in Test | if Test`.
     fn parse_comp_clauses(&mut self) -> Result<(ForClause, Vec<Clause>), EvalException> {
-        // Each clause nests what follows it one level deeper (the compiler
-        // writes a `for` clause around the rest, ClauseCompiled::write_bc).
+        // The compiler writes each clause around the rest
+        // (ClauseCompiled::write_bc: clause j's iterable or condition is
+        // compiled inside the j clauses before it, the element inside all
+        // of them), though the tree holds the clauses side by side: clause
+        // j is parsed j levels deeper (its iterable may itself nest), and
+        // the element, built already, counts below all of them.
+        let built = self.peak;
+        self.nest(1)?;
+        let mut levels = 1;
         let for_clause = self.parse_for_clause()?;
-        self.cover(1)?;
         let mut clauses = Vec::new();
         loop {
             match self.peek() {
-                Some(Token::For) => clauses.push(Clause::For(self.parse_for_clause()?)),
+                Some(Token::For) => {
+                    self.nest(1)?;
+                    levels += 1;
+                    clauses.push(Clause::For(self.parse_for_clause()?));
+                }
                 Some(Token::If) => {
                     self.advance();
+                    self.nest(1)?;
+                    levels += 1;
                     clauses.push(Clause::If(self.parse_or_test()?));
                 }
                 _ => break,
             }
-            self.cover(1)?;
         }
+        self.nesting -= levels;
+        self.peak = self.peak.max(built + levels);
+        self.check()?;
         Ok((for_clause, clauses))
     }
 

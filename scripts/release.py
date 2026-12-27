@@ -31,6 +31,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -252,6 +253,17 @@ DEEP_NESTING_KINDS = {
     "call+infix": lambda n: _wrapped(n, "a", lambda x: f"f({x})" + " + a" * 20),
     "method+infix": lambda n: _wrapped(n, '"a"', lambda x: f"({x})" + ".upper()" * 5 + ' + "a"' * 10),
     "ternary+infix": lambda n: _wrapped(n, "a", lambda x: f"({x} if a else a)" + " + a" * 20),
+}
+# Families `n` deep of a construct `width` wide, `width` half the deepest
+# `clauses` the binary accepts (its limit, whatever the build) and its
+# square root: comprehension clauses around a nested iterable, which the
+# compiler writes one inside the other — `n × width` levels of its
+# recursion (review 2). The wide one is what crashed before the fix, the
+# narrow one reaches the limit in both directions.
+DEEP_NESTING_FAMILIES = {
+    "clauses+iterable": lambda n, width: _wrapped(
+        n, "l", lambda x: "[a" + " for b in l" * (width - 1) + f" for c in {x}]"
+    ),
 }
 DEEP_NESTING_REJECTED = "internal error: stack overflow in Starlark parser"
 DEEP_NESTING_MAX = 2048
@@ -951,8 +963,9 @@ def deep_nesting_smoke_test(run: Run, binary: Path, scratch: Path, prefix: Seque
     """B109: the deepest nesting of each construct the parser accepts loads.
 
     For each of [`DEEP_NESTING_KINDS`] (in a `.bzl` file; `paren` and `plus`
-    also in a BUILD file) a binary search finds the deepest `n` the binary's
-    parser accepts (up to [`DEEP_NESTING_MAX`]); a `query` loads it (on the
+    also in a BUILD file), then of [`DEEP_NESTING_FAMILIES`] (as wide as
+    half the deepest `clauses` and its square root), a binary search finds the deepest `n` the
+    binary's parser accepts (up to [`DEEP_NESTING_MAX`]); a `query` loads it (on the
     main thread, the smallest stack that evaluates Starlark). A deeper one
     must be rejected with the parser's error; anything else — a crash, a
     stack overflow, another error — fails. Returns each kind's depth.
@@ -964,8 +977,8 @@ def deep_nesting_smoke_test(run: Run, binary: Path, scratch: Path, prefix: Seque
     common = ["--ignore_all_rc_files", f"--cache-dir={scratch / 'cache-deep'}"]
     prelude = "a = 1\nl = [1]\ndef f(*args, **kwargs):\n    return 1\n"
 
-    def accepted(kind: str, where: str, n: int) -> bool:
-        expression = DEEP_NESTING_KINDS[kind](n)
+    def accepted(kind: str, where: str, n: int, generate: Callable[[int], str]) -> bool:
+        expression = generate(n)
         if where == "bzl":
             (ws / "deep.bzl").write_text(f"{prelude}X = {expression}\n")
             build = 'load(":deep.bzl", "X")\nfilegroup(name = "x")\n'
@@ -986,25 +999,34 @@ def deep_nesting_smoke_test(run: Run, binary: Path, scratch: Path, prefix: Seque
             f"{result.stderr.strip()[-2000:]}"
         )
 
-    depths = {}
-    probes = [(kind, "bzl") for kind in DEEP_NESTING_KINDS] + [("paren", "BUILD"), ("plus", "BUILD")]
-    for kind, where in probes:
-        if not accepted(kind, where, 1):
+    def deepest(kind: str, where: str, generate: Callable[[int], str]) -> int:
+        if not accepted(kind, where, 1, generate):
             raise ReleaseError(f"deep nesting smoke test: {kind} nested 1 deep in {where} was rejected")
         low, high = 1, DEEP_NESTING_MAX
-        if accepted(kind, where, high):
+        if accepted(kind, where, high, generate):
             low = high
         while high - low > 1:
             middle = (low + high) // 2
-            if accepted(kind, where, middle):
+            if accepted(kind, where, middle, generate):
                 low = middle
             else:
                 high = middle
         # The deepest accepted, loaded last (a binary search may end on a
         # rejection).
-        if not accepted(kind, where, low):
+        if not accepted(kind, where, low, generate):
             raise ReleaseError(f"deep nesting smoke test: {kind} nested {low} deep in {where} was rejected")
-        depths[f"{kind} ({where})"] = low
+        return low
+
+    depths = {}
+    probes = [(kind, "bzl") for kind in DEEP_NESTING_KINDS] + [("paren", "BUILD"), ("plus", "BUILD")]
+    for kind, where in probes:
+        depths[f"{kind} ({where})"] = deepest(kind, where, DEEP_NESTING_KINDS[kind])
+    limit = depths["clauses (bzl)"]
+    for width in sorted({max(2, limit // 2), max(2, math.isqrt(limit))}, reverse=True):
+        for kind, family in DEEP_NESTING_FAMILIES.items():
+            depths[f"{kind} x{width} (bzl)"] = deepest(
+                kind, "bzl", lambda n, family=family, width=width: family(n, width)
+            )
     print("deep nesting smoke test: " + ", ".join(f"{k} {v}" for k, v in depths.items()), file=sys.stderr, flush=True)
     return depths
 
