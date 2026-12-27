@@ -262,9 +262,14 @@ evaluating 'P': error loading package 'PKG': Package 'PKG' contains
 errors` — no `while parsing 'P':` prefix, which belongs to a `:all`
 pattern's own message after a loaded `.bzl` file's errors (`while parsing
 '//pkg:all': error loading package 'pkg': compilation of module …
-failed`); a directory's package that fails to load says ProcessPackage
-Directory's `error loading package under directory 'PKG': …`; `query` of
-a directory with such a package fails with `Error evaluating '…'` (exit 7).
+failed`); a package of a directory pattern that fails to load says
+`error loading package under directory 'DIR': …`, DIR the pattern's
+directory (RecursivePackageProviderBackedTargetPatternResolver:227: `''`
+for `//...`, `n_nested` for a failing `n_nested/sub`); `query` of a
+directory with a package with errors fails with `Error evaluating '…'`
+(exit 7); a package whose `load()` fails is a missing package to `query`
+too (`error loading package 'P': cannot load …`, skipped under
+`--keep_going`, exit 3/7; genuine tests/fixtures/package_errors).
 A file nested deeper than the parser follows reports Bazel's `internal
 error: stack overflow in Starlark parser…` with the same follow-up lines
 (B109, docs/STARLARK_VENDOR.md "Deep nesting"). Declared: genuine `test`

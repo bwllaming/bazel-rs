@@ -1238,15 +1238,10 @@ mod tests {
     /// B100: a registry file whose host refuses the connection is read
     /// again `--experimental_repository_downloader_retries` (5) more times
     /// (DownloadManager.downloadAndReadOneUrlForBzlmod's rounds), silently;
-    /// a 404 is final (not found). Linux only: Linux refuses to bind a port
-    /// a connected socket holds, which keeps the port closed.
-    #[cfg(target_os = "linux")]
+    /// a 404 is final (not found).
     #[test]
     fn refused_registry_reads_are_tried_again_as_a_whole() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let port = held.local_addr().unwrap().port();
-        drop(listener);
+        let port = crate::test_ports::refused_port();
         let registry = Registry::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         READS.with(|reads| reads.set(0));
         let error = registry.read("modules/a/1.0/MODULE.bazel").unwrap_err();
@@ -1288,7 +1283,6 @@ mod tests {
             }
             assert_eq!(READS.with(std::cell::Cell::get), 2 * rounds);
         }
-        drop(held);
     }
 
     #[test]

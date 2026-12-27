@@ -586,7 +586,8 @@ pub fn replay_until(
             let repositories = &repositories;
             let results = &results;
             let source_cache = &source_cache;
-            scope.spawn(move || {
+            // (Starlark: the definition loads, the rule runs.)
+            crate::bazel_syntax::spawn_scoped(scope, move || {
                 let cancelled = |record: &ReplayRecord| Replayed {
                     canonical: record.canonical.clone(),
                     definition: source.to_string(),
@@ -656,7 +657,7 @@ pub fn replay_until(
                             std::thread::scope(|inner| {
                                 for _ in 0..workers {
                                     let (next, out, sub_cpu) = (&next, &out, &sub_cpu);
-                                    inner.spawn(move || {
+                                    crate::bazel_syntax::spawn_scoped(inner, move || {
                                         let before = thread_cpu();
                                         loop {
                                             let idx = next.fetch_add(1, Ordering::Relaxed);

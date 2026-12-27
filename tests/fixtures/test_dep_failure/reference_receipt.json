@@ -34,10 +34,10 @@
      "expanded": "pattern //:t_data //:ok1 //:ok2"
     },
     {
-     "configured": "targetConfigured //:ok1"
+     "configured": "targetConfigured //:ok2"
     },
     {
-     "configured": "targetConfigured //:ok2"
+     "configured": "targetConfigured //:ok1"
     },
     {
      "configured": "targetConfigured //:t_data"
@@ -79,12 +79,12 @@
      "failureDetail": null
     },
     {
-     "aborted": "targetCompleted //:ok2",
+     "aborted": "targetCompleted //:ok1",
      "reason": null,
      "description": null
     },
     {
-     "aborted": "targetCompleted //:ok1",
+     "aborted": "targetCompleted //:ok2",
      "reason": null,
      "description": null
     }
@@ -92,8 +92,8 @@
    "bep_order": [
     "buildFinished",
     "buildToolLogs",
-    "targetCompleted //:ok2 (aborted)",
     "targetCompleted //:ok1 (aborted)",
+    "targetCompleted //:ok2 (aborted)",
     "buildMetrics"
    ]
   },
@@ -121,6 +121,7 @@
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "the dependency failed",
     "INFO: Build succeeded for only 2 of 3 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
     "INFO: 19 processes: 16 internal, 5 processwrapper-sandbox.",
     "ERROR: Build did NOT complete successfully",
     "FAILED: ",
@@ -131,10 +132,10 @@
      "expanded": "pattern //:t_data //:ok1 //:ok2"
     },
     {
-     "configured": "targetConfigured //:t_data"
+     "configured": "targetConfigured //:ok1"
     },
     {
-     "configured": "targetConfigured //:ok1"
+     "configured": "targetConfigured //:t_data"
     },
     {
      "configured": "targetConfigured //:ok2"
@@ -169,18 +170,6 @@
      ]
     },
     {
-     "completed": "targetCompleted //:ok2",
-     "success": true,
-     "failureDetail": null,
-     "outputGroups": [
-      "default"
-     ],
-     "children": [
-      "testResult //:ok2 run 1 shard 1 attempt 1",
-      "testSummary //:ok2"
-     ]
-    },
-    {
      "completed": "targetCompleted //:ok1",
      "success": true,
      "failureDetail": null,
@@ -193,11 +182,23 @@
      ]
     },
     {
-     "testSummary": "testSummary //:ok2",
-     "status": "PASSED"
+     "completed": "targetCompleted //:ok2",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:ok2 run 1 shard 1 attempt 1",
+      "testSummary //:ok2"
+     ]
     },
     {
      "testSummary": "testSummary //:ok1",
+     "status": "PASSED"
+    },
+    {
+     "testSummary": "testSummary //:ok2",
      "status": "PASSED"
     },
     {
@@ -331,10 +332,10 @@
      "expanded": "pattern //:t_runfiles //:ok1"
     },
     {
-     "configured": "targetConfigured //:t_runfiles"
+     "configured": "targetConfigured //:ok1"
     },
     {
-     "configured": "targetConfigured //:ok1"
+     "configured": "targetConfigured //:t_runfiles"
     },
     {
      "action": "//:bad",
@@ -512,10 +513,10 @@
      "expanded": "pattern //:t_dep_dep //:ok1"
     },
     {
-     "configured": "targetConfigured //:ok1"
+     "configured": "targetConfigured //:t_dep_dep"
     },
     {
-     "configured": "targetConfigured //:t_dep_dep"
+     "configured": "targetConfigured //:ok1"
     },
     {
      "action": "//:bad",
@@ -608,10 +609,10 @@
      "expanded": "pattern //:t_share1 //:t_share2 //:ok1"
     },
     {
-     "configured": "targetConfigured //:t_share1"
+     "configured": "targetConfigured //:t_share2"
     },
     {
-     "configured": "targetConfigured //:t_share2"
+     "configured": "targetConfigured //:t_share1"
     },
     {
      "configured": "targetConfigured //:ok1"
@@ -653,12 +654,12 @@
      "failureDetail": null
     },
     {
-     "aborted": "targetCompleted //:t_share2",
+     "aborted": "targetCompleted //:ok1",
      "reason": null,
      "description": null
     },
     {
-     "aborted": "targetCompleted //:ok1",
+     "aborted": "targetCompleted //:t_share2",
      "reason": null,
      "description": null
     }
@@ -666,8 +667,8 @@
    "bep_order": [
     "buildFinished",
     "buildToolLogs",
-    "targetCompleted //:t_share2 (aborted)",
     "targetCompleted //:ok1 (aborted)",
+    "targetCompleted //:t_share2 (aborted)",
     "buildMetrics"
    ]
   },
@@ -706,13 +707,13 @@
      "expanded": "pattern //:t_share1 //:t_share2 //:ok1"
     },
     {
+     "configured": "targetConfigured //:t_share2"
+    },
+    {
      "configured": "targetConfigured //:ok1"
     },
     {
      "configured": "targetConfigured //:t_share1"
-    },
-    {
-     "configured": "targetConfigured //:t_share2"
     },
     {
      "action": "//:bad",
@@ -878,12 +879,13 @@
     "//:t_share1                                                     FAILED TO BUILD",
     "//:t_share2                                                     FAILED TO BUILD",
     "//:fast1                                                                 PASSED in <T>s",
+    "//:fast_tagged                                                           PASSED in <T>s",
     "//:ok1                                                                   PASSED in <T>s",
     "//:ok2                                                                   PASSED in <T>s",
     "//:fast2                                                                 PASSED in <T>s",
     "  Stats over 2 runs: max = 0.0s, min = 0.0s, avg = 0.0s, dev = 0.0s",
     "",
-    "Executed 4 out of 9 tests: 4 tests pass and 5 fail to build.",
+    "Executed 5 out of 10 tests: 5 tests pass and 5 fail to build.",
     "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
    ],
    "stderr": [
@@ -892,8 +894,8 @@
     "",
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "the dependency failed",
-    "INFO: Build succeeded for only 5 of 13 top-level targets",
-    "INFO: 48 processes: 42 internal, 11 processwrapper-sandbox.",
+    "INFO: Build succeeded for only 6 of 14 top-level targets",
+    "INFO: 54 processes: 47 internal, 13 processwrapper-sandbox.",
     "ERROR: Build did NOT complete successfully",
     "FAILED: ",
     "INFO: Build Event Protocol files produced successfully."
@@ -903,13 +905,13 @@
      "expanded": "pattern //:all"
     },
     {
+     "configured": "targetConfigured //:slow"
+    },
+    {
      "configured": "targetConfigured //:bad"
     },
     {
      "configured": "targetConfigured //:mid"
-    },
-    {
-     "configured": "targetConfigured //:slow"
     },
     {
      "configured": "targetConfigured //:lib"
@@ -925,6 +927,21 @@
        "spawnExitCode": 1
       }
      }
+    },
+    {
+     "completed": "targetCompleted //:lib",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //:bad"
+     ]
     },
     {
      "completed": "targetCompleted //:bad",
@@ -957,22 +974,13 @@
      ]
     },
     {
-     "completed": "targetCompleted //:lib",
-     "success": false,
-     "failureDetail": {
-      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
-      "spawn": {
-       "code": "NON_ZERO_EXIT",
-       "spawnExitCode": 1
-      }
-     },
-     "outputGroups": [],
-     "children": [
-      "actionCompleted //:bad"
-     ]
+     "configured": "targetConfigured //:t_share1"
     },
     {
-     "configured": "targetConfigured //:t_data"
+     "configured": "targetConfigured //:ok2"
+    },
+    {
+     "configured": "targetConfigured //:t_runfiles"
     },
     {
      "configured": "targetConfigured //:fast1"
@@ -981,25 +989,22 @@
      "configured": "targetConfigured //:ok1"
     },
     {
-     "configured": "targetConfigured //:t_dep_dep"
+     "configured": "targetConfigured //:fast_tagged"
     },
     {
-     "configured": "targetConfigured //:t_share1"
-    },
-    {
-     "configured": "targetConfigured //:ok2"
-    },
-    {
-     "configured": "targetConfigured //:fast2"
+     "configured": "targetConfigured //:t_data"
     },
     {
      "configured": "targetConfigured //:t_share2"
     },
     {
-     "configured": "targetConfigured //:t_runfiles"
+     "configured": "targetConfigured //:fast2"
     },
     {
-     "completed": "targetCompleted //:t_data",
+     "configured": "targetConfigured //:t_dep_dep"
+    },
+    {
+     "completed": "targetCompleted //:t_runfiles",
      "success": false,
      "failureDetail": {
       "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
@@ -1033,6 +1038,40 @@
      ]
     },
     {
+     "completed": "targetCompleted //:t_share1",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "actionCompleted //:bad"
+     ]
+    },
+    {
+     "completed": "targetCompleted //:t_data",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "actionCompleted //:bad"
+     ]
+    },
+    {
      "completed": "targetCompleted //:t_share2",
      "success": false,
      "failureDetail": {
@@ -1050,20 +1089,15 @@
      ]
     },
     {
-     "completed": "targetCompleted //:t_share1",
-     "success": false,
-     "failureDetail": {
-      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
-      "spawn": {
-       "code": "NON_ZERO_EXIT",
-       "spawnExitCode": 1
-      }
-     },
+     "completed": "targetCompleted //:fast_tagged",
+     "success": true,
+     "failureDetail": null,
      "outputGroups": [
       "default"
      ],
      "children": [
-      "actionCompleted //:bad"
+      "testResult //:fast_tagged run 1 shard 1 attempt 1",
+      "testSummary //:fast_tagged"
      ]
     },
     {
@@ -1092,28 +1126,15 @@
      ]
     },
     {
-     "completed": "targetCompleted //:t_runfiles",
-     "success": false,
-     "failureDetail": {
-      "message": "bash failed: error executing Genrule command (from genrule rule target //:bad) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo the dependency failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
-      "spawn": {
-       "code": "NON_ZERO_EXIT",
-       "spawnExitCode": 1
-      }
-     },
-     "outputGroups": [
-      "default"
-     ],
-     "children": [
-      "actionCompleted //:bad"
-     ]
-    },
-    {
-     "testSummary": "testSummary //:fast1",
+     "testSummary": "testSummary //:fast_tagged",
      "status": "PASSED"
     },
     {
      "testSummary": "testSummary //:fast2",
+     "status": "PASSED"
+    },
+    {
+     "testSummary": "testSummary //:fast1",
      "status": "PASSED"
     },
     {
@@ -1196,10 +1217,10 @@
      "expanded": "pattern //:t_data //:ok1"
     },
     {
-     "configured": "targetConfigured //:ok1"
+     "configured": "targetConfigured //:t_data"
     },
     {
-     "configured": "targetConfigured //:t_data"
+     "configured": "targetConfigured //:ok1"
     },
     {
      "action": "//:bad",
@@ -1288,13 +1309,25 @@
      "expanded": "pattern //:fast1 //:t_data //:fast2"
     },
     {
+     "configured": "targetConfigured //:t_data"
+    },
+    {
      "configured": "targetConfigured //:fast1"
     },
     {
      "configured": "targetConfigured //:fast2"
     },
     {
-     "configured": "targetConfigured //:t_data"
+     "completed": "targetCompleted //:fast1",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:fast1 run 1 shard 1 attempt 1",
+      "testSummary //:fast1"
+     ]
     },
     {
      "completed": "targetCompleted //:fast2",
@@ -1307,18 +1340,6 @@
       "testResult //:fast2 run 1 shard 1 attempt 1",
       "testResult //:fast2 run 1 shard 2 attempt 1",
       "testSummary //:fast2"
-     ]
-    },
-    {
-     "completed": "targetCompleted //:fast1",
-     "success": true,
-     "failureDetail": null,
-     "outputGroups": [
-      "default"
-     ],
-     "children": [
-      "testResult //:fast1 run 1 shard 1 attempt 1",
-      "testSummary //:fast1"
      ]
     },
     {
@@ -1425,10 +1446,10 @@
      "expanded": "pattern //:fast1 //:t_data"
     },
     {
-     "configured": "targetConfigured //:fast1"
+     "configured": "targetConfigured //:t_data"
     },
     {
-     "configured": "targetConfigured //:t_data"
+     "configured": "targetConfigured //:fast1"
     },
     {
      "completed": "targetCompleted //:fast1",
@@ -1480,11 +1501,6 @@
      "failureDetail": null
     },
     {
-     "aborted": "testResult //:fast1 run 1 shard 1 attempt 1",
-     "reason": null,
-     "description": null
-    },
-    {
      "aborted": "testResult //:fast1 run 2 shard 1 attempt 1",
      "reason": null,
      "description": null
@@ -1493,14 +1509,19 @@
      "aborted": "testSummary //:fast1",
      "reason": null,
      "description": null
+    },
+    {
+     "aborted": "testResult //:fast1 run 1 shard 1 attempt 1",
+     "reason": null,
+     "description": null
     }
    ],
    "bep_order": [
     "buildFinished",
     "buildToolLogs",
-    "testResult //:fast1 run 1 shard 1 attempt 1 (aborted)",
     "testResult //:fast1 run 2 shard 1 attempt 1 (aborted)",
     "testSummary //:fast1 (aborted)",
+    "testResult //:fast1 run 1 shard 1 attempt 1 (aborted)",
     "buildMetrics"
    ]
   },
@@ -1529,7 +1550,6 @@
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "the dependency failed",
     "INFO: Build succeeded for only 2 of 3 top-level targets",
-    "Use --verbose_failures to see the command lines of failed build steps.",
     "INFO: 19 processes: 16 internal, 6 processwrapper-sandbox.",
     "ERROR: Build did NOT complete successfully",
     "FAILED: ",
@@ -1549,6 +1569,18 @@
      "configured": "targetConfigured //:t_data"
     },
     {
+     "completed": "targetCompleted //:fast1",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:fast1 run 1 shard 1 attempt 1",
+      "testSummary //:fast1"
+     ]
+    },
+    {
      "completed": "targetCompleted //:fast2",
      "success": true,
      "failureDetail": null,
@@ -1559,18 +1591,6 @@
       "testResult //:fast2 run 1 shard 1 attempt 1",
       "testResult //:fast2 run 1 shard 2 attempt 1",
       "testSummary //:fast2"
-     ]
-    },
-    {
-     "completed": "targetCompleted //:fast1",
-     "success": true,
-     "failureDetail": null,
-     "outputGroups": [
-      "default"
-     ],
-     "children": [
-      "testResult //:fast1 run 1 shard 1 attempt 1",
-      "testSummary //:fast1"
      ]
     },
     {
@@ -1614,6 +1634,75 @@
      "finished": {
       "name": "BUILD_FAILURE",
       "code": 1
+     },
+     "failureDetail": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "test_tag_filtered": {
+   "argv": [
+    "test",
+    "--test_tag_filters=-skipme",
+    "//:fast1",
+    "//:fast_tagged"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:fast1                                                                 PASSED in <T>s",
+    "",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
+   ],
+   "stderr": [
+    "",
+    "INFO: 12 processes: 11 internal, 2 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 12 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:fast1 //:fast_tagged"
+    },
+    {
+     "configured": "targetConfigured //:fast1"
+    },
+    {
+     "configured": "targetConfigured //:fast_tagged"
+    },
+    {
+     "completed": "targetCompleted //:fast_tagged",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "completed": "targetCompleted //:fast1",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:fast1 run 1 shard 1 attempt 1",
+      "testSummary //:fast1"
+     ]
+    },
+    {
+     "testSummary": "testSummary //:fast1",
+     "status": "PASSED"
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
      },
      "failureDetail": null
     }

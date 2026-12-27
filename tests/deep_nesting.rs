@@ -79,7 +79,9 @@ fn deep_nesting_fails_like_genuine() {
 
 /// Chains genuine crashes on (`FATAL: bazel crashed due to an internal
 /// error`, exit 37: its parser loops over them, its evaluator overflows)
-/// fail natively with the parser's stack overflow, exit 1 (declared).
+/// fail natively with the parser's stack overflow, exit 1 (declared); so do
+/// the review's trees whose height a loop of the parser builds (chains
+/// under chains, a comprehension's clauses), which crashed natively.
 #[test]
 fn chains_genuine_crashes_on_fail_cleanly() {
     let scratch = Scratch(
@@ -93,6 +95,19 @@ fn chains_genuine_crashes_on_fail_cleanly() {
         ("plus", vec!["1"; 50_000].join(" + ")),
         ("dot", "\"a\"".to_owned() + &".upper()".repeat(50_000)),
         ("call", "len(".repeat(20_000) + "[]" + &")".repeat(20_000)),
+        // The review's: parenthesised chains of chains (each operand of
+        // the outer chain as high as the inner one), a comprehension of a
+        // hundred thousand clauses.
+        (
+            "parens_infix",
+            (0..20).fold("1".to_owned(), |x, _| {
+                format!("({x})") + &" + 1".repeat(780)
+            }),
+        ),
+        (
+            "clauses",
+            "[1".to_owned() + &" for a in []".repeat(100_000) + "]",
+        ),
         ("if_blocks", String::new()),
     ] {
         let ws = scratch.0.path().join(name);
@@ -139,10 +154,11 @@ fn chains_genuine_crashes_on_fail_cleanly() {
     }
 }
 
-/// Nesting below the parser's limit (in an unoptimized build: 150 levels,
+/// Nesting below the parser's limit (in an unoptimized build: 100 levels,
 /// three per `lambda`, four per `.method()`) builds: no stack overflow in
 /// the parser or any pass after it, the evaluation included, on the main
-/// thread the command loads its packages on.
+/// thread the command loads its packages on; so do the review's chains
+/// under chains (a parenthesised one, a call's, a conditional's) below it.
 #[test]
 fn nesting_below_the_limit_builds() {
     let scratch = Scratch(
@@ -155,15 +171,31 @@ fn nesting_below_the_limit_builds() {
     fs::create_dir_all(&ws).unwrap();
     fs::write(ws.join("MODULE.bazel"), "").unwrap();
     let chains = [
-        ("not", "not ".repeat(120) + "True"),
-        ("ifelse", "1 if True else ".repeat(120) + "1"),
-        ("lambda", "lambda: ".repeat(40) + "1"),
-        ("minus", "-".repeat(120) + "1"),
-        ("paren", "(".repeat(120) + "1" + &")".repeat(120)),
-        ("list", "[".repeat(120) + "1" + &"]".repeat(120)),
-        ("dict", "{1: ".repeat(120) + "1" + &"}".repeat(120)),
-        ("plus", vec!["1"; 120].join(" + ")),
-        ("method", "\"a\"".to_owned() + &".upper()".repeat(30)),
+        ("not", "not ".repeat(80) + "True"),
+        ("ifelse", "1 if True else ".repeat(80) + "1"),
+        ("lambda", "lambda: ".repeat(25) + "1"),
+        ("minus", "-".repeat(80) + "1"),
+        ("paren", "(".repeat(80) + "1" + &")".repeat(80)),
+        ("list", "[".repeat(80) + "1" + &"]".repeat(80)),
+        ("dict", "{1: ".repeat(80) + "1" + &"}".repeat(80)),
+        ("plus", vec!["1"; 80].join(" + ")),
+        ("method", "\"a\"".to_owned() + &".upper()".repeat(20)),
+        (
+            "parens_infix",
+            "((1".to_owned() + &" + 1".repeat(40) + ")" + &" + 1".repeat(40) + ")",
+        ),
+        (
+            "call_infix",
+            "len([1".to_owned() + &" + 1".repeat(40) + "])" + &" + 1".repeat(40),
+        ),
+        (
+            "ternary_infix",
+            "(1".to_owned() + &" + 1".repeat(40) + " if True else 1)" + &" + 1".repeat(40),
+        ),
+        (
+            "clauses",
+            "[1".to_owned() + &" for a in [1]".repeat(80) + "]",
+        ),
     ];
     let mut targets = Vec::new();
     for (kind, chain) in chains {

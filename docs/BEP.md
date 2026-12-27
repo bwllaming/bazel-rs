@@ -210,7 +210,11 @@ before its test action, the summary's NO STATUS) completes like a passing
 one — TargetComplete successful, its output groups — and announces its
 attempts as children: each run's (`--runs_per_test`) and shard's first
 TestResult id, then its TestSummary id (`bep::test_plan`, recorded by
-`test`); the end aborts them without a reason. A failed TargetComplete
+`test`); the end aborts them without a reason. Only a test the command
+runs (TargetCompletor: `willTest()`): one the test filters exclude
+(`--test_tag_filters`, `--test_size_filters`, `--test_timeout_filters`,
+`--test_lang_filters`) builds, completes successful and announces
+nothing (genuine tests/fixtures/test_dep_failure `test_tag_filtered`). A failed TargetComplete
 lists the files of the target that built (a test's executable: its
 `default` group; a failed genrule's none) and names the failed action as
 its child, also when another target already did (each target the failure

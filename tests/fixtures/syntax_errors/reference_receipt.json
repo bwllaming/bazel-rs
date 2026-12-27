@@ -2459,6 +2459,178 @@
     "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate",
     "INFO: Empty results"
    ]
+  },
+  "build_n_nested_dots": {
+   "argv": [
+    "build",
+    "//n_nested/..."
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//n_nested/...': error loading package under directory 'n_nested': error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "ERROR: error loading package under directory 'n_nested': error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //n_nested/...",
+     "reason": "LOADING_FAILURE",
+     "description": "error loading package under directory 'n_nested': error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "compilation of module 'n_nested/sub/defs.bzl' failed",
+      "packageLoading": {
+       "code": "IMPORT_STARLARK_FILE_ERROR"
+      }
+     }
+    }
+   ]
+  },
+  "build_n_nested_dots_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//n_nested/..."
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//n_nested/...': no targets found beneath 'n_nested'",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //n_nested/...",
+     "reason": "LOADING_FAILURE",
+     "description": "no targets found beneath 'n_nested'"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    }
+   ]
+  },
+  "test_n_nested_dots": {
+   "argv": [
+    "test",
+    "//n_nested/..."
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package under directory 'n_nested': error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "INFO: 0 processes.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: Couldn't start the build. Unable to run tests",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "pattern //n_nested/...",
+     "reason": null,
+     "description": null
+    }
+   ]
+  },
+  "test_n_nested_dots_kg": {
+   "argv": [
+    "test",
+    "--keep_going",
+    "//n_nested/..."
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "WARNING: Target pattern parsing failed.",
+    "ERROR: Skipping '//n_nested/...': no targets found beneath 'n_nested'",
+    "",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "aborted": "pattern //n_nested/...",
+     "reason": "LOADING_FAILURE",
+     "description": "no targets found beneath 'n_nested'"
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ]
+  },
+  "query_n_nested_dots": {
+   "argv": [
+    "query",
+    "//n_nested/..."
+   ],
+   "exit_code": 7,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package under directory 'n_nested': error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed"
+   ]
+  },
+  "query_n_nested_dots_kg": {
+   "argv": [
+    "query",
+    "--keep_going",
+    "//n_nested/..."
+   ],
+   "exit_code": 3,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/n_nested/sub/defs.bzl:2:9: syntax error at 'b': expected ,",
+    "ERROR: error loading package 'n_nested/sub': compilation of module 'n_nested/sub/defs.bzl' failed",
+    "ERROR: Skipping '//n_nested/...': no targets found beneath 'n_nested'",
+    "WARNING: --keep_going specified, ignoring errors. Results may be inaccurate",
+    "INFO: Empty results"
+   ]
   }
  }
 }

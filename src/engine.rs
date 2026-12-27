@@ -2548,8 +2548,10 @@ pub(crate) fn drop_elsewhere<T: Send + 'static>(value: T) {
         std::sync::OnceLock::new();
     let sender = DROPPER.get_or_init(|| {
         let (sender, receiver) = std::sync::mpsc::channel::<Dropped>();
+        // (Starlark values among them drop recursively.)
         std::thread::Builder::new()
             .name("planning-drop".to_owned())
+            .stack_size(crate::bazel_syntax::STARLARK_STACK)
             .spawn(move || {
                 for dropped in receiver {
                     crate::debug_panic::at("drop");
@@ -4852,7 +4854,7 @@ impl Engine {
         if pending.len() <= 1 || self.loading_phase_threads <= 1 {
             for id in ids {
                 if let Err(error) = self.load_package(id) {
-                    self.skip_package_error(error)?;
+                    self.skip_package_error(load_failure(id, error))?;
                     continue;
                 }
                 after_commit(self, id)?;
@@ -5034,7 +5036,7 @@ impl Engine {
                 // were blocked on: those re-run on the workers now.
                 pool.retry_ready(ready);
                 if let Err(error) = committed {
-                    self.skip_package_error(error)?;
+                    self.skip_package_error(load_failure(id, error))?;
                     continue;
                 }
             }
@@ -5509,7 +5511,7 @@ impl Engine {
                     found.extend(engine.package_targets(id, rules_only, filter_manual)?);
                     Ok(())
                 })
-                .map_err(|error| Loading(under_directory(error)))?;
+                .map_err(|error| Loading(under_directory(error, &context.package)))?;
                 crate::perf_mark("select.loaded");
                 // --keep_going: no package of the directory loaded
                 // (RecursivePackageProviderBackedTargetPatternResolver:
@@ -14671,30 +14673,57 @@ fn package_error_message(pattern: &crate::target_pattern::Pattern, message: Stri
     }
 }
 
-/// A wildcard's package that failed to load (not one with errors):
-/// ProcessPackageDirectory's `error loading package under directory 'DIR':
-/// ` before the pattern's own message (B110, genuine
-/// tests/fixtures/syntax_errors: a `.bzl` file that does not compile).
-fn under_directory(error: String) -> String {
-    if crate::bazel_syntax::build_report(&error, |_| true).is_some() {
-        return error;
-    }
+/// Package `id`'s load failure as BuildFileContainsErrorsException words a
+/// failed `load()`: `error loading package 'P': cannot load …` (genuine
+/// tests/fixtures/package_errors, fatal_console); other errors unchanged.
+pub(crate) fn load_failure(id: &PackageId, error: String) -> String {
     let events = crate::failure_console::events(&error);
     let last = crate::failure_console::printed(events.last().expect("an error has an event"));
-    let Some(package) = last
-        .strip_prefix("error loading package '")
-        .and_then(|rest| rest.split_once("': "))
-        .map(|(package, _)| package)
-        .filter(|package| !package.starts_with('@'))
-    else {
+    // (The explicit-module profile's absent @@bazel_tools is the command's
+    // configuration, not the package's: it stays a failure of the command,
+    // exit 1, nothing written; tests/eager_resolution_mapping.rs.)
+    if !last.starts_with("cannot load '")
+        || last.ends_with(crate::repository::BAZEL_TOOLS_UNAVAILABLE)
+    {
         return error;
+    }
+    let display = if id.repository.is_empty() {
+        id.package.to_string()
+    } else {
+        format!("@@{}//{}", id.repository, id.package)
     };
     let start: usize = events[..events.len() - 1]
         .iter()
         .map(|event| event.len() + 1)
         .sum();
     format!(
-        "{}error loading package under directory '{package}': {}",
+        "{}error loading package '{display}': {}",
+        &error[..start],
+        &error[start..]
+    )
+}
+
+/// A package of the wildcard over `directory` that failed to load (not one
+/// with errors): RecursivePackageProviderBackedTargetPatternResolver's
+/// `error loading package under directory 'DIRECTORY': ` (the pattern's
+/// directory, :227) before the pattern's own message (B110, genuine
+/// tests/fixtures/syntax_errors and package_errors: a `.bzl` file that does
+/// not compile, a load of a missing one).
+fn under_directory(error: String, directory: &str) -> String {
+    if crate::bazel_syntax::build_report(&error, |_| true).is_some() {
+        return error;
+    }
+    let events = crate::failure_console::events(&error);
+    let last = crate::failure_console::printed(events.last().expect("an error has an event"));
+    if !last.starts_with("error loading package '") {
+        return error;
+    }
+    let start: usize = events[..events.len() - 1]
+        .iter()
+        .map(|event| event.len() + 1)
+        .sum();
+    format!(
+        "{}error loading package under directory '{directory}': {}",
         &error[..start],
         &error[start..]
     )

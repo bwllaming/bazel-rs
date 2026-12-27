@@ -220,6 +220,40 @@ genrule(
 """
 # Any accidental network access of the smoke test fails fast on this proxy.
 DEAD_PROXY = "http://127.0.0.1:9"
+def _wrapped(n: int, x: str, wrap: Callable[[str], str]) -> str:
+    """`x` wrapped `n` times."""
+    for _ in range(n):
+        x = wrap(x)
+    return x
+
+
+# B109 (docs/STARLARK_VENDOR.md "Deep nesting"): each construct nested `n`
+# deep, with `a`, `l` and `f` in scope. The parser rejects a tree above its
+# nesting limit (the release build's, here); the deepest it accepts must
+# parse, compile, evaluate and drop without overflowing a stack.
+DEEP_NESTING_KINDS = {
+    "paren": lambda n: "(" * n + "a" + ")" * n,
+    "list": lambda n: "[" * n + "a" + "]" * n,
+    "dict": lambda n: "{1: " * n + "a" + "}" * n,
+    "call": lambda n: "f(" * n + "a" + ")" * n,
+    "minus": lambda n: "-" * n + "a",
+    "not": lambda n: "not " * n + "a",
+    "if/else": lambda n: "a if a else " * n + "a",
+    "lambda": lambda n: "lambda: " * n + "a",
+    "plus": lambda n: " + ".join(["a"] * n),
+    "method": lambda n: '"a"' + ".upper()" * n,
+    "comprehension": lambda n: "[" * n + "a" + " for b in l]" * n,
+    "clauses": lambda n: "[a" + " for b in l" * n + "]",
+    # Chains of a hundred operators over the wrapped expression,
+    # parenthesised, in a call, under method calls, in a conditional (the
+    # review's blocker 1: the left operand's height counts).
+    "parens+infix": lambda n: _wrapped(n, "a", lambda x: f"({x})" + " + a" * 100),
+    "call+infix": lambda n: _wrapped(n, "a", lambda x: f"f({x})" + " + a" * 100),
+    "method+infix": lambda n: _wrapped(n, '"a"', lambda x: f"({x})" + ".upper()" * 25 + ' + "a"' * 50),
+    "ternary+infix": lambda n: _wrapped(n, "a", lambda x: f"({x} if a else a)" + " + a" * 100),
+}
+DEEP_NESTING_REJECTED = "internal error: stack overflow in Starlark parser"
+DEEP_NESTING_MAX = 2048
 
 
 class ReleaseError(Exception):
@@ -894,6 +928,7 @@ def smoke_test(
     query = bazel(*common, "query", profile, "//:all").stdout.split()
     if query != ["//:copy", "//:inputs", "//:upper"]:
         raise ReleaseError(f"unexpected query output: {query}")
+    deep_nesting_smoke_test(run, binary, scratch, prefix)
     if not execute:
         return compat
     outputs = []
@@ -909,6 +944,68 @@ def smoke_test(
     if host_cpu:
         network_smoke_test(run, binary, scratch, prefix, host_cpu, os_value)
     return compat
+
+
+def deep_nesting_smoke_test(run: Run, binary: Path, scratch: Path, prefix: Sequence[str] = ()) -> dict:
+    """B109: the deepest nesting of each construct the parser accepts loads.
+
+    For each of [`DEEP_NESTING_KINDS`] (in a `.bzl` file; `paren` and `plus`
+    also in a BUILD file) a binary search finds the deepest `n` the binary's
+    parser accepts (up to [`DEEP_NESTING_MAX`]); a `query` loads it (on the
+    main thread, the smallest stack that evaluates Starlark). A deeper one
+    must be rejected with the parser's error; anything else — a crash, a
+    stack overflow, another error — fails. Returns each kind's depth.
+    """
+    ws = scratch / "ws-deep"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "MODULE.bazel").write_text('module(name = "release_smoke_deep")\n')
+    env = smoke_env(scratch)
+    common = ["--ignore_all_rc_files", f"--cache-dir={scratch / 'cache-deep'}"]
+    prelude = "a = 1\nl = [1]\ndef f(*args, **kwargs):\n    return 1\n"
+
+    def accepted(kind: str, where: str, n: int) -> bool:
+        expression = DEEP_NESTING_KINDS[kind](n)
+        if where == "bzl":
+            (ws / "deep.bzl").write_text(f"{prelude}X = {expression}\n")
+            build = 'load(":deep.bzl", "X")\nfilegroup(name = "x")\n'
+        else:
+            (ws / "deep.bzl").write_text("")
+            build = f"a = 1\nl = [1]\nX = {expression}\nfilegroup(name = \"x\")\n"
+        (ws / "BUILD.bazel").write_text(build)
+        argv = [*prefix, str(binary), *common, "query", "--experimental-builtin-modules=false", "//:all"]
+        result = run(argv, cwd=ws, env=env, check=False)
+        if result.returncode == 0 and result.stdout.split() == ["//:x"]:
+            return True
+        # (Exit 7 for a `.bzl` file: its package does not load; 1 for a
+        # BUILD file. A crash is a signal.)
+        if result.returncode in (1, 7) and DEEP_NESTING_REJECTED in result.stderr:
+            return False
+        raise ReleaseError(
+            f"deep nesting smoke test: {kind} nested {n} deep in {where} (exit {result.returncode}):\n"
+            f"{result.stderr.strip()[-2000:]}"
+        )
+
+    depths = {}
+    probes = [(kind, "bzl") for kind in DEEP_NESTING_KINDS] + [("paren", "BUILD"), ("plus", "BUILD")]
+    for kind, where in probes:
+        if not accepted(kind, where, 1):
+            raise ReleaseError(f"deep nesting smoke test: {kind} nested 1 deep in {where} was rejected")
+        low, high = 1, DEEP_NESTING_MAX
+        if accepted(kind, where, high):
+            low = high
+        while high - low > 1:
+            middle = (low + high) // 2
+            if accepted(kind, where, middle):
+                low = middle
+            else:
+                high = middle
+        # The deepest accepted, loaded last (a binary search may end on a
+        # rejection).
+        if not accepted(kind, where, low):
+            raise ReleaseError(f"deep nesting smoke test: {kind} nested {low} deep in {where} was rejected")
+        depths[f"{kind} ({where})"] = low
+    print("deep nesting smoke test: " + ", ".join(f"{k} {v}" for k, v in depths.items()), file=sys.stderr, flush=True)
+    return depths
 
 
 def network_smoke_test(

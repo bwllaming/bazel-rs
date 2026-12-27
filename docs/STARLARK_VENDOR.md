@@ -147,19 +147,66 @@ chained `not`/`if`-`else`/`+`/`.method()`; parse, compile and evaluate
 together at 1,700 (`lambda`) to 4,500 levels. An unoptimized build spends
 five to eight times the stack per level.
 
-The vendored parser now counts how deep it is: its recursion (`depth`) and
-the nesting of the tree it builds (`nesting`: one per unary operator,
-operand of a chained binary operator, container, conditional and block,
-three per `lambda` or `def`, two per `.attr`/call/index suffix, after the
-passes' measured cost per level). Past `MAX_NESTING` (800; 150 in an
-unoptimized build) or five times that many frames it fails with an
-`ErrorKind::StackOverflow` error at the end of the current token, which is
-where Bazel's parser reports its StackOverflowError (Parser.java:1371-1390).
-The tree is never deeper than the limit, so no later pass is either. At the
-limit, a release build's parse, compile and evaluation use under half of an
-8 MiB thread (the main thread, the smallest that evaluates Starlark;
-loading workers have 16 MiB) and its parse under a quarter of the 4 MiB
-module-root warmers'.
+The vendored parser now bounds the height of the tree it builds, not only
+its own recursion. Levels are weighted after the passes' measured cost per
+level: one per unary operator, chained binary operator, container element,
+conditional, comprehension clause, tuple and block, three per `lambda` or
+`def`, two per `.attr`/call/index suffix. It keeps `nesting`, the level its
+fresh children start at, and `peak`, a high-water mark with the invariant
+**every node built so far lies no deeper than `peak`** — which is checked
+against `MAX_NESTING` (800; 100 in an unoptimized build) at every step, so
+no tree higher than the limit is ever completed:
+
+- a production starts with `peak` at `nesting` (its own scope) and on
+  return leaves the caller's `peak` at the higher of the two;
+- fresh children (a container's elements, a unary operand, a block, a
+  `lambda`'s or `def`'s body) are parsed `nest(w)` levels deeper;
+- a node over what the production already built — a chain's operator over
+  its left operand, a call or index over its function or object, a
+  conditional over its first branch — `open`s: its other children are
+  parsed `w` deeper, and on `close` everything built before it is counted
+  `w` deeper too (`peak = max(peak, built + w)`), as it now hangs below the
+  node; a node without children of its own over them (an `.attr`, a tuple,
+  a comprehension's clause, a statement) `cover`s them: `peak += w`.
+
+So the left side's height counts: a parenthesised chain under a chain
+(`((a + a…) + a…) + a…`), a call's or an attribute chain's, a conditional
+wrapping one, and a comprehension's `for` clauses — which the parser builds
+in loops, without recursing — reach the limit like a nesting does (the
+review of the first version found them: a thousand-term chain under a few
+parentheses crashed in compilation, a hundred thousand clauses in its
+recursion over them). Its recursion (`depth`) has a bound too, five times
+the limit. Past either it fails with an `ErrorKind::StackOverflow` error at
+the end of the current token, which is where Bazel's parser reports its
+StackOverflowError (Parser.java:1371-1390). Since no tree is higher than
+the limit, no later pass recurses deeper: validation, bazel-rs's own walkers
+(crate::guarded_globals's Finder, crate::bzlmod's `find_identifier`; the
+other passes use explicit stacks), compilation, evaluation, `Drop`.
+
+Measured at the limit, release build (`scripts/release.py`'s deep nesting
+smoke test, every release: each construct and the review's chains under
+chains at the deepest nesting the parser accepts, loaded by `query` on the
+main thread): parse, compile and evaluation pass on a 4 MiB main thread and
+overflow a 3 MiB one (800 nested lists), so they use under half of the 8
+MiB main thread, the smallest that evaluates Starlark; the parse alone
+passes on 2 MiB (the module-root warmers have 4 MiB). An unoptimized build
+spends five to eight times the stack per level: at its limit of 100 a
+parse and drop pass on 2 MiB, compilation and evaluation on 8 MiB (unit
+tests `left_operands_count_their_height`, per form, and
+`random_nestings_never_overflow`, 300 random nestings of every construct up
+to tens of thousands of tokens, each parsed and dropped on a 2 MiB thread,
+evaluated on an 8 MiB one, its height checked against the limit).
+
+Every thread bazel-rs starts that parses, compiles, evaluates or drops
+Starlark has at least 16 MiB (crate::bazel_syntax::STARLARK_STACK and
+`spawn_scoped`): the loading workers, the prepare and analysis pools, the
+`.bzl` helpers, the prefetch and speculation workers, aquery's threads (16
+MiB), the phase-1 evaluator (512 MiB); since the review also the snapshot
+hit's plan thread (a request's `map_each` functions load their `.bzl`
+files), the snapshot replay's repository rule threads, the action
+execution workers (a deferred command line calls its `map_each`) and the
+engine's and the planning's drop threads. The module-root warmers parse
+only (4 MiB); the main thread has the platform's 8 MiB.
 
 bazel-rs reports the error as Bazel does: `PATH:LINE:COLUMN: internal
 error: stack overflow in Starlark parser. Please report the bug and include
@@ -176,8 +223,10 @@ evaluator past a few thousand terms (`FATAL: bazel crashed due to an
 internal error`, exit 37), natively they fail at the limit like the rest.
 Genuine capture `tests/fixtures/deep_nesting` (28 rows, packages generated
 by capture.py and the test), `tests/deep_nesting.rs` (also the chains
-genuine crashes on, and nesting below the limit building); unit test
-`starlark_parser_stops_at_its_nesting_limit`. A file the parser rejects
+genuine crashes on and the review's trees failing cleanly, and nesting
+below the limit building); unit tests
+`starlark_parser_stops_at_its_nesting_limit` and the two above. A file the
+parser rejects
 for another error and that nests deeper than the port follows keeps
 native's message ([Syntax errors](#syntax-errors-b107)).
 

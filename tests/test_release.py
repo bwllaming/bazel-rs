@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -424,6 +425,35 @@ class TargetsTest(unittest.TestCase):
             self.assertIn("HOST_CONSTRAINTS", (scratch / "ws-network" / "BUILD.bazel").read_text())
             with self.assertRaisesRegex(release.ReleaseError, "detected 'aarch64 @platforms"):
                 release.network_smoke_test(runner, Path("/b/bazel-rs"), scratch, [], "x86_64")
+
+    def test_deep_nesting_smoke_finds_the_deepest_accepted(self):
+        # A fake binary whose parser accepts an expression of up to 1000
+        # characters and crashes, when `crash`, above 600.
+        def fake(crash):
+            def runner(argv, *, cwd, env, check):
+                self.assertFalse(check)
+                self.assertIn("--experimental-builtin-modules=false", argv)
+                text = (Path(cwd) / "deep.bzl").read_text() + (Path(cwd) / "BUILD.bazel").read_text()
+                expression = re.search(r"^X = (.*)$", text, re.M).group(1)
+                if crash and 600 < len(expression) <= 1000:
+                    return Result(-6, "", "thread 'main' has overflowed its stack\n")
+                if len(expression) <= 1000:
+                    return Result(0, "//:x\n")
+                return Result(7, "", f"ERROR: deep.bzl:5:1: {release.DEEP_NESTING_REJECTED}. Please report\n")
+
+            return runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            depths = release.deep_nesting_smoke_test(fake(False), Path("/b/bazel-rs"), Path(tmp))
+            # (n parentheses: 2n + 1 characters; n operands: 4n - 3; n
+            # lambdas: 8n + 1.)
+            self.assertEqual(depths["paren (bzl)"], 499)
+            self.assertEqual(depths["paren (BUILD)"], 499)
+            self.assertEqual(depths["plus (bzl)"], 250)
+            self.assertEqual(depths["lambda (bzl)"], 124)
+            self.assertEqual(len(depths), len(release.DEEP_NESTING_KINDS) + 2)
+            with self.assertRaisesRegex(release.ReleaseError, "paren nested [0-9]+ deep in bzl \\(exit -6\\)"):
+                release.deep_nesting_smoke_test(fake(True), Path("/b/bazel-rs"), Path(tmp))
 
     def test_default_temp_root(self):
         with tempfile.TemporaryDirectory() as tmp:

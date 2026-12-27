@@ -270,7 +270,9 @@ fn attempt_keeping(
     // recoverable work, crate::internal_error).
     let parallel = crate::internal_error::recoverable_asserted(|| {
         std::thread::scope(|scope| {
-            let plan = scope.spawn(|| {
+            // (Starlark: the request's `map_each` functions load their
+            // `.bzl` files, crate::snapshot::mapper.)
+            let plan = crate::bazel_syntax::spawn_scoped(scope, || {
                 crate::internal_error::recoverable_resumed(|| {
                     let started = Instant::now();
                     // The plan is inflated section by section as it decodes
