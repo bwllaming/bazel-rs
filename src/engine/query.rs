@@ -402,7 +402,9 @@ fn classify(error: String) -> Lookup {
     let last = crate::failure_console::events(&error)
         .last()
         .map_or("", |event| crate::failure_console::printed(event));
-    if last.starts_with("no such package '")
+    if error.starts_with("no such package '")
+        || error.starts_with("no such target '")
+        || last.starts_with("no such package '")
         || last.starts_with("no such target '")
         || last.starts_with("error loading package '")
     {
@@ -412,12 +414,17 @@ fn classify(error: String) -> Lookup {
     }
 }
 
-/// A package's error as Package.java's `package contains errors: PKG:
-/// MESSAGE` names it: a BUILD file's first syntax error (B107,
+/// Package `id`'s error as Package.java's `package contains errors: PKG:
+/// MESSAGE` names it: its BUILD file's first syntax error (B107,
 /// crate::bazel_syntax), else the error itself.
-fn package_error_text(error: &str) -> String {
-    crate::bazel_syntax::build_report(error)
-        .map_or_else(|| error.to_owned(), |report| report.first_message)
+fn package_error_text(id: &PackageId, error: &str) -> String {
+    build_report(id, error).map_or_else(|| error.to_owned(), |report| report.first_message)
+}
+
+/// Package `id`'s BUILD file syntax errors, when `error` reports them.
+fn build_report(id: &PackageId, error: &str) -> Option<crate::bazel_syntax::BuildReport> {
+    let display = package_display(id);
+    crate::bazel_syntax::build_report(error, |package| package == display)
 }
 
 /// An insertion-ordered set of labels (Java's LinkedHashSet results).
@@ -1668,7 +1675,7 @@ impl Env<'_> {
                         if let Some(error) = self.engine.packages_in_error.get(&id)
                             && reported.insert(id.clone())
                         {
-                            let error = package_error_text(error);
+                            let error = package_error_text(&id, error);
                             self.error_event(format!(
                                 "package contains errors: {}: {error}",
                                 package_display(&id)
@@ -1703,8 +1710,8 @@ impl Env<'_> {
                         .collect();
                     empty.sort();
                     for (id, error) in empty {
-                        if crate::bazel_syntax::build_report(&error).is_some() {
-                            let error = package_error_text(&error);
+                        if let Some(report) = build_report(&id, &error) {
+                            let error = report.first_message;
                             self.error_event(format!(
                                 "package contains errors: {}: {error}",
                                 package_display(&id)

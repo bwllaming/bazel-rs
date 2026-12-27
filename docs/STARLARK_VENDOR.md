@@ -94,7 +94,24 @@ a file the vendored parser rejected (a file it accepts never pays for it):
 Not ported (declared): name resolution (`name 'x' is not defined`, its
 spelling suggestions: it needs the predeclared environment) and `cannot
 assign to 'EXPR'`. When the port finds no error in a rejected file,
-starlark-rust's message stands.
+starlark-rust's message stands; so it does for a file nested deeper than
+the port follows (`MAX_DEPTH`, 500 recursive productions — `parse_test`,
+`parse_test_prec`, `parse_primary`, `parse_type_argument`, `parse_suite`
+—, about 0.5 MiB of stack in a debug build, a quarter of the smallest
+thread's that runs it): Bazel has no limit, its parser runs until the JVM
+stack overflows and reports the StackOverflowError as an internal error
+with a Java trace (Parser.java:1371-1390), which the port does not
+imitate. The port's other loops (the lexer, lists, dicts, calls,
+comprehensions, suites) recurse only through those productions
+(`deep_nesting_falls_back_to_native`, `deep_nesting_keeps_natives_message`).
+The file's line starts are computed once (doc comment blocks cost the
+same each: `doc_comment_blocks_are_linear`).
+
+A message carries the file's Latin-1 chars, which genuine writes as
+ISO-8859-1 bytes (blaze.cc): a UTF-8 sequence of the file prints as itself
+(`syntax error at '"été"'`). A byte that belongs to no sequence there
+(`invalid character: 'Ã'` for the first byte of `é`) genuine writes raw;
+native prints U+FFFD in its place (declared: an error text is a `String`).
 
 What follows the errors is Bazel's: a BUILD file that does not compile
 makes its package one with errors and without targets (`no such target
@@ -109,9 +126,10 @@ warning, exit 3). The build events carry the pattern's own message (the
 Pattern's abort description, BuildFinished's failure detail: `package_loading`
 TARGET_MISSING / IMPORT_STARLARK_FILE_ERROR, `target_patterns`
 PACKAGE_NOT_FOUND for a wildcard), never the file's errors before it.
-Genuine capture `tests/fixtures/syntax_errors` (50 rows: `build`, with its
+Genuine capture `tests/fixtures/syntax_errors` (56 rows: `build`, with its
 build events, and `query` of a BUILD-file and a `.bzl` error of each kind,
-patterns, `--keep_going`), `tests/syntax_errors.rs` (declared besides: a
+non-ASCII text, patterns, `--keep_going`; a byte that is no UTF-8 is read
+as U+FFFD on both sides), `tests/syntax_errors.rs` (declared besides: a
 `--keep_going` pattern failure's Pattern, expanded natively, docs/BEP.md);
 tests/fatal_console.rs now compares its syntax rows in full; the port's own unit
 test `errors_match_genuine` holds 44 sources with the errors genuine

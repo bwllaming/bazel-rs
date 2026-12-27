@@ -41,5 +41,61 @@ const MODES: &[(&str, Mode)] = &[
 
 #[test]
 fn syntax_errors_print_like_genuine() {
-    replay_receipt("syntax-errors-", 50, MODES);
+    replay_receipt("syntax-errors-", 56, MODES);
+}
+
+/// Input nested deeper than the port follows (review S1): Bazel would
+/// report its parser's StackOverflowError (an internal error), the port
+/// reports nothing, so native's message stands — exit 1, no crash. Each
+/// file fails native's parser on its first line, so the port reads the
+/// rest (crate::bazel_syntax::MAX_DEPTH).
+#[test]
+fn deep_nesting_keeps_natives_message() {
+    let scratch = Scratch(
+        tempfile::Builder::new()
+            .prefix("syntax-deep-")
+            .tempdir_in(crate::test_temp::root())
+            .unwrap(),
+    );
+    let registry = builtin_registry_flag();
+    let chain = |prefix: &str| format!("z = 1 2\nx = {}1\n", prefix.repeat(50_000));
+    for (name, build) in [
+        ("not", chain("not ")),
+        ("if_else", chain("1 if 1 else ")),
+        ("lambda", chain("lambda: ")),
+        ("list", chain("[")),
+        ("paren", chain("(")),
+        ("type", format!("type X = a{}\n", "[".repeat(100_000))),
+    ] {
+        let ws = scratch.0.path().join(name);
+        fs::create_dir_all(ws.join("p")).unwrap();
+        fs::write(ws.join("MODULE.bazel"), "").unwrap();
+        fs::write(ws.join("p/BUILD"), build).unwrap();
+        let cache = scratch.0.path().join("cache").join(name);
+        let output = Command::new(env!("CARGO_BIN_EXE_bazel-rs"))
+            .args([
+                "--ignore_all_rc_files".to_owned(),
+                format!("--cache-dir={}", cache.display()),
+                "build".to_owned(),
+                "--experimental-builtin-modules".to_owned(),
+                registry.clone(),
+                "--curses=no".to_owned(),
+                "//p:x".to_owned(),
+            ])
+            .current_dir(&ws)
+            .env("PATH", "/usr/bin:/bin")
+            .seeded_archives()
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert!(
+            stderr.contains("ERROR: error: Parse error: "),
+            "{name}: native's message: {stderr}"
+        );
+        assert!(
+            !stderr.contains("syntax error at"),
+            "{name}: no port message: {stderr}"
+        );
+    }
 }

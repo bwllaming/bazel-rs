@@ -2341,15 +2341,18 @@ impl<'a> Loader<'a> {
             enable_load_reexport: false,
             ..Dialect::Standard
         };
+        let latin1 = self.provenance_capture;
         let ast = AstModule::parse(&label.to_string(), source, &dialect).map_err(|e| {
             // Bazel's errors for the module and BzlCompileFunction's
             // `compilation of module 'PATH' failed` (B107, crate::bazel_syntax),
-            // else native's message.
-            let source = crate::host_os::latin1_text(
-                e.span()
-                    .map(|span| span.file.source().as_bytes())
-                    .unwrap_or_default(),
-            );
+            // else native's message. (The parsed source is already the
+            // file's Latin-1 chars under provenance capture.)
+            let parsed = e.span().map_or("", |span| span.file.source());
+            let source = if latin1 {
+                parsed.to_owned()
+            } else {
+                crate::host_os::latin1_text(parsed.as_bytes())
+            };
             match crate::bazel_syntax::report(
                 &path.display().to_string(),
                 &source,
@@ -4189,6 +4192,20 @@ lambda_mapper = lambda value: value
                 "\ncompilation of module 'bad.bzl' failed",
             );
         }
+        // Columns count the file's Latin-1 chars (`é`: two), whether the
+        // load captures provenance (a definition's, whose source is
+        // already those chars) or not (review NIT 3).
+        temp.file("bad.bzl", "x = '\u{e9}' 2\n");
+        temp.error(
+            "load(':bad.bzl', 'x')",
+            "bad.bzl:1:10: syntax error at '2': expected newline",
+        );
+        temp.file("MODULE.bazel", "module(name='main')\n");
+        let error = temp.definition("//:bad.bzl", "x").err().unwrap();
+        assert!(
+            error.contains("bad.bzl:1:10: syntax error at '2': expected newline"),
+            "{error}"
+        );
         temp.file("bad.bzl", "x = 1 // 0\n");
         temp.error("load(':bad.bzl', 'x')", "cannot evaluate //:bad.bzl");
         temp.file("bad.bzl", "x = unknown_name\n");

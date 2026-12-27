@@ -2423,20 +2423,48 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     // An early failure (B106): the failed pattern's loading failure with its
     // message, the requested targets' analysis failure.
     let pattern_id = id::pattern(&state.header.patterns).encode();
+    // The ids the arms below look for, encoded once (a `test //...` of many
+    // targets aborts many events).
+    let early_failed: HashSet<Vec<u8>> = state.early.as_ref().map_or_else(HashSet::new, |early| {
+        early
+            .failed
+            .iter()
+            .map(|label| id::target_configured(label).encode())
+            .collect()
+    });
+    let (planned_completions, analysis_failed): (HashSet<Vec<u8>>, HashSet<Vec<u8>>) = state
+        .planned
+        .as_ref()
+        .map_or_else(Default::default, |planned| {
+            let completions = planned
+                .plan
+                .targets
+                .iter()
+                .map(|target| {
+                    let configuration = planned
+                        .plan
+                        .configurations
+                        .get(target.configuration)
+                        .map_or("none", |configuration| configuration.id.as_str());
+                    id::target_completed(&target.label, configuration).encode()
+                })
+                .collect();
+            let analysis_failed = planned
+                .analysis_failed
+                .iter()
+                .map(|label| id::target_configured(label).encode())
+                .collect();
+            (completions, analysis_failed)
+        });
     for aborted in pending_ids {
         let mut payload = Msg::new();
-        let early_target = |early: &EarlyFailure| {
-            early
-                .failed
-                .iter()
-                .any(|label| id::target_configured(label).encode() == aborted.encode())
-        };
+        let key = aborted.encode();
         match &state.early {
             Some(EarlyFailure {
                 kind: EarlyKind::Loading { reported, .. },
                 pattern_description,
                 ..
-            }) if aborted.encode() == pattern_id => {
+            }) if key == pattern_id => {
                 if *reported {
                     payload = payload.enumeration(1, "reason", (5, "LOADING_FAILURE"));
                     if let Some(description) = pattern_description {
@@ -2444,7 +2472,7 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
                     }
                 }
             }
-            Some(early) if early_target(early) => match early.kind {
+            Some(early) if early_failed.contains(&key) => match early.kind {
                 EarlyKind::Analysis => {
                     payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
                 }
@@ -2460,47 +2488,20 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             Some(EarlyFailure {
                 kind: EarlyKind::Analysis,
                 ..
-            }) if state.planned.as_ref().is_some_and(|planned| {
-                planned.plan.targets.iter().any(|target| {
-                    let configuration = planned
-                        .plan
-                        .configurations
-                        .get(target.configuration)
-                        .map_or("none", |configuration| configuration.id.as_str());
-                    id::target_completed(&target.label, configuration).encode() == aborted.encode()
-                })
-            }) =>
-            {
+            }) if planned_completions.contains(&key) => {
                 if state.header.command == "build" {
                     payload = payload.enumeration(1, "reason", (10, "INCOMPLETE"));
                 }
             }
             // A requested target whose analysis failed under --keep_going
             // (AnalysisFailureEvent: ANALYSIS_FAILURE, genuine 9.3.1).
-            _ if state.planned.as_ref().is_some_and(|planned| {
-                planned
-                    .analysis_failed
-                    .iter()
-                    .any(|label| id::target_configured(label).encode() == aborted.encode())
-            }) =>
-            {
+            _ if analysis_failed.contains(&key) => {
                 payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
             }
             // A test a failure kept from completing: `test` aborts its
             // TargetComplete without a reason (B108, genuine
             // tests/fixtures/test_dep_failure; `build` says INCOMPLETE).
-            _ if state.header.command == "test"
-                && state.planned.as_ref().is_some_and(|planned| {
-                    planned.plan.targets.iter().any(|target| {
-                        let configuration = planned
-                            .plan
-                            .configurations
-                            .get(target.configuration)
-                            .map_or("none", |configuration| configuration.id.as_str());
-                        id::target_completed(&target.label, configuration).encode()
-                            == aborted.encode()
-                    })
-                }) => {}
+            _ if state.header.command == "test" && planned_completions.contains(&key) => {}
             _ => payload = payload.enumeration(1, "reason", reason),
         }
         state

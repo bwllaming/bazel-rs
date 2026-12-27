@@ -1,0 +1,8 @@
+# A non-ASCII string where an operator was expected.
+X = 1 "été"
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

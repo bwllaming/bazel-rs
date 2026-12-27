@@ -1,0 +1,9 @@
+# A non-ASCII character outside a string (Bazel lexes the bytes of é as
+# two Latin-1 characters).
+X = é
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "touch $@",
+)

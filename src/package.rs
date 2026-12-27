@@ -3178,25 +3178,19 @@ fn build_syntax_failure(
     partial: &mut Option<Package>,
 ) -> Option<String> {
     // Bazel lexes the Latin-1 chars of the file's bytes (columns count them).
-    let source = &crate::host_os::latin1_text(source.as_bytes());
-    let events =
-        crate::bazel_syntax::report(filename, source, crate::bazel_syntax::FileKind::Build)?;
-    let first_message = crate::bazel_syntax::errors(source, crate::bazel_syntax::FileKind::Build)
-        .first()
-        .map(|error| error.message.clone())
-        .unwrap_or_default();
-    crate::bazel_syntax::record_build_report(
-        &events,
-        crate::bazel_syntax::BuildReport {
-            package: if package.repository.is_empty() {
-                package.package.to_string()
-            } else {
-                format!("@@{}//{}", package.repository, package.package)
-            },
-            build_file: filename.to_owned(),
-            first_message,
+    let source = crate::host_os::latin1_text(source.as_bytes());
+    let errors = crate::bazel_syntax::errors(&source, crate::bazel_syntax::FileKind::Build);
+    let events = crate::bazel_syntax::render(filename, &errors)?;
+    crate::bazel_syntax::record_build_report(crate::bazel_syntax::BuildReport {
+        package: if package.repository.is_empty() {
+            package.package.to_string()
+        } else {
+            format!("@@{}//{}", package.repository, package.package)
         },
-    );
+        build_file: filename.to_owned(),
+        first_message: errors[0].message.clone(),
+        events: events.clone(),
+    });
     *partial = Some(Package {
         rules: BTreeMap::new(),
         exports: BTreeMap::new(),

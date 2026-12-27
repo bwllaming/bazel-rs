@@ -26,11 +26,16 @@ pub fn events(error: &str) -> Vec<&str> {
     let mut events = Vec::new();
     let mut start = 0;
     let mut offset = 0;
+    // The previous line was a located event or a loading message after one.
+    let mut anchored = false;
     for line in error.split_inclusive('\n') {
-        if offset > start && (starts_event(line) || starts_loading_message(line)) {
+        let located = starts_event(line);
+        let loading = starts_loading_message(line) && (anchored || offset == 0);
+        if offset > start && (located || loading) {
             events.push(&error[start..offset - 1]);
             start = offset;
         }
+        anchored = located || loading;
         offset += line.len();
     }
     events.push(&error[start..]);
@@ -40,7 +45,9 @@ pub fn events(error: &str) -> Vec<&str> {
 /// Whether `line` starts a loading failure's own message after a package's
 /// events (B107: a BUILD file's syntax errors, then the pattern's `no such
 /// target '…'`, `package contains errors: …`, `Error evaluating '…'` or
-/// `error loading package '…'`): unlocated, but its own event.
+/// `error loading package '…'`): unlocated, but its own event when the
+/// line before it is a located event or another such message ([`events`];
+/// never inside an event's text, a fail() message's lines).
 fn starts_loading_message(line: &str) -> bool {
     [
         "no such target '",
@@ -429,6 +436,38 @@ mod tests {
         assert_eq!(
             events("a\n\n/w/BUILD:1:2: b"),
             vec!["a\n", "/w/BUILD:1:2: b"]
+        );
+    }
+
+    #[test]
+    fn loading_messages_split_only_after_events() {
+        // A BUILD file's syntax errors, then the pattern's own messages
+        // (B107): each its own event.
+        let wildcard = "/w/p/BUILD:4:5: syntax error at 'outs': expected ,\n\
+            package contains errors: p\n\
+            package contains errors: p: syntax error at 'outs': expected ,\n\
+            Error evaluating '//p/...': error loading package 'p': Package 'p' contains errors";
+        assert_eq!(events(wildcard).len(), 4);
+        let target = "/w/p/BUILD:4:5: syntax error at 'outs': expected ,\n\
+            no such target '//p:x': target 'x' not declared in package 'p' defined by /w/p/BUILD";
+        assert_eq!(events(target).len(), 2);
+        // A fail() message's lines are the message's (oracle review: the
+        // text after the traceback's `error: fail: boom` is the user's).
+        let fail = "Traceback (most recent call last):\n  \
+            * /w/p/BUILD:2, in <module>\n      \
+            fail(\"boom\\nno such target '//q:y': whatever\")\n\
+            error: fail: boom\n\
+            no such target '//q:y': whatever\n \
+            --> /w/p/BUILD:2:1";
+        assert_eq!(events(fail), vec![fail]);
+        assert_eq!(
+            events("error: x\nerror loading package 'p': y\nno such target '//p:x': z"),
+            vec!["error: x\nerror loading package 'p': y\nno such target '//p:x': z"]
+        );
+        // A loading message first anchors the next one.
+        assert_eq!(
+            events("error loading package 'p': y\nno such target '//p:x': z").len(),
+            2
         );
     }
 
