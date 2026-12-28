@@ -10,7 +10,11 @@ The passing tests depend on a genrule that sleeps 3 s: without
 `--keep_going` the failure comes first and they never run. B111: `fast1`
 and `fast2` (two shards) have no such dependency, so they finish building
 before the failure stops the build and are skipped after a successful
-TargetComplete (also with `--runs_per_test=2`).
+TargetComplete (also with `--runs_per_test=2`). That order is fixed, not
+timed (b115): the failing genrule starts only once both are built (it
+depends on `:fast_built`, an action with their executables, runfiles
+trees and the trees' MANIFESTs as inputs), and both tests take 5 s, so
+they are still running when the failure comes tens of milliseconds later.
 
 Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` and a build event JSON file; a row records the exit code,

@@ -7,7 +7,11 @@
 //! stopped abort their TargetComplete (`test`: without a reason). Pinned by
 //! a genuine capture (tests/fixtures/test_dep_failure: capture.py,
 //! reference_receipt.json), replayed row by row
-//! (tests/support/genuine_replay.rs).
+//! (tests/support/genuine_replay.rs). B111's rows (`test_built*`) are
+//! ordered by the fixture's dependencies, not by timing: the failing
+//! genrule waits for `fast1`'s and `fast2`'s executables and runfiles trees
+//! (`:fast_built`), and those tests run for 5 s (b115: natively the failure
+//! once came before `fast2`'s runfiles tree was dispatched).
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;

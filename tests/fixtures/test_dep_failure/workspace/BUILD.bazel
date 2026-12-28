@@ -1,15 +1,31 @@
-load(":defs.bzl", "runfiles_lib", "script_test")
+load(":defs.bzl", "built", "runfiles_lib", "script_test")
 
 # B108: tests whose dependency fails to build (an action that exits 1).
+# It starts once `fast1` and `fast2` are built (their executables and
+# runfiles trees, `:fast_built`), so that those two always finish building
+# before the failure stops the build (B111), in genuine's and native's runs
+# alike, whatever the load (b115: the race left them unbuilt at times).
 genrule(
     name = "bad",
+    testonly = True,
+    srcs = [":fast_built"],
     outs = ["bad.txt"],
     cmd = "echo the dependency failed >&2; exit 1",
+)
+
+built(
+    name = "fast_built",
+    testonly = True,
+    deps = [
+        ":fast1",
+        ":fast2",
+    ],
 )
 
 # A dependency of a dependency.
 genrule(
     name = "mid",
+    testonly = True,
     srcs = [":bad"],
     outs = ["mid.txt"],
     cmd = "cp $< $@",
@@ -18,6 +34,7 @@ genrule(
 # A runfiles-only dependency (its files are no file to build of the test).
 runfiles_lib(
     name = "lib",
+    testonly = True,
     srcs = [":bad"],
 )
 
@@ -64,16 +81,19 @@ script_test(
     data = [":slow"],
 )
 
-# Tests that finish building before the failure stops the build: they are
-# skipped (NO STATUS) after a successful TargetComplete, and their test
-# events are aborted (B111).
+# Tests that finish building before the failure stops the build (`:bad`
+# waits for them) and are still running when it does (they take 5 s, the
+# failure tens of milliseconds): they are skipped (NO STATUS) after a
+# successful TargetComplete, and their test events are aborted (B111).
 script_test(
     name = "fast1",
+    sleep = 5,
 )
 
 script_test(
     name = "fast2",
     shard_count = 2,
+    sleep = 5,
 )
 
 # A test --test_tag_filters excludes: built, never tested (B111: no test
