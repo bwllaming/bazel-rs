@@ -180,6 +180,7 @@ tests/fixtures/py_singleton_depset_edges/workspace
 tests/fixtures/query_language/aspects
 tests/fixtures/query_language/ws
 tests/fixtures/query_outputs/ws
+tests/fixtures/readonly_tree_outputs/workspace
 tests/fixtures/realpath_siblings/workspace
 tests/fixtures/registry_failure_exit_codes/workspace
 tests/fixtures/registry_lockfile/workspace

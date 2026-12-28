@@ -88,12 +88,22 @@ fn cache_of(work: &Path) -> Option<&Path> {
 /// Remove the directory `path`, a subtree of an execution root below the
 /// cache's work directory `work` (`<cache>/work`) that no action uses any
 /// more: renamed into the trash and removed in the background while the
-/// trash is active, else (or when it cannot be moved: a read-only
-/// directory, whose `..` a rename must rewrite) at once.
+/// trash is active, else (or when it cannot be moved) at once. A directory
+/// without write permission (a sandboxed spawn's read-only tree input
+/// without files, B105; a directory a process left read-only), whose `..`
+/// a rename must rewrite, is made writable for its owner first, never
+/// through a link (B112).
 pub(super) fn delete_tree(path: &Path, work: &Path) -> io::Result<()> {
     if let Some(cache) = cache_of(work).filter(|cache| active(cache)) {
         let moved = trash_path(work);
-        if fs::rename(path, &moved).is_ok() {
+        let renamed = fs::rename(path, &moved).or_else(|error| {
+            if error.kind() != io::ErrorKind::PermissionDenied {
+                return Err(error);
+            }
+            owner_writable_directory(path)?;
+            fs::rename(path, &moved)
+        });
+        if renamed.is_ok() {
             COUNTS[0].fetch_add(1, Ordering::Relaxed);
             if !enqueue(cache, moved.clone()) {
                 return remove_directory(&moved);

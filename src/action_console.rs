@@ -510,32 +510,59 @@ fn report_failure_with(
     error
 }
 
-/// SkyframeActionExecutor.checkOutputs: `LOCATION: output 'P' was not
-/// created` per missing output (reportMissingOutputFile, a genrule's
-/// explained; reportOutputTreeArtifactErrors for a tree), then the
-/// failure `not all outputs were created or valid` (the output was
-/// already dumped).
+/// An output SkyframeActionExecutor.checkOutputs rejects ([`missing_outputs`]).
+pub enum OutputProblem<'a> {
+    /// Not created (`tree`: a tree artifact).
+    Missing {
+        path: &'a std::path::Path,
+        tree: bool,
+    },
+    /// Created but invalid: the message of its error, e.g.
+    /// reportOutputTreeArtifactErrors' `error while validating output tree
+    /// artifact P: …`.
+    Invalid(String),
+}
+
+/// SkyframeActionExecutor.checkOutputs: per rejected output in output
+/// order `LOCATION: output 'P' was not created` (reportMissingOutputFile, a
+/// genrule's explained; reportOutputTreeArtifactErrors for a tree) or its
+/// validation error, then the failure `not all outputs were created or
+/// valid` (the output was already dumped).
 pub fn missing_outputs(
     action: &Action,
-    missing: &[(&std::path::PathBuf, bool)],
+    problems: &[OutputProblem<'_>],
     runner: Option<&str>,
 ) -> String {
     let keep_going = KEEP_GOING.load(Ordering::Relaxed);
     let location = location_prefix(&Owner::of(action));
     let genrule = action.extra.mnemonic == "Genrule";
-    if keep_going || !ABORTING.load(Ordering::Relaxed) {
-        for (path, tree) in missing {
-            let pretty = root_relative(path);
-            let message = if *tree {
-                format!("output tree artifact {pretty} was not created")
-            } else if genrule {
-                format!(
-                    "declared output '{pretty}' was not created by genrule. This is probably because the genrule actually didn't create this output, or because the output was a directory and the genrule was run remotely (note that only the contents of declared file outputs are copied from genrules run remotely)"
-                )
-            } else {
-                format!("output '{pretty}' was not created")
-            };
-            crate::ui::event_with_output(&format!("ERROR: {location}{message}"), b"", b"", false);
+    let printing = keep_going || !ABORTING.load(Ordering::Relaxed);
+    for problem in problems {
+        let message = match problem {
+            OutputProblem::Missing { path, tree } => {
+                let pretty = root_relative(path);
+                if *tree {
+                    format!("output tree artifact {pretty} was not created")
+                } else if genrule {
+                    format!(
+                        "declared output '{pretty}' was not created by genrule. This is probably because the genrule actually didn't create this output, or because the output was a directory and the genrule was run remotely (note that only the contents of declared file outputs are copied from genrules run remotely)"
+                    )
+                } else {
+                    format!("output '{pretty}' was not created")
+                }
+            }
+            OutputProblem::Invalid(message) => message.clone(),
+        };
+        let event = format!("ERROR: {location}{message}");
+        // (What would have been printed, also once aborting.)
+        #[cfg(test)]
+        PROBLEMS.with(|problems| {
+            if let Some(problems) = problems.borrow_mut().as_mut() {
+                problems.push(event.clone());
+            }
+        });
+        if printing {
+            crate::ui::event_with_output(&event, b"", b"", false);
         }
     }
     // The spawn itself succeeded: it counts under its runner
@@ -546,6 +573,45 @@ pub fn missing_outputs(
         Logs::none(),
         runner,
     )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The output problems [`missing_outputs`] reported on this thread
+    /// while [`capture_problems`] runs (printed or, once aborting, not).
+    static PROBLEMS: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `run`'s result and the output problems reported on this thread
+/// meanwhile (`ERROR: ` lines, [`missing_outputs`]).
+#[cfg(test)]
+pub(crate) fn capture_problems<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    PROBLEMS.with(|problems| *problems.borrow_mut() = Some(Vec::new()));
+    let result = run();
+    let printed = PROBLEMS.with(|problems| problems.borrow_mut().take().unwrap_or_default());
+    (result, printed)
+}
+
+/// An action whose outputs could not be published (B112): reported like
+/// any failed action, never on native's fatal path. A sandboxed spawn's as
+/// AbstractSandboxSpawnRunner.runSpawn reports outputs it cannot move out
+/// of the sandbox (`Could not copy outputs from sandbox: …`, an
+/// EnvironmentalExecException: exit code 36); any other's with the native
+/// publication error (genuine leaves a standalone spawn's outputs where
+/// they are). Publication makes the directories an action left read-only
+/// writable first, so this takes an I/O failure of the cache's filesystem.
+pub fn unpublished_outputs(action: &Action, error: &str, sandboxed: bool) -> String {
+    if sandboxed {
+        crate::sandbox::note_setup_failure();
+        report_failure(
+            action,
+            &format!("Could not copy outputs from sandbox: {error}"),
+            Logs::none(),
+        )
+    } else {
+        report_failure(action, error, Logs::none())
+    }
 }
 
 fn location_prefix(owner: &Owner) -> String {

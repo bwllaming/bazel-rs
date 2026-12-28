@@ -3053,6 +3053,23 @@ fn walk_tree(root: &Path, cache: Option<&Path>, mode: TreeRead<'_>) -> Result<Wa
     let root_metadata = real_directory(root, cache)?;
     let owned = owned_by(cache, root);
     let normalize = matches!(mode, TreeRead::Output(_));
+    // An output tree's directories that no link led to, before each is
+    // listed: those the action left without an owner permission get it
+    // (B112). Genuine makes each entry OUTPUT_MODE before it lists a
+    // directory (TreeArtifactValue.Visitor.visit, the visitor's
+    // setPathPermissions), so a read-only or unreadable directory is
+    // walked and published; natively the directories stay writable until
+    // publication seals them ([`publish_tree`]: its root must move into the
+    // cache, its files may be replaced by store inodes, a hardlinked file
+    // gets an inode of its own here, [`unshare_output`]).
+    let accessible = |path: &Path, metadata: &fs::Metadata| -> Result<(), String> {
+        if normalize {
+            owner_writable_if_needed(path, metadata)
+                .map_err(|e| io_error("cannot set permissions", path, e))?;
+        }
+        Ok(())
+    };
+    accessible(root, &root_metadata)?;
     // A validation failure names the tree like Bazel's
     // reportOutputTreeArtifactErrors (SkyframeActionExecutor.java:1554-1567).
     let invalid = |message: String| match mode {
@@ -3151,6 +3168,9 @@ fn walk_tree(root: &Path, cache: Option<&Path>, mode: TreeRead<'_>) -> Result<Wa
                     let directory = identity(&metadata);
                     if ancestors.contains(&directory) {
                         return Err(too_many_links(&path));
+                    }
+                    if !linked {
+                        accessible(&path, &metadata)?;
                     }
                     let mut inner = ancestors.clone();
                     inner.push(directory);
@@ -5632,7 +5652,16 @@ fn unshare_output(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("invalid output path {}", path.display()))?;
     let copy = temporary(parent, "unshare");
-    fs::copy(path, &copy).map_err(|e| io_error("cannot copy output", path, e))?;
+    let copied = fs::copy(path, &copy).or_else(|error| {
+        // A directory the action left read-only (B112): writable for its
+        // owner first (sealed with its tree, if it is one, at publication).
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        owner_writable_directory(parent)?;
+        fs::copy(path, &copy)
+    });
+    copied.map_err(|e| io_error("cannot copy output", path, e))?;
     fs::rename(&copy, path).map_err(|e| {
         let _ = fs::remove_file(&copy);
         io_error("cannot replace output", path, e)
@@ -5642,6 +5671,63 @@ fn unshare_output(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .map_err(|e| io_error("cannot set permissions", path, e))
+}
+
+/// Give the directory at `path` its owner's read, write and search
+/// permission where it lacks any (B112, docs/HARDLINK_STAGING.md "Read-only
+/// output directories"): an action can leave a directory of its outputs
+/// read-only (`chmod 555 "$1"`, `chmod -R 555`, a `cp -R` of a read-only
+/// tree input), and a directory without write permission can neither move
+/// to another parent (rename(2) rewrites its `..` entry) nor have entries
+/// created, replaced or removed in it; one without read or search
+/// permission cannot be listed or walked. Never through a link at `path`:
+/// the directory is opened `O_NOFOLLOW` and changed through its descriptor;
+/// one its owner cannot open (no read permission) is changed by path after
+/// an `lstat` found a directory there. Anything but a directory (a link, a
+/// file, nothing) is left alone.
+fn owner_writable_directory(path: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, Mode, OFlags, fchmod, fstat, openat};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = crate::fd_budget::retry(|| {
+        openat(CWD, path, flags, Mode::empty()).map_err(io::Error::from)
+    });
+    match opened {
+        Ok(directory) => {
+            let mode = crate::platform::stat_mode(&fstat(&directory)?);
+            if mode & 0o700 != 0o700 {
+                fchmod(&directory, mode_of(mode | 0o700))?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let metadata = fs::symlink_metadata(path)?;
+            let mode = metadata.permissions().mode();
+            if metadata.is_dir() && mode & 0o700 != 0o700 {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
+            }
+            Ok(())
+        }
+        // A link (ELOOP), anything but a directory (ENOTDIR) or nothing.
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR]
+                    .iter()
+                    .any(|errno| error.raw_os_error() == Some(errno.raw_os_error())) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// [`owner_writable_directory`] where an `lstat` of `path` gave `metadata`:
+/// nothing to do for a link, a file, or a directory with every owner bit.
+fn owner_writable_if_needed(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if metadata.is_dir() && metadata.permissions().mode() & 0o700 != 0o700 {
+        owner_writable_directory(path)
+    } else {
+        Ok(())
+    }
 }
 
 fn write_file(path: &Path, bytes: &[u8], executable: u32) -> Result<(), String> {
@@ -8417,7 +8503,9 @@ fn publish_file(cas: &Path, root: &Path, source: &Path, target: &Path) -> Result
 /// Publish an execution-root tree output, read by [`read_tree`]
 /// ([`TreeRead::Output`]) while its execution root was intact, as `target`
 /// by renaming it, then replace each file by its store blob's inode and make
-/// directories read-only deepest first, the root TREE_ROOT_MODE. A symlink
+/// directories read-only deepest first, the root TREE_ROOT_MODE (whatever
+/// modes the action left them in: the walk made every directory writable
+/// for its owner, B112). A symlink
 /// in the tree is replaced by what it resolved to ([`materialize_links`]):
 /// genuine keeps the links in its one output tree, where a relative link
 /// resolves as it did in the execution root, but a native output lives in
@@ -8437,7 +8525,19 @@ fn publish_tree(
     if let Some(parent) = target.parent() {
         ensure_directory(parent)?;
     }
-    fs::rename(source, target).map_err(|e| io_error("cannot publish tree", target, e))?;
+    // A root without write permission cannot move to another parent
+    // (rename(2) rewrites its `..`; B112): the walk made it writable for
+    // its owner ([`walk_tree`]); should anything have taken that away
+    // since, it is made so again (never through a link) and the rename
+    // retried. Sealed below.
+    let renamed = fs::rename(source, target).or_else(|error| {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        owner_writable_directory(source)?;
+        fs::rename(source, target)
+    });
+    renamed.map_err(|e| io_error("cannot publish tree", target, e))?;
     count_link(true);
     if !tree.links.is_empty() {
         materialize_links(target, &tree, &linked, &|name| {
@@ -8465,7 +8565,12 @@ fn publish_tree(
         if !same(&blob, &path) {
             let parent = path.parent().unwrap_or(target);
             let replacement = temporary(parent, "tree");
-            if hard_link(&blob, &replacement).is_ok() {
+            // (A directory the action left read-only was made writable by
+            // the walk; made so again should the link be refused, B112.)
+            let linked = hard_link(&blob, &replacement).is_ok()
+                || (owner_writable_directory(parent).is_ok()
+                    && hard_link(&blob, &replacement).is_ok());
+            if linked {
                 fs::rename(&replacement, &path)
                     .map_err(|e| io_error("cannot publish tree entry", &path, e))?;
             }
@@ -12155,22 +12260,47 @@ fn execute_with_remote_inner(
     // Published regular files and their contents, for the digest memos.
     let mut published_files = Vec::new();
     // SkyframeActionExecutor.checkOutputs: every output the action did not
-    // create is reported (reportMissingOutputFile), then the action fails
-    // with `not all outputs were created or valid`.
-    let missing: Vec<(&PathBuf, bool)> = outputs
+    // create (reportMissingOutputFile) or created invalid — a tree whose
+    // walk failed (reportOutputTreeArtifactErrors), an unresolved symlink
+    // output that is no symlink, a file output that is a directory
+    // (checkForUnsoundDirectoryOutput) — is reported in output order, then
+    // the action fails with `not all outputs were created or valid`, on the
+    // action-failure console (B112: never native's fatal path).
+    let problems: Vec<crate::action_console::OutputProblem<'_>> = outputs
         .iter()
-        .filter(|name| {
-            !remote_only.contains_key(*name) && !action.extra.symlink_outputs.contains(*name)
+        .filter(|name| !remote_only.contains_key(*name))
+        .filter_map(|name| {
+            use crate::action_console::OutputProblem;
+            let tree = action.extra.tree_outputs.contains(name);
+            let symlink = action.extra.symlink_outputs.contains(name);
+            let found = fs::symlink_metadata(execroot.join(spawn_path(name)));
+            match found {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Some(OutputProblem::Missing { path: name, tree })
+                }
+                Ok(metadata) if symlink && !metadata.file_type().is_symlink() => {
+                    Some(OutputProblem::Invalid(format!(
+                        "declared output '{}' is not a symlink",
+                        pretty_output(name)
+                    )))
+                }
+                Ok(metadata) if !tree && !symlink && metadata.is_dir() => {
+                    Some(OutputProblem::Invalid(format!(
+                        "output '{}' of {} is a directory but was not declared as such",
+                        pretty_output(name),
+                        crate::action_console::target_label(action)
+                    )))
+                }
+                _ => match tree_reads.get(name) {
+                    Some(Err(error)) => Some(OutputProblem::Invalid(error.clone())),
+                    _ => None,
+                },
+            }
         })
-        .filter(|name| {
-            fs::symlink_metadata(execroot.join(spawn_path(name)))
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        })
-        .map(|name| (name, action.extra.tree_outputs.contains(name)))
         .collect();
-    if !missing.is_empty() {
+    if !problems.is_empty() {
         return Err(crate::action_console::missing_outputs(
-            action, &missing, runner,
+            action, &problems, runner,
         ));
     }
     for name in outputs {
@@ -12314,11 +12444,13 @@ fn execute_with_remote_inner(
                 remote: None,
             })
         };
+        // What checkOutputs rejects was reported above: what is left is a
+        // failure to publish (B112), reported like a failed action.
         let output = publish().map_err(|e| {
-            format!(
-                "action '{}' has missing or invalid output '{}': {e}",
-                action.id,
-                name.display()
+            crate::action_console::unpublished_outputs(
+                action,
+                &e,
+                runner.is_some_and(|runner| runner.ends_with("-sandbox")),
             )
         })?;
         manifest.outputs.push(output);
@@ -14449,6 +14581,120 @@ mod tests {
         fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
     }
 
+    /// B112: a tree output the action left read-only — its root (`chmod
+    /// 555`, `chmod -R 555`, skylib's `cp -fR` of a read-only tree without
+    /// files), a nested directory holding a file publication replaces by
+    /// its store inode, a hardlinked pair in a read-only directory, an
+    /// unreadable directory — is published like any other: every directory
+    /// sealed, every file a store inode, a cache hit the next time.
+    #[test]
+    fn read_only_tree_outputs_are_published() {
+        let fixture = Fixture::new();
+        let mut action = fixture.action();
+        action.inputs.clear();
+        action.outputs = vec!["out/tree".into()];
+        action.extra.tree_outputs = BTreeSet::from([PathBuf::from("out/tree")]);
+        let cases: [(&str, &[&str]); 6] = [
+            ("chmod 555 out/tree", &[]),
+            (
+                "mkdir -p out/tree/sub/deeper && printf a > out/tree/a && printf b > out/tree/sub/b && chmod -R 555 out/tree",
+                &["a", "sub", "sub/b", "sub/deeper"],
+            ),
+            (
+                "mkdir -p out/tree/sub/deeper && printf same > out/tree/a && printf same > out/tree/sub/b && chmod 555 out/tree/sub",
+                &["a", "sub", "sub/b", "sub/deeper"],
+            ),
+            (
+                "mkdir out/tree/sub && printf l > out/tree/sub/one && ln out/tree/sub/one out/tree/sub/two && chmod 555 out/tree/sub out/tree",
+                &["sub", "sub/one", "sub/two"],
+            ),
+            (
+                "mkdir out/tree/sub && printf u > out/tree/sub/f && chmod 000 out/tree/sub",
+                &["sub", "sub/f"],
+            ),
+            (
+                "mkdir empty && chmod 555 empty && rm -rf out/tree && cp -fR empty/ out/tree",
+                &[],
+            ),
+        ];
+        for (command, entries) in cases {
+            action.command = command.into();
+            let done = execute(&fixture.cache(), &action)
+                .unwrap_or_else(|error| panic!("{command}: {error}"));
+            assert!(!done.cache_hit, "{command}");
+            let tree = &done.outputs[0];
+            assert_eq!(mode(tree), TREE_ROOT_MODE, "{command}");
+            let mut found = Vec::new();
+            let mut pending = vec![PathBuf::new()];
+            while let Some(relative) = pending.pop() {
+                for entry in fs::read_dir(tree.join(&relative)).unwrap() {
+                    let child = relative.join(entry.unwrap().file_name());
+                    let path = tree.join(&child);
+                    let metadata = fs::symlink_metadata(&path).unwrap();
+                    assert_eq!(mode(&path), OUTPUT_MODE, "{command}: {}", child.display());
+                    if metadata.is_dir() {
+                        pending.push(child.clone());
+                    } else {
+                        assert!(metadata.is_file(), "{command}: {}", child.display());
+                        // A store inode: the blob's other link.
+                        assert!(metadata.nlink() >= 2, "{command}: {}", child.display());
+                    }
+                    found.push(child.display().to_string());
+                }
+            }
+            found.sort();
+            assert_eq!(found, entries, "{command}");
+            if command.contains("same") {
+                // The file in the read-only directory was replaced by the
+                // store inode its first copy became.
+                let (a, b) = (
+                    fs::metadata(tree.join("a")).unwrap(),
+                    fs::metadata(tree.join("sub/b")).unwrap(),
+                );
+                assert_eq!((a.dev(), a.ino()), (b.dev(), b.ino()), "{command}");
+            }
+            assert!(
+                execute(&fixture.cache(), &action).unwrap().cache_hit,
+                "{command}"
+            );
+        }
+        // Removing cache entries with read-only directories works.
+        drop(fixture);
+    }
+
+    /// [`owner_writable_directory`] gives a directory its owner's `rwx`
+    /// (an unreadable one too) and never changes what a link leads to, nor
+    /// a file.
+    #[test]
+    fn owner_writable_directories_never_follow_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let read_only = root.join("read-only");
+        let unreadable = root.join("unreadable");
+        let target = root.join("target");
+        let file = root.join("file");
+        for directory in [&read_only, &unreadable, &target] {
+            fs::create_dir(directory).unwrap();
+        }
+        fs::write(&file, b"f").unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        owner_writable_directory(&read_only).unwrap();
+        owner_writable_directory(&unreadable).unwrap();
+        owner_writable_directory(&root.join("link")).unwrap();
+        owner_writable_directory(&file).unwrap();
+        owner_writable_directory(&root.join("missing")).unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&read_only), 0o755);
+        assert_eq!(mode(&unreadable), 0o700);
+        assert_eq!(mode(&target), 0o555);
+        assert_eq!(mode(&file), 0o444);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     #[test]
     fn tree_outputs_are_published_keyed_and_staged_as_tree_inputs() {
         let fixture = Fixture::new();
@@ -14557,21 +14803,35 @@ mod tests {
             ),
         ] {
             action.command = format!("T=bazel-out/k8-fastbuild/bin/pkg/tree; {command}");
-            let error = execute(&fixture.cache(), &action).unwrap_err();
+            // Reported like genuine's checkOutputs (B112): the validation
+            // error, then the action's failure.
+            let (result, printed) =
+                crate::action_console::capture_problems(|| execute(&fixture.cache(), &action));
+            let error = result.unwrap_err();
+            assert!(
+                crate::action_console::is_reported(&error)
+                    && error.contains("failed: not all outputs were created or valid"),
+                "{command}: {error}"
+            );
+            let [problem] = printed.as_slice() else {
+                panic!("{command}: {printed:?}");
+            };
             // ELOOP names the link's absolute path, like genuine's.
             let found = if expected.starts_with('/') {
-                error.contains(&format!("{invalid}/")) && error.contains(expected)
+                problem.contains(&format!("{invalid}/")) && problem.contains(expected)
             } else {
-                error.contains(&format!("{invalid}{expected}"))
+                problem.contains(&format!("{invalid}{expected}"))
             };
-            assert!(found, "{command}: {error}");
+            assert!(found, "{command}: {problem}");
             fixture.assert_unpublished();
         }
         action.command = "rmdir bazel-out/k8-fastbuild/bin/pkg/tree && printf x > bazel-out/k8-fastbuild/bin/pkg/tree".into();
+        let (result, printed) =
+            crate::action_console::capture_problems(|| execute(&fixture.cache(), &action));
+        assert!(crate::action_console::is_reported(&result.unwrap_err()));
         assert!(
-            execute(&fixture.cache(), &action)
-                .unwrap_err()
-                .contains("expected directory")
+            printed.len() == 1 && printed[0].contains("expected directory"),
+            "{printed:?}"
         );
         fixture.assert_unpublished();
     }
@@ -16370,10 +16630,18 @@ ln -s empty $T/empty_alias; ln -s '{}' $T/host",
             Path::new("data.txt")
         );
         spawn.command = "cat src/input > out/result".into();
+        // Reported like genuine's checkOutputs (B112).
+        let (result, printed) =
+            crate::action_console::capture_problems(|| execute(&fixture.cache(), &spawn));
         assert!(
-            execute(&fixture.cache(), &spawn)
+            result
                 .unwrap_err()
-                .contains("declared output 'out/result' is not a symlink")
+                .contains("failed: not all outputs were created or valid")
+        );
+        assert!(
+            printed.len() == 1
+                && printed[0].ends_with("declared output 'out/result' is not a symlink"),
+            "{printed:?}"
         );
     }
 

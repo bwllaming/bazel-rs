@@ -1,0 +1,76 @@
+load(":defs.bzl", "tree")
+
+config_setting(
+    name = "fail",
+    define_values = {"fail": "1"},
+)
+
+# bazel-skylib's empty_directory and copy_directory (`cp -fR` of a tree
+# without files, which a spawn sees read-only: the copy is read-only).
+tree(
+    name = "empty",
+    cmd = 'mkdir -p "$1"',
+)
+
+tree(
+    name = "copy_of_empty",
+    src = ":empty",
+    cmd = 'rm -rf "$2" && cp -fR "$1/" "$2"',
+)
+
+# The whole tree read-only.
+tree(
+    name = "ro_root",
+    cmd = 'mkdir -p "$1/sub/deeper" && echo a > "$1/a" && echo b > "$1/sub/b" && chmod -R 555 "$1"',
+)
+
+tree(
+    name = "ro_empty",
+    cmd = 'mkdir -p "$1" && chmod 555 "$1"',
+)
+
+# A nested read-only directory holding a file with the content of one
+# before it (one store inode for both).
+tree(
+    name = "ro_nested",
+    cmd = 'mkdir -p "$1/sub/deeper" && echo same > "$1/a" && echo same > "$1/sub/b" && echo c > "$1/sub/deeper/c" && chmod 555 "$1/sub"',
+)
+
+# Two hardlinks of one file in a read-only directory of a read-only root.
+tree(
+    name = "ro_links",
+    cmd = 'mkdir -p "$1/sub" && echo l > "$1/sub/one" && ln "$1/sub/one" "$1/sub/two" && chmod 555 "$1/sub" "$1"',
+)
+
+# A directory without any permission.
+tree(
+    name = "unreadable_sub",
+    cmd = 'mkdir -p "$1/sub" && echo u > "$1/sub/f" && chmod 000 "$1/sub"',
+)
+
+# Leaves its tree read-only, then fails with --define=fail=1.
+tree(
+    name = "flaky",
+    cmd = select({
+        ":fail": 'mkdir -p "$1/sub" && echo x > "$1/sub/f" && chmod -R 555 "$1" && exit 1',
+        "//conditions:default": 'mkdir -p "$1/sub" && echo y > "$1/sub/f" && chmod -R 555 "$1"',
+    }),
+)
+
+TREES = [
+    ":empty",
+    ":copy_of_empty",
+    ":ro_root",
+    ":ro_empty",
+    ":ro_nested",
+    ":ro_links",
+    ":unreadable_sub",
+]
+
+# What a consumer of the read-only trees sees.
+genrule(
+    name = "consume",
+    srcs = TREES + ["probe.sh"],
+    outs = ["consume.txt"],
+    cmd = "bash $(location probe.sh) $@ " + " ".join(["$(location %s)" % t for t in TREES]),
+)

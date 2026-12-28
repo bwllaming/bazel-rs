@@ -1,0 +1,178 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "sandboxed/exit": [
+   "0"
+  ],
+  "sandboxed/processes": [
+   "INFO: 9 processes: 1 internal, 8 processwrapper-sandbox."
+  ],
+  "sandboxed/consume": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 755",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 755",
+   "ro_root sub/b: f 555 b",
+   "ro_empty root: 555",
+   "ro_nested root: 755",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 755",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 755",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 755",
+   "ro_links sub: d 755",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 755",
+   "unreadable_sub sub: d 755",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "sandboxed/outputs": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 555",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 555",
+   "ro_root sub/b: f 555 b",
+   "ro_root sub/deeper: d 555",
+   "ro_empty root: 555",
+   "ro_nested root: 555",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 555",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 555",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 555",
+   "ro_links sub: d 555",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 555",
+   "unreadable_sub sub: d 555",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "local/exit": [
+   "0"
+  ],
+  "local/processes": [
+   "INFO: 9 processes: 1 internal, 8 local."
+  ],
+  "local/consume": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 555",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 555",
+   "ro_root sub/b: f 555 b",
+   "ro_root sub/deeper: d 555",
+   "ro_empty root: 555",
+   "ro_nested root: 555",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 555",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 555",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 555",
+   "ro_links sub: d 555",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 555",
+   "unreadable_sub sub: d 555",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "local/outputs": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 555",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 555",
+   "ro_root sub/b: f 555 b",
+   "ro_root sub/deeper: d 555",
+   "ro_empty root: 555",
+   "ro_nested root: 555",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 555",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 555",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 555",
+   "ro_links sub: d 555",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 555",
+   "unreadable_sub sub: d 555",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "standalone/exit": [
+   "0"
+  ],
+  "standalone/processes": [
+   "INFO: 9 processes: 1 internal, 8 local."
+  ],
+  "standalone/consume": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 555",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 555",
+   "ro_root sub/b: f 555 b",
+   "ro_root sub/deeper: d 555",
+   "ro_empty root: 555",
+   "ro_nested root: 555",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 555",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 555",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 555",
+   "ro_links sub: d 555",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 555",
+   "unreadable_sub sub: d 555",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "standalone/outputs": [
+   "empty root: 555",
+   "copy_of_empty root: 555",
+   "ro_root root: 555",
+   "ro_root a: f 555 a",
+   "ro_root sub: d 555",
+   "ro_root sub/b: f 555 b",
+   "ro_root sub/deeper: d 555",
+   "ro_empty root: 555",
+   "ro_nested root: 555",
+   "ro_nested a: f 555 same",
+   "ro_nested sub: d 555",
+   "ro_nested sub/b: f 555 same",
+   "ro_nested sub/deeper: d 555",
+   "ro_nested sub/deeper/c: f 555 c",
+   "ro_links root: 555",
+   "ro_links sub: d 555",
+   "ro_links sub/one: f 555 l",
+   "ro_links sub/two: f 555 l",
+   "unreadable_sub root: 555",
+   "unreadable_sub sub: d 555",
+   "unreadable_sub sub/f: f 555 u"
+  ],
+  "sandboxed_fail/exit": [
+   "1",
+   "0"
+  ],
+  "sandboxed_fail/outputs": [
+   "flaky root: 555",
+   "flaky sub: d 555",
+   "flaky sub/f: f 555 y"
+  ],
+  "local_fail/exit": [
+   "1",
+   "0"
+  ],
+  "local_fail/outputs": [
+   "flaky root: 555",
+   "flaky sub: d 555",
+   "flaky sub/f: f 555 y"
+  ]
+ }
+}

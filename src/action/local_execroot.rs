@@ -2242,11 +2242,9 @@ fn real_directory(path: &Path) -> Result<(), String> {
 
 /// Give the real directory `path` (lstat `metadata`) its owner's
 /// permissions: a read-only tree directory cannot move to another parent.
+/// Never through a link (B112, [`owner_writable_if_needed`]).
 fn owner_writable(path: &Path, metadata: &fs::Metadata) {
-    let mode = metadata.permissions().mode();
-    if metadata.is_dir() && mode & 0o700 != 0o700 {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
-    }
+    let _ = owner_writable_if_needed(path, metadata);
 }
 
 /// The standalone spawns in X running now and the placements retired by a

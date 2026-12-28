@@ -58,6 +58,7 @@ py_repo_mapping
 py_shared_library
 query_language
 rc_options
+readonly_tree_outputs
 registry_lockfile
 repo_cache_friendly_paths
 repositories
