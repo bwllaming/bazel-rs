@@ -855,6 +855,33 @@ mod tests {
         );
     }
 
+    /// B112: outputs that cannot be published fail the action on the
+    /// action-failure console (a reported failure, never native's fatal
+    /// report); a sandboxed spawn's in genuine's words.
+    #[test]
+    fn unpublished_outputs_are_reported_action_failures() {
+        let action = genrule(Some(packed(false)));
+        let error =
+            "cannot publish tree '/c/work/k/completed/outputs/t': Permission denied (os error 13)";
+        let sandboxed = unpublished_outputs(&action, error, true);
+        let parts = reported(&sandboxed).expect("a reported failure");
+        assert_eq!(parts.location, "/ws/fail/BUILD:2:8: ");
+        assert!(
+            parts.message.ends_with(&format!(
+                " failed: Could not copy outputs from sandbox: {error}"
+            )),
+            "{}",
+            parts.message
+        );
+        let local = unpublished_outputs(&action, error, false);
+        assert!(
+            reported(&local)
+                .unwrap()
+                .message
+                .ends_with(&format!(" failed: {error}"))
+        );
+    }
+
     #[test]
     fn reported_errors_carry_their_parts() {
         let error = format!(
