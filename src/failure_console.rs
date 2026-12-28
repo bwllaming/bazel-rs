@@ -185,6 +185,39 @@ pub fn missing_edge(error: &str) -> bool {
     })
 }
 
+/// Whether the analysis error has a loading root cause
+/// (SkyframeErrorProcessor: a LoadingFailedCause, which makes a
+/// `--keep_going` command end with `there were loading phase errors`,
+/// BuildView.createAnalysisFailureDetail): a dependency that is no target
+/// of a package that loaded (MissingEdgeError of a NoSuchTargetException,
+/// DependencyProducer), also through an implicit attribute or a toolchain;
+/// a dependency in a package with errors (TargetProducer: `Target 'L'
+/// contains an error and its package is in error`); a dependency in a
+/// repository that failed to fetch (RepositoryFetchException: `… which
+/// failed to fetch.`). A dependency whose package does not exist or whose
+/// repository cannot be resolved (a NoSuchPackageException: `no such
+/// package '…'`) is an analysis root cause (AnalysisFailedCause: `not all
+/// targets were analyzed`; B113, genuine 9.3.1:
+/// tests/fixtures/unresolved_repo_deps).
+pub fn loading_root_cause(error: &str) -> bool {
+    events(error).iter().any(|event| {
+        let message = unlocated(event);
+        let referenced = message.contains(" and referenced by '");
+        (message.starts_with("no such target '") && referenced)
+            || (message.starts_with("Target '")
+                && message.contains("' contains an error and its package is in error")
+                && referenced)
+            || (message.starts_with("every rule of type ")
+                && message.contains(" implicitly depends upon the target '")
+                && message
+                    .contains(", but this target could not be found because of: no such target '"))
+            || (message.starts_with("Target '")
+                && message.contains("' depends on toolchain '")
+                && message.contains("', which cannot be found: no such target '"))
+            || (message.contains(" in repository @") && message.contains(" which failed to fetch."))
+    })
+}
+
 /// Whether the analysis error is a dependency cycle (genuine reports the
 /// cycle and aborts without a cause: `build aborted`): an event whose first
 /// line ends with native's `cycle in dependency graph:` (the cycle's lines
@@ -400,6 +433,14 @@ pub fn analysis_failure_detail(error: &str, aborted: Option<&str>) -> String {
         Some(rest) => rest.split_once("): ").map_or(cause, |(_, message)| message),
         None => cause,
     };
+    // A dependency's NoSuchPackageException: its DetailedExitCode's message
+    // has no `no such package 'P': ` (PackageLookupFunction's
+    // BuildFileNotFoundException, a repository that cannot be resolved;
+    // B113, genuine 9.3.1: tests/fixtures/unresolved_repo_deps).
+    let cause = match cause.strip_prefix("no such package '") {
+        Some(rest) => rest.split_once("': ").map_or(cause, |(_, message)| message),
+        None => cause,
+    };
     format!("{aborted}: {cause}")
 }
 
@@ -410,6 +451,53 @@ mod tests {
     const VISIBILITY: &str = "/w/BUILD.bazel:28:8: in genrule rule //:invisible: Visibility error:\n\
         target '//sub:private' is not visible from\ntarget '//:invisible'\n\
         Recommendation: modify the visibility declaration";
+
+    /// B113: a missing target of a package that loads (also through an
+    /// implicit attribute or a toolchain), a target of a package with
+    /// errors and a repository that failed to fetch are loading root
+    /// causes; a dependency's package that does not exist or whose
+    /// repository cannot be resolved is an analysis root cause. Both are
+    /// missing edges (`Analysis failed`), and both detail messages are
+    /// genuine's.
+    #[test]
+    fn loading_root_causes_are_missing_targets_not_missing_packages() {
+        let target = "/w/sub/BUILD.bazel: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by /w/sub/BUILD.bazel\n\
+            /w/BUILD.bazel:13:8: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by /w/sub/BUILD.bazel and referenced by '//:dep'";
+        let repository = "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository\n\
+            /w/BUILD.bazel:2:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'";
+        let package = "no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg\n\
+            /w/BUILD.bazel:55:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg and referenced by '//:missing_pkg'";
+        let broken = "/w/BUILD.bazel:71:8: Target '//broken:x' contains an error and its package is in error and referenced by '//:broken_pkg'";
+        let implicit = "/w/BUILD.bazel:3:8: every rule of type r implicitly depends upon the target '//t:gone', but this target could not be found because of: no such target '//t:gone': target 'gone' not declared in package 't'";
+        let implicit_package = "/w/BUILD.bazel:3:8: every rule of type r implicitly depends upon the target '//nopkg:x', but this target could not be found because of: no such package 'nopkg': BUILD file not found";
+        let fetch = "/w/BUILD.bazel:3:8: //:x depends on @@r+//:f in repository @@r+ which failed to fetch. no such package '@@r+//': boom";
+        for (error, loading) in [
+            (target, true),
+            (broken, true),
+            (implicit, true),
+            (fetch, true),
+            (repository, false),
+            (package, false),
+            (implicit_package, false),
+        ] {
+            assert_eq!(loading_root_cause(error), loading, "{error}");
+        }
+        assert!(missing_edge(target) && missing_edge(repository) && missing_edge(package));
+        assert_eq!(
+            analysis_failure_detail(
+                repository,
+                Some("Analysis of target '//:unknown_repo' failed; build aborted: Analysis failed")
+            ),
+            "Analysis of target '//:unknown_repo' failed; build aborted: The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+        );
+        assert_eq!(
+            analysis_failure_detail(
+                target,
+                Some("Analysis of target '//:dep' failed; build aborted: Analysis failed")
+            ),
+            "Analysis of target '//:dep' failed; build aborted: no such target '//sub:missing': target 'missing' not declared in package 'sub' defined by /w/sub/BUILD.bazel"
+        );
+    }
 
     #[test]
     fn events_split_at_located_lines() {

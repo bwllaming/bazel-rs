@@ -1133,6 +1133,17 @@ fn early_failure_category(message: &str) -> Option<(u32, &'static str, (i32, &'s
         (ANALYSIS, (18, "CONFIGURED_VALUE_CREATION_FAILED"))
     } else if message.contains("no such target '") {
         (PACKAGE_LOADING, (12, "TARGET_MISSING"))
+    } else if let Some((_, cause)) = message.split_once("' failed; build aborted: ")
+        && cause.starts_with("The repository '")
+        && cause.contains("' could not be resolved: ")
+    {
+        // A dependency in a repository that cannot be resolved (B113).
+        (PACKAGE_LOADING, (4, "REPOSITORY_MISSING"))
+    } else if let Some((_, cause)) = message.split_once("' failed; build aborted: ")
+        && cause.starts_with("BUILD file not found in any of the following directories.")
+    {
+        // A dependency in a package that does not exist (B113).
+        (PACKAGE_LOADING, (3, "BUILD_FILE_MISSING"))
     } else if message.starts_with("cannot load '")
         // A loaded `.bzl` file that does not compile (B107: BzlCompileFunction).
         || message.starts_with("compilation of module '") && message.ends_with("' failed")

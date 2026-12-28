@@ -1,0 +1,8 @@
+genrule(
+    name = "x",
+    outs = ["x.out"],
+    cmd = "touch $@",
+    visibility = ["//visibility:public"],
+)
+
+fail("broken package")

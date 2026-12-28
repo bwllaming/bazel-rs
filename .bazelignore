@@ -225,6 +225,7 @@ tests/fixtures/test_suite/workspace
 tests/fixtures/toolchain_exec_key/workspace
 tests/fixtures/tree_relative_path/workspace
 tests/fixtures/tree_symlinks/workspace
+tests/fixtures/unresolved_repo_deps/workspace
 tests/fixtures/unresolved_symlinks/workspace
 tests/fixtures/unused_inputs_list/workspace
 tests/fixtures/validation_actions

@@ -1,0 +1,16 @@
+# A dependency in a repository dep_mod cannot see.
+genrule(
+    name = "uses_unknown",
+    srcs = ["@emojis//file"],
+    outs = ["uses_unknown.txt"],
+    cmd = "touch $@",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "uses_hidden",
+    srcs = ["@hidden_mod//:file.txt"],
+    outs = ["uses_hidden.txt"],
+    cmd = "cp $< $@",
+    visibility = ["//visibility:public"],
+)

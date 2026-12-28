@@ -35,6 +35,10 @@ enum Mode {
     /// [`Mode::Console`] without the stderr lines that contain the text
     /// (a line genuine prints in some runs only: `test`'s `Skipping`).
     ConsoleWithout(&'static str),
+    /// stdout, exit code, BuildFinished and stderr as a multiset of lines
+    /// (two failing targets' events in Skyframe's evaluation order, which
+    /// varies between genuine's runs).
+    Unordered,
     /// stdout and exit code (a successful command's console, unchanged:
     /// genuine runs the workspace status action of an empty build and
     /// prints `cquery`'s build summary).
@@ -628,6 +632,14 @@ fn replay(
                     .collect()
             };
             (without(&stderr), without(&expected_stderr))
+        }
+        Mode::Unordered => {
+            let sorted = |lines: &[String]| -> Vec<String> {
+                let mut lines = lines.to_vec();
+                lines.sort();
+                lines
+            };
+            (sorted(&stderr), sorted(&expected_stderr))
         }
         Mode::ExitOnly | Mode::Unsupported => (Vec::new(), Vec::new()),
     };

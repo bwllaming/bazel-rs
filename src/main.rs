@@ -3641,7 +3641,9 @@ fn report_keep_going(result: &bazel_rs::request::KeepGoingResult, execute: bool)
 /// (BuildTool.java:688-703, BuildView.createAnalysisFailureDetail
 /// :760-784): none after an execution failure (its BuildFailedException
 /// has no message), else the target pattern phase's, else `command
-/// succeeded, but not all targets were analyzed`.
+/// succeeded, but there were loading phase errors` when an analysis error
+/// has a loading root cause (crate::failure_console::loading_root_cause),
+/// else `command succeeded, but not all targets were analyzed`.
 fn keep_going_failure_detail(
     result: &bazel_rs::request::KeepGoingResult,
     pattern_failure: Option<&'static str>,
@@ -3657,11 +3659,13 @@ fn keep_going_failure_detail(
         .plan
         .errors
         .iter()
-        .any(|error| bazel_rs::failure_console::missing_edge(error))
+        .any(|error| bazel_rs::failure_console::loading_root_cause(error))
     {
-        // A missing dependency is a loading error of the analysis
-        // (SkyframeAnalysisResult.hasLoadingError; genuine 9.3.1:
-        // tests/fixtures/fatal_console `build_dep_other_pkg_kg`).
+        // A missing target of a dependency's package is a loading error of
+        // the analysis (SkyframeAnalysisResult.hasLoadingError; genuine
+        // 9.3.1: tests/fixtures/fatal_console `build_dep_other_pkg_kg`); a
+        // dependency's package or repository that does not resolve is an
+        // analysis error (B113: tests/fixtures/unresolved_repo_deps).
         Some("command succeeded, but there were loading phase errors")
     } else if !result.plan.failed.is_empty() {
         Some("command succeeded, but not all targets were analyzed")

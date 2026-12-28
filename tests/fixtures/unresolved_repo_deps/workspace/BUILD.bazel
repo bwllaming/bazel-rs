@@ -1,0 +1,93 @@
+load(":defs.bzl", "script_test")
+
+# B113: dependencies whose repository cannot be resolved (genuine: an
+# analysis root cause, `not all targets were analyzed`) against a missing
+# target of a package that loads and a target of a package with errors
+# (loading root causes, `there were loading phase errors`).
+
+genrule(
+    name = "ok",
+    outs = ["ok.out"],
+    cmd = "touch $@",
+)
+
+# No repository is visible as @emojis.
+genrule(
+    name = "unknown_repo",
+    srcs = ["@emojis//file"],
+    outs = ["unknown_repo.out"],
+    cmd = "touch $@",
+)
+
+# hidden_mod is a module of the graph, but no dependency of the main one.
+genrule(
+    name = "invisible_repo",
+    srcs = ["@hidden_mod//:file.txt"],
+    outs = ["invisible_repo.out"],
+    cmd = "touch $@",
+)
+
+# A canonical name no repository has.
+genrule(
+    name = "unknown_canonical",
+    srcs = ["@@nonexistent+//:file"],
+    outs = ["unknown_canonical.out"],
+    cmd = "touch $@",
+)
+
+# A dependency whose own dependency's repository cannot be resolved from
+# dep_mod (an unknown name, a module dep_mod sees).
+genrule(
+    name = "dep_unknown_in_dep",
+    srcs = ["@dep_mod//:uses_unknown"],
+    outs = ["dep_unknown_in_dep.out"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "dep_hidden_in_dep",
+    srcs = ["@dep_mod//:uses_hidden"],
+    outs = ["dep_hidden_in_dep.out"],
+    cmd = "cp $< $@",
+)
+
+# A package that does not exist.
+genrule(
+    name = "missing_pkg",
+    srcs = ["//nopkg:file"],
+    outs = ["missing_pkg.out"],
+    cmd = "touch $@",
+)
+
+# A missing target of a package that loads.
+genrule(
+    name = "missing_target",
+    srcs = ["//other:nope"],
+    outs = ["missing_target.out"],
+    cmd = "touch $@",
+)
+
+# A target of a package with errors.
+genrule(
+    name = "broken_pkg",
+    srcs = ["//broken:x"],
+    outs = ["broken_pkg.out"],
+    cmd = "touch $@",
+)
+
+script_test(name = "t_pass")
+
+script_test(
+    name = "t_unknown_repo",
+    data = ["@emojis//file"],
+)
+
+script_test(
+    name = "t_invisible_repo",
+    data = ["@hidden_mod//:file.txt"],
+)
+
+script_test(
+    name = "t_missing_target",
+    data = ["//other:nope"],
+)

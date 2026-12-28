@@ -1,0 +1,13 @@
+module(name = "unresolved_repo_deps")
+
+bazel_dep(name = "dep_mod")
+local_path_override(
+    module_name = "dep_mod",
+    path = "dep_mod",
+)
+
+# A dependency of dep_mod only: not visible from the main repository.
+local_path_override(
+    module_name = "hidden_mod",
+    path = "hidden_mod",
+)
