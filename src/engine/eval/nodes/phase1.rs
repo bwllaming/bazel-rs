@@ -2829,6 +2829,51 @@ pub(crate) trait Phase1: Host {
     /// A missing dependency edge (missing_edge), preceded by the target
     /// loading event when the target belongs to another package.
     fn missing_edge_error(&self, rule: &Rule, dependency: &Label, error: String) -> String {
+        // A dependency in a package with errors (B116, genuine 9.3.1:
+        // tests/fixtures/unresolved_repo_deps `broken_pkg*`): the package's
+        // own errors, then TargetProducer's event for a target its BUILD
+        // file declared before failing (a loading root cause), else the
+        // missing target's (Package.getTarget, with its suggestion).
+        // The edge's root cause for the build events (B117): a missing
+        // target, or one of a package with errors, is a LoadingFailedCause,
+        // a package or repository that does not resolve an
+        // AnalysisFailedCause.
+        let cause = crate::rule_declarations::canonical_form(dependency);
+        if let Some(partial) = crate::package::package_in_error(&dependency.package_id()) {
+            crate::bep::note_root_cause(cause.clone(), true, None);
+            let declared = package_target_names_in(
+                self.repositories(),
+                Some(&partial),
+                &dependency.package_id(),
+            )
+            .contains(dependency.name.as_ref() as &str);
+            if declared {
+                let edge = located(
+                    rule.location.as_deref(),
+                    format!(
+                        "Target '{}' contains an error and its package is in error and referenced by '{}'",
+                        crate::rule_declarations::canonical_form(dependency),
+                        crate::rule_declarations::canonical_form(&rule.label)
+                    ),
+                );
+                return format!("{error}\n{edge}");
+            }
+            if let Ok(missing) = no_such_target_in(self.repositories(), Some(&partial), dependency)
+            {
+                let event =
+                    self.foreign_target_event(&rule.label.package_id(), dependency, &missing);
+                let edge = missing_edge(rule, dependency, missing);
+                return match event {
+                    Some(event) => format!("{error}\n{event}\n{edge}"),
+                    None => format!("{error}\n{edge}"),
+                };
+            }
+        }
+        if error.starts_with("no such package '") {
+            crate::bep::note_root_cause(cause, false, Some(error.clone()));
+        } else if error.starts_with("no such target '") {
+            crate::bep::note_root_cause(cause, true, None);
+        }
         let event = self.foreign_target_event(&rule.label.package_id(), dependency, &error);
         let edge = missing_edge(rule, dependency, error);
         match event {

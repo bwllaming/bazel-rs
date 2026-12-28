@@ -1738,7 +1738,7 @@ fn run() -> Result<(), String> {
                 let requested = engine.take_analysis_requested();
                 let failure = AnalysisFailure {
                     root: engine.take_analysis_failed_root(),
-                    configured: Vec::new(),
+                    ..AnalysisFailure::default()
                 };
                 drop(cquery_session);
                 for warning in engine.take_warnings() {
@@ -2651,11 +2651,15 @@ struct Planned {
 /// and stops at the error, counts every other requested target as finished
 /// (genuine captures `build_two_dep_fail`, `build_two_visibility`,
 /// `build_two_fail_first`; a test target can still be analyzing then:
-/// `test_two_impl_fail`, declared).
+/// `test_two_impl_fail`, declared) — but none after a missing dependency,
+/// whose resolution fails before Skymeld configured the others (B120): those
+/// are `unconfigured` (announced by the pattern's expansion, their
+/// TargetConfigured aborted at the stream's end).
 #[derive(Debug, Default)]
 struct AnalysisFailure {
     root: Option<bazel_rs::label::Label>,
     configured: Vec<bazel_rs::label::Label>,
+    unconfigured: Vec<bazel_rs::label::Label>,
 }
 
 /// Update the convenience symlinks once planning configured the top-level
@@ -2721,14 +2725,30 @@ fn plan_request(
         } else {
             None
         },
-        configured: Vec::new(),
+        ..AnalysisFailure::default()
     };
+    // A missing dependency (TargetUtils.formatMissingEdge: a package or
+    // repository that does not resolve, a target that does not exist) fails
+    // the evaluation while the dependency is being resolved, before Skymeld
+    // finished configuring the others: genuine reports none of them
+    // configured (no `Target L failed to build`, their TargetConfigured
+    // aborted; B120, genuine 9.3.1: tests/fixtures/unresolved_repo_deps
+    // `build_two_*`).
+    let missing_edge = request
+        .as_ref()
+        .err()
+        .is_some_and(|error| bazel_rs::failure_console::missing_edge(error));
     if let Some(root) = &analysis_failure.root {
-        analysis_failure.configured = spec_build
+        let others = spec_build
             .iter()
             .filter(|label| *label != root)
             .cloned()
             .collect();
+        if missing_edge {
+            analysis_failure.unconfigured = others;
+        } else {
+            analysis_failure.configured = others;
+        }
     }
     let failed_skipped = if request.is_err() {
         let (skipped, plan) = engine.failed_compatibility_results(&analysis_failure.configured);
@@ -4016,6 +4036,7 @@ fn run_target(context: RunContext<'_>) -> Result<(), String> {
                 kind: bazel_rs::bep::EarlyKind::Unrunnable,
                 pattern_description: None,
                 failed: bazel_rs::failure_console::label_texts(&labels),
+                unconfigured: Vec::new(),
                 execution: false,
             });
             bazel_rs::progress::failed_early_summary(false);
@@ -7118,6 +7139,7 @@ fn fail_loading(
         },
         pattern_description: Some(own.clone()),
         failed: Vec::new(),
+        unconfigured: Vec::new(),
         execution: false,
     });
     finish_early(tail, false, false, Some(detail))
@@ -7205,6 +7227,7 @@ fn fail_analysis(
         } else {
             failed
         },
+        unconfigured: bazel_rs::failure_console::label_texts(&failure.unconfigured),
         execution: merged,
     });
     finish_early(tail, true, execute, Some(&detail))
@@ -7240,6 +7263,7 @@ fn fail_inputs(
         kind: bazel_rs::bep::EarlyKind::Inputs,
         pattern_description: None,
         failed: bazel_rs::failure_console::label_texts(requested),
+        unconfigured: Vec::new(),
         execution: true,
     });
     // BuildFailedException's message: the last event, its location

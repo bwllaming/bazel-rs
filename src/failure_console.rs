@@ -178,7 +178,11 @@ pub fn unlocated(event: &str) -> &str {
 pub fn missing_edge(error: &str) -> bool {
     events(error).iter().any(|event| {
         let message = unlocated(event);
-        (message.starts_with("no such target '") || message.starts_with("no such package '"))
+        (message.starts_with("no such target '")
+            || message.starts_with("no such package '")
+            // A target of a package with errors (B116, TargetProducer).
+            || (message.starts_with("Target '")
+                && message.contains("' contains an error and its package is in error")))
             && message.contains(" and referenced by '")
             || message.starts_with("every rule of type ")
                 && message.contains(" implicitly depends upon the target '")

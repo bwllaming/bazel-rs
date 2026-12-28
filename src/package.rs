@@ -3021,6 +3021,36 @@ pub(crate) struct LoadUnit {
     pub(crate) partial: Option<Arc<Package>>,
 }
 
+/// The packages with errors this process loaded (B116): each with the
+/// targets its BUILD file declared before its evaluation failed
+/// ([`LoadUnit::partial`]). A dependency on one of them is reported like
+/// genuine's: TargetProducer's `Target 'L' contains an error and its
+/// package is in error` for a declared target, Package.getTarget's `no such
+/// target` (with its suggestion) for any other, after the package's own
+/// errors (crate::engine's phase 1, `missing_edge_error`).
+fn packages_in_error() -> &'static std::sync::Mutex<HashMap<PackageId, Arc<Package>>> {
+    static PACKAGES: std::sync::OnceLock<std::sync::Mutex<HashMap<PackageId, Arc<Package>>>> =
+        std::sync::OnceLock::new();
+    PACKAGES.get_or_init(Default::default)
+}
+
+fn note_package_in_error(package: &PackageId, partial: &Arc<Package>) {
+    packages_in_error()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(package.clone(), Arc::clone(partial));
+}
+
+/// The package with errors `package`, if this process loaded it as one
+/// ([`packages_in_error`]).
+pub(crate) fn package_in_error(package: &PackageId) -> Option<Arc<Package>> {
+    packages_in_error()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(package)
+        .cloned()
+}
+
 pub fn evaluate_in(
     repositories: Arc<RepositorySet>,
     package: &PackageId,
@@ -3068,6 +3098,9 @@ pub(crate) fn evaluate_load_unit(
         }
         _ => None,
     };
+    if let Some(partial) = &partial {
+        note_package_in_error(package, partial);
+    }
     let profiled = started.and_then(|started| {
         // PackageIdentifier.toString(), as genuine's PackageFunction names
         // the span: a main-repository package by its path alone (`p`, the
@@ -3101,7 +3134,18 @@ fn evaluate_in_with_prints(
     partial: &mut Option<Package>,
 ) -> Result<Package, String> {
     local_label("__package__", package, "package path").map_err(|e| e.to_string())?;
-    let root = repositories.root(&package.repository)?;
+    let root = repositories.root(&package.repository).map_err(|error| {
+        // A canonical repository name no repository has (B115):
+        // PackageLookupFunction's NoSuchPackageException of
+        // RepositoryFetchFunction's `Repository '@@R' is not defined`, a
+        // missing edge like an unresolvable apparent name
+        // (crate::label::unresolvable_package_message). Any other failure
+        // to provide the root keeps its own message.
+        match repositories.repository_defined(&package.repository) {
+            Ok(false) => undefined_repository_message(package),
+            _ => error,
+        }
+    })?;
     // PackageLookupFunction: a package inside an ignored directory is
     // DELETED_PACKAGE_VALUE, before any BUILD file is looked up.
     let ignored = repositories.ignored_subdirectories(&package.repository)?;
@@ -3130,6 +3174,18 @@ fn evaluate_in_with_prints(
         &ignored,
         prints,
         partial,
+    )
+}
+
+/// PackageLookupFunction's NoSuchPackageException for a package of a
+/// canonical repository no repository has (RepositoryFetchFunction:
+/// `Repository '@@R' is not defined`; B115, genuine 9.3.1:
+/// tests/fixtures/unresolved_repo_deps).
+pub(crate) fn undefined_repository_message(package: &PackageId) -> String {
+    format!(
+        "no such package '@@{repository}//{}': The repository '@@{repository}' could not be resolved: Repository '@@{repository}' is not defined",
+        package.package,
+        repository = package.repository,
     )
 }
 

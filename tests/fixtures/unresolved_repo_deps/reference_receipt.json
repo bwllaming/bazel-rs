@@ -44,6 +44,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_unknown_repo_kg": {
@@ -108,6 +113,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_invisible_repo": {
@@ -153,6 +163,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_invisible_repo_kg": {
@@ -217,6 +232,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_unknown_canonical": {
@@ -262,6 +282,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_unknown_canonical_kg": {
@@ -326,6 +351,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_dep_unknown_in_dep": {
@@ -371,6 +401,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_dep_unknown_in_dep_kg": {
@@ -435,6 +470,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_dep_hidden_in_dep": {
@@ -475,6 +515,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_dep_hidden_in_dep_kg": {
@@ -527,6 +572,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_missing_pkg": {
@@ -574,6 +624,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_missing_pkg_kg": {
@@ -640,6 +695,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_missing_target": {
@@ -685,6 +745,12 @@
      "reason": "INCOMPLETE",
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_missing_target_kg": {
@@ -749,6 +815,12 @@
      "reason": null,
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_broken_pkg": {
@@ -797,6 +869,12 @@
      "reason": "INCOMPLETE",
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //broken:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_broken_pkg_kg": {
@@ -864,6 +942,141 @@
      "reason": null,
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //broken:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_broken_pkg_missing": {
+   "argv": [
+    "build",
+    "//:broken_pkg_missing"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>",
+    "\t\tfail(\"broken package\")",
+    "Error in fail: broken package",
+    "ERROR: <WS>/broken/BUILD.bazel: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?)",
+    "ERROR: <WS>/BUILD.bazel:79:8: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?) and referenced by '//:broken_pkg_missing'",
+    "ERROR: Analysis of target '//:broken_pkg_missing' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:broken_pkg_missing"
+    },
+    {
+     "aborted": "targetConfigured //:broken_pkg_missing",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:broken_pkg_missing' failed; build aborted: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?)",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //broken:y",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //broken:y (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_broken_pkg_missing_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:broken_pkg_missing",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>",
+    "\t\tfail(\"broken package\")",
+    "Error in fail: broken package",
+    "ERROR: <WS>/broken/BUILD.bazel: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?)",
+    "ERROR: <WS>/BUILD.bazel:79:8: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?) and referenced by '//:broken_pkg_missing'",
+    "WARNING: errors encountered while analyzing target '//:broken_pkg_missing', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:broken_pkg_missing //:ok"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //:broken_pkg_missing",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //broken:y",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //broken:y (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_repo_and_target_kg": {
@@ -878,10 +1091,10 @@
    "stdout": [],
    "stderr": [
     "",
-    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
     "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
-    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
     "ERROR: <WS>/BUILD.bazel:63:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:missing_target'",
+    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
     "WARNING: errors encountered while analyzing target '//:unknown_repo', it will not be built.",
     "Analysis failed",
     "WARNING: errors encountered while analyzing target '//:missing_target', it will not be built.",
@@ -943,6 +1156,12 @@
      "reason": null,
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "build_repo_and_pkg_kg": {
@@ -957,12 +1176,12 @@
    "stdout": [],
    "stderr": [
     "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
     "ERROR: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
     " - nopkg",
-    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
     "ERROR: <WS>/BUILD.bazel:55:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
     " - nopkg and referenced by '//:missing_pkg'",
-    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
     "WARNING: errors encountered while analyzing target '//:unknown_repo', it will not be built.",
     "Analysis failed",
     "WARNING: errors encountered while analyzing target '//:missing_pkg', it will not be built.",
@@ -1024,6 +1243,11 @@
       }
      }
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "test_unknown_repo": {
@@ -1036,9 +1260,8 @@
    "stderr": [
     "",
     "",
-    "",
     "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
-    "ERROR: <WS>/BUILD.bazel:80:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
+    "ERROR: <WS>/BUILD.bazel:88:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
     "ERROR: Analysis of target '//:t_unknown_repo' failed; build aborted: Analysis failed",
     "INFO: 1 process: 1 internal.",
     "ERROR: Build did NOT complete successfully",
@@ -1067,6 +1290,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "test_unknown_repo_kg": {
@@ -1088,7 +1316,7 @@
    "stderr": [
     "",
     "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
-    "ERROR: <WS>/BUILD.bazel:80:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
+    "ERROR: <WS>/BUILD.bazel:88:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
     "WARNING: errors encountered while analyzing target '//:t_unknown_repo', it will not be built.",
     "Analysis failed",
     "INFO: Build succeeded for only 1 of 2 top-level targets",
@@ -1140,6 +1368,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "test_invisible_repo": {
@@ -1152,7 +1385,7 @@
    "stderr": [
     "",
     "ERROR: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository",
-    "ERROR: <WS>/BUILD.bazel:85:12: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository and referenced by '//:t_invisible_repo'",
+    "ERROR: <WS>/BUILD.bazel:93:12: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository and referenced by '//:t_invisible_repo'",
     "ERROR: Analysis of target '//:t_invisible_repo' failed; build aborted: Analysis failed",
     "INFO: 1 process: 1 internal.",
     "ERROR: Build did NOT complete successfully",
@@ -1181,6 +1414,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "test_invisible_repo_kg": {
@@ -1202,7 +1440,8 @@
    "stderr": [
     "",
     "ERROR: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository",
-    "ERROR: <WS>/BUILD.bazel:85:12: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository and referenced by '//:t_invisible_repo'",
+    "",
+    "ERROR: <WS>/BUILD.bazel:93:12: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository and referenced by '//:t_invisible_repo'",
     "WARNING: errors encountered while analyzing target '//:t_invisible_repo', it will not be built.",
     "Analysis failed",
     "INFO: Build succeeded for only 1 of 2 top-level targets",
@@ -1254,6 +1493,11 @@
      },
      "failureDetail": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
    ]
   },
   "test_missing_target_kg": {
@@ -1275,7 +1519,7 @@
    "stderr": [
     "",
     "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
-    "ERROR: <WS>/BUILD.bazel:90:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
+    "ERROR: <WS>/BUILD.bazel:98:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
     "WARNING: errors encountered while analyzing target '//:t_missing_target', it will not be built.",
     "Analysis failed",
     "INFO: Build succeeded for only 1 of 2 top-level targets",
@@ -1327,6 +1571,12 @@
      "reason": null,
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildMetrics"
    ]
   },
   "test_repo_and_target_kg": {
@@ -1350,8 +1600,8 @@
     "",
     "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
     "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
-    "ERROR: <WS>/BUILD.bazel:80:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
-    "ERROR: <WS>/BUILD.bazel:90:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
+    "ERROR: <WS>/BUILD.bazel:88:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
+    "ERROR: <WS>/BUILD.bazel:98:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
     "WARNING: errors encountered while analyzing target '//:t_missing_target', it will not be built.",
     "Analysis failed",
     "WARNING: errors encountered while analyzing target '//:t_unknown_repo', it will not be built.",
@@ -1415,6 +1665,644 @@
      "reason": null,
      "description": null
     }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildMetrics"
+   ]
+  },
+  "build_two_unknown_repo": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:unknown_repo"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
+    "ERROR: Analysis of target '//:unknown_repo' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:unknown_repo"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "targetConfigured //:unknown_repo",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:unknown_repo' failed; build aborted: The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_invisible_repo": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:invisible_repo"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository",
+    "ERROR: <WS>/BUILD.bazel:23:8: no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository and referenced by '//:invisible_repo'",
+    "ERROR: Analysis of target '//:invisible_repo' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:invisible_repo"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//': The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository"
+    },
+    {
+     "aborted": "targetConfigured //:invisible_repo",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:invisible_repo' failed; build aborted: The repository '@@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]' could not be resolved: No repository visible as '@hidden_mod' from main repository",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_unknown_canonical": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:unknown_canonical"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@nonexistent+//': The repository '@@nonexistent+' could not be resolved: Repository '@@nonexistent+' is not defined",
+    "ERROR: <WS>/BUILD.bazel:31:8: no such package '@@nonexistent+//': The repository '@@nonexistent+' could not be resolved: Repository '@@nonexistent+' is not defined and referenced by '//:unknown_canonical'",
+    "ERROR: Analysis of target '//:unknown_canonical' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:unknown_canonical"
+    },
+    {
+     "aborted": "configuredLabel @@nonexistent+//:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@nonexistent+//': The repository '@@nonexistent+' could not be resolved: Repository '@@nonexistent+' is not defined"
+    },
+    {
+     "aborted": "targetConfigured //:unknown_canonical",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:unknown_canonical' failed; build aborted: The repository '@@nonexistent+' could not be resolved: Repository '@@nonexistent+' is not defined",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_dep_unknown_in_dep": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:dep_unknown_in_dep"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@dep_mod+]//file': The repository '@@[unknown repo 'emojis' requested from @@dep_mod+]' could not be resolved: No repository visible as '@emojis' from repository '@@dep_mod+'",
+    "ERROR: <S>/cases/build_two_dep_unknown_in_dep/external/dep_mod+/BUILD.bazel:2:8: no such package '@@[unknown repo 'emojis' requested from @@dep_mod+]//file': The repository '@@[unknown repo 'emojis' requested from @@dep_mod+]' could not be resolved: No repository visible as '@emojis' from repository '@@dep_mod+' and referenced by '@@dep_mod+//:uses_unknown'",
+    "ERROR: Analysis of target '//:dep_unknown_in_dep' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:dep_unknown_in_dep"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@dep_mod+]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@dep_mod+]//file': The repository '@@[unknown repo 'emojis' requested from @@dep_mod+]' could not be resolved: No repository visible as '@emojis' from repository '@@dep_mod+'"
+    },
+    {
+     "aborted": "targetConfigured //:dep_unknown_in_dep",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:dep_unknown_in_dep' failed; build aborted: The repository '@@[unknown repo 'emojis' requested from @@dep_mod+]' could not be resolved: No repository visible as '@emojis' from repository '@@dep_mod+'",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_missing_pkg": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:missing_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg",
+    "ERROR: <WS>/BUILD.bazel:55:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg and referenced by '//:missing_pkg'",
+    "ERROR: Analysis of target '//:missing_pkg' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:missing_pkg"
+    },
+    {
+     "aborted": "configuredLabel //nopkg:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg"
+    },
+    {
+     "aborted": "targetConfigured //:missing_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:missing_pkg' failed; build aborted: BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg",
+      "packageLoading": {
+       "code": "BUILD_FILE_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_missing_target": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:missing_target"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:63:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:missing_target'",
+    "ERROR: Analysis of target '//:missing_target' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:missing_target"
+    },
+    {
+     "aborted": "targetConfigured //:missing_target",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:missing_target' failed; build aborted: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //other:nope",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_broken_pkg": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:broken_pkg"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>",
+    "\t\tfail(\"broken package\")",
+    "Error in fail: broken package",
+    "ERROR: <WS>/BUILD.bazel:71:8: Target '//broken:x' contains an error and its package is in error and referenced by '//:broken_pkg'",
+    "ERROR: Analysis of target '//:broken_pkg' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:broken_pkg"
+    },
+    {
+     "aborted": "targetConfigured //:broken_pkg",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:broken_pkg' failed; build aborted: Target '//broken:x' contains an error and its package is in error: Traceback (most recent call last):\n\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>\n\t\tfail(\"broken package\")\nError in fail: broken package",
+      "packageLoading": {
+       "code": "STARLARK_EVAL_ERROR"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "aborted": "unconfiguredLabel //broken:x",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "unconfiguredLabel //broken:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_broken_pkg_missing": {
+   "argv": [
+    "build",
+    "//:ok",
+    "//:broken_pkg_missing"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>",
+    "\t\tfail(\"broken package\")",
+    "Error in fail: broken package",
+    "ERROR: <WS>/broken/BUILD.bazel: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?)",
+    "ERROR: <WS>/BUILD.bazel:79:8: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?) and referenced by '//:broken_pkg_missing'",
+    "ERROR: Analysis of target '//:broken_pkg_missing' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:ok //:broken_pkg_missing"
+    },
+    {
+     "aborted": "targetConfigured //:broken_pkg_missing",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:broken_pkg_missing' failed; build aborted: no such target '//broken:y': target 'y' not declared in package 'broken' defined by <WS>/broken/BUILD.bazel (did you mean x?)",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "aborted": "unconfiguredLabel //broken:y",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "unconfiguredLabel //broken:y (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "build_two_unknown_repo_first": {
+   "argv": [
+    "build",
+    "//:unknown_repo",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:15:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:unknown_repo'",
+    "ERROR: Analysis of target '//:unknown_repo' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:unknown_repo //:ok"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "targetConfigured //:unknown_repo",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:unknown_repo' failed; build aborted: The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "targetConfigured //:ok",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "targetConfigured //:ok (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ]
+  },
+  "test_two_unknown_repo": {
+   "argv": [
+    "test",
+    "//:t_pass",
+    "//:t_unknown_repo"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:88:12: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:t_unknown_repo'",
+    "ERROR: Analysis of target '//:t_unknown_repo' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:t_pass //:t_unknown_repo"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "targetConfigured //:t_unknown_repo",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "targetConfigured //:t_pass",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "targetConfigured //:t_pass (aborted)",
+    "buildMetrics"
+   ]
+  },
+  "test_two_missing_target": {
+   "argv": [
+    "test",
+    "//:t_pass",
+    "//:t_missing_target"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+    "ERROR: <WS>/BUILD.bazel:98:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
+    "ERROR: Analysis of target '//:t_missing_target' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "ERROR: No test targets were found, yet testing was requested",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:t_pass //:t_missing_target"
+    },
+    {
+     "aborted": "targetConfigured //:t_missing_target",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //other:nope",
+     "reason": null,
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:t_pass",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "unconfiguredLabel //other:nope (aborted)",
+    "targetConfigured //:t_pass (aborted)",
+    "buildMetrics"
    ]
   }
  }

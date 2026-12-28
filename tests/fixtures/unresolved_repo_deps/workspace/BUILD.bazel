@@ -75,6 +75,14 @@ genrule(
     cmd = "touch $@",
 )
 
+# A target the package with errors never declared (B116).
+genrule(
+    name = "broken_pkg_missing",
+    srcs = ["//broken:y"],
+    outs = ["broken_pkg_missing.out"],
+    cmd = "touch $@",
+)
+
 script_test(name = "t_pass")
 
 script_test(

@@ -20,8 +20,10 @@ Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` and a build event JSON file; a row records the exit code,
 stdout and stderr without the lines that depend on timing, loading or the
 host (see `console`), and the build events that tell how the command ended
-(see `bep_events`; not the order of the stream's end: native posts no
-root-cause events, as tests/fixtures/fatal_console).
+(see `bep_events`) and the order of the stream's end (see `bep_order`;
+B117). B120 adds, without `--keep_going`, a good target beside each
+failing one (`build_two_*`, `test_two_*`), and B116 a target the package
+with errors never declared (`broken_pkg_missing`).
 
   capture.py --bazel <genuine bazel 9.3.1 binary> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -43,6 +45,7 @@ DEPENDENCIES = [
     "missing_pkg",
     "missing_target",
     "broken_pkg",
+    "broken_pkg_missing",
 ]
 
 # (row name, command, flags, targets)
@@ -61,6 +64,16 @@ CASES += [
     ("test_missing_target_kg", "test", [KG], ["//:t_missing_target", "//:t_pass"]),
     ("test_repo_and_target_kg", "test", [KG],
      ["//:t_unknown_repo", "//:t_missing_target", "//:t_pass"]),
+]
+# B120: without --keep_going, a good target beside the one whose dependency
+# does not resolve: genuine reports no `Target L failed to build` for it.
+for name in DEPENDENCIES:
+    if name != "dep_hidden_in_dep":
+        CASES.append((f"build_two_{name}", "build", [], ["//:ok", f"//:{name}"]))
+CASES += [
+    ("build_two_unknown_repo_first", "build", [], ["//:unknown_repo", "//:ok"]),
+    ("test_two_unknown_repo", "test", [], ["//:t_pass", "//:t_unknown_repo"]),
+    ("test_two_missing_target", "test", [], ["//:t_pass", "//:t_missing_target"]),
 ]
 
 # Lines that depend on timing, loading or the host.
@@ -137,6 +150,21 @@ def bep_events(path, ws, scratch):
     return events
 
 
+def bep_order(path, ws, scratch):
+    """How the stream ends: the ids from BuildFinished on, in order (B117)."""
+    if not os.path.exists(path):
+        return None
+    ids = []
+    with open(path) as f:
+        for line in f:
+            event = json.loads(line)
+            ident = id_text(event["id"])
+            if ident == "buildFinished" or ids:
+                if not ident.startswith("progress"):
+                    ids.append(ident + (" (aborted)" if "aborted" in event else ""))
+    return ids
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bazel")
@@ -185,6 +213,7 @@ def main():
             "stdout": console(run.stdout, ws, scratch),
             "stderr": console(run.stderr, ws, scratch),
             "bep": bep_events(bep, ws, scratch),
+            "bep_order": bep_order(bep, ws, scratch),
         }
         print(f"{name}: {run.returncode}", file=sys.stderr)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,

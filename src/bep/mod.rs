@@ -239,6 +239,18 @@ mod id {
     pub fn target_configured(label: &str) -> Msg {
         Msg::new().msg(16, "target_configured", Msg::new().str(1, "label", label))
     }
+    /// BuildEventId.UnconfiguredLabelId: a loading root cause (B117).
+    pub fn unconfigured_label(label: &str) -> Msg {
+        Msg::new().msg(19, "unconfigured_label", Msg::new().str(1, "label", label))
+    }
+    /// BuildEventId.ConfiguredLabelId: an analysis root cause (B117).
+    pub fn configured_label(label: &str, configuration: Option<&str>) -> Msg {
+        let mut payload = Msg::new().str(1, "label", label);
+        if let Some(configuration) = configuration {
+            payload = payload.msg(2, "configuration", configuration_id(configuration));
+        }
+        Msg::new().msg(21, "configured_label", payload)
+    }
     pub fn pattern(patterns: &[String]) -> Msg {
         Msg::new().msg(
             4,
@@ -555,6 +567,9 @@ struct State {
     /// not run (B111): announced by their TargetComplete, aborted at the
     /// end.
     skipped_tests: Vec<Msg>,
+    /// The loading root causes' UnconfiguredLabel ids announced by an
+    /// analysis failure (B117, [`post_analysis_failures`]).
+    loading_causes: Vec<Msg>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -738,6 +753,7 @@ pub fn install(options: &Options, header: Header) -> Result<(), (i32, String)> {
         unbuilt_targets: HashSet::new(),
         test_plan: HashMap::new(),
         skipped_tests: Vec::new(),
+        loading_causes: Vec::new(),
     };
     post_header(&mut state, &options.build_metadata);
     state.streamer.flush();
@@ -1002,11 +1018,51 @@ pub struct EarlyFailure {
     /// The requested targets (Label.toString): an analysis failure's (the
     /// one whose analysis failed), missing inputs' or `run`'s rejected one.
     pub failed: Vec<String>,
+    /// The other requested targets an analysis failure stopped before they
+    /// were configured (B120: a missing dependency): announced by the
+    /// pattern's expansion, their TargetConfigured aborted at the stream's
+    /// end (`build`: INCOMPLETE; `test`: no reason).
+    pub unconfigured: Vec<String>,
     /// Skymeld's execution phase ran beside the analysis (not `--nobuild`,
     /// not `cquery`): an incompatible requested target's TargetConfigured is
     /// aborted ANALYSIS_FAILURE after its configured event only then
     /// (genuine `build_incompatible`, `nobuild_incompatible`).
     pub execution: bool,
+}
+
+/// The root causes of this command's analysis failures (B117), by
+/// Label.toString, in the order they were found: `loading` for a
+/// LoadingFailedCause (a dependency that is no target of a package that
+/// loaded, a target of a package with errors), else an AnalysisFailedCause
+/// (a dependency whose package or repository does not resolve).
+static ROOT_CAUSES: Mutex<Vec<RootCause>> = Mutex::new(Vec::new());
+
+struct RootCause {
+    label: String,
+    loading: bool,
+    /// An AnalysisFailedCause's message (its aborted description).
+    description: Option<String>,
+}
+
+/// Record a root cause of an analysis failure (crate::engine's phase 1, a
+/// missing dependency edge): SkyframeErrorProcessor's AnalysisFailureEvent
+/// names it as a child of the failed target's aborted TargetConfigured; an
+/// AnalysisFailedCause is posted at once (AnalysisRootCauseEvent: its
+/// ConfiguredLabel aborted ANALYSIS_FAILURE), a LoadingFailedCause's
+/// UnconfiguredLabel is only announced and the stream's end aborts it
+/// (genuine 9.3.1: tests/fixtures/unresolved_repo_deps `bep_order`).
+pub fn note_root_cause(label: String, loading: bool, description: Option<String>) {
+    if !active() {
+        return;
+    }
+    let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
+    if !causes.iter().any(|known| known.label == label) {
+        causes.push(RootCause {
+            label,
+            loading,
+            description,
+        });
+    }
 }
 
 /// How the requested targets of a build that an action failure stopped
@@ -1060,6 +1116,7 @@ pub fn failed_before_execution(failure: EarlyFailure) {
                     failure
                         .failed
                         .iter()
+                        .chain(&failure.unconfigured)
                         .map(|label| id::target_configured(label))
                         .collect(),
                 ),
@@ -2500,6 +2557,82 @@ fn build_tool_logs(state: &State) -> Event {
     )
 }
 
+/// The requested targets whose analysis failed, before BuildFinished
+/// (B117): genuine posts their TargetConfigured aborted ANALYSIS_FAILURE
+/// while it analyzes (AnalysisFailureEvent), with the failure's root causes
+/// as children, and each AnalysisFailedCause's ConfiguredLabel aborted
+/// ANALYSIS_FAILURE (AnalysisRootCauseEvent); a LoadingFailedCause's
+/// UnconfiguredLabel is aborted at the stream's end ([`post_final`]).
+/// Requested targets that were not configured yet stay announced and are
+/// aborted there too (genuine `build_two_*`).
+fn post_analysis_failures(state: &mut State) {
+    let mut failed: Vec<String> = state
+        .early
+        .as_ref()
+        .filter(|early| early.kind == EarlyKind::Analysis)
+        .map(|early| early.failed.clone())
+        .unwrap_or_default();
+    if let Some(planned) = &state.planned {
+        for label in &planned.analysis_failed {
+            if !failed.contains(label) {
+                failed.push(label.clone());
+            }
+        }
+    }
+    if failed.is_empty() {
+        return;
+    }
+    let causes = std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
+    let configuration = state
+        .planned
+        .as_ref()
+        .and_then(|planned| planned.plan.configurations.first())
+        .map(|configuration| configuration.id.clone());
+    let analysis: Vec<(Msg, Option<String>)> = causes
+        .iter()
+        .filter(|cause| !cause.loading)
+        .map(|cause| {
+            (
+                id::configured_label(&cause.label, configuration.as_deref()),
+                cause.description.clone(),
+            )
+        })
+        .collect();
+    let loading: Vec<Msg> = causes
+        .iter()
+        .filter(|cause| cause.loading)
+        .map(|cause| id::unconfigured_label(&cause.label))
+        .collect();
+    state.loading_causes = loading.clone();
+    let aborted = || Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
+    for label in failed {
+        let configured = id::target_configured(&label);
+        if state.streamer.is_posted(&configured) {
+            continue;
+        }
+        let children = analysis
+            .iter()
+            .map(|(id, _)| id)
+            .chain(&loading)
+            .cloned()
+            .collect();
+        state
+            .streamer
+            .post(Event::new(configured, (4, "aborted", aborted())).children(children));
+    }
+    for (cause, description) in analysis {
+        if !state.streamer.is_posted(&cause) {
+            let mut payload = aborted();
+            if let Some(description) = description {
+                payload = payload.str(2, "description", description);
+            }
+            state
+                .streamer
+                .post(Event::new(cause, (4, "aborted", payload)));
+        }
+    }
+}
+
 fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     let now = SystemTime::now();
     // A command that failed before its workspace status posted: the empty
@@ -2513,6 +2646,7 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
     {
         state.streamer.post(workspace_status_event(&[]));
     }
+    post_analysis_failures(state);
     let mut children = vec![id::build_tool_logs(), id::build_metrics()];
     if state.exec_request.is_some() {
         children.push(id::exec_request());
@@ -2649,6 +2783,14 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             (completions, analysis_failed)
         });
     let skipped_tests: HashSet<Vec<u8>> = state.skipped_tests.iter().map(Msg::encode).collect();
+    let loading_causes: HashSet<Vec<u8>> = state.loading_causes.iter().map(Msg::encode).collect();
+    let unconfigured: HashSet<Vec<u8>> = state.early.as_ref().map_or_else(HashSet::new, |early| {
+        early
+            .unconfigured
+            .iter()
+            .map(|label| id::target_configured(label).encode())
+            .collect()
+    });
     for aborted in pending_ids {
         let mut payload = Msg::new();
         let key = aborted.encode();
@@ -2690,6 +2832,24 @@ fn post_final(state: &mut State, exit_code: i32, failure: Option<&str>) {
             // (AnalysisFailureEvent: ANALYSIS_FAILURE, genuine 9.3.1).
             _ if analysis_failed.contains(&key) => {
                 payload = payload.enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
+            }
+            // A loading root cause (B117): INCOMPLETE when a `build` (also
+            // `--nobuild`) stopped at it, none under --keep_going or for
+            // `test` (genuine `build_missing_target`, `_kg`,
+            // `test_two_missing_target`).
+            // A requested target a missing dependency stopped before it
+            // was configured (B120, genuine `build_two_*`, `test_two_*`).
+            _ if loading_causes.contains(&key) || unconfigured.contains(&key) => {
+                if matches!(
+                    &state.early,
+                    Some(EarlyFailure {
+                        kind: EarlyKind::Analysis,
+                        ..
+                    })
+                ) && state.header.command == "build"
+                {
+                    payload = payload.enumeration(1, "reason", (10, "INCOMPLETE"));
+                }
             }
             // A test a failure kept from completing: `test` aborts its
             // TargetComplete without a reason (B108, genuine
@@ -2775,10 +2935,11 @@ fn aborted_ids(state: &State, pending: &[Vec<u8>]) -> Vec<Msg> {
         }
     }
     if let Some(early) = &state.early {
-        for label in &early.failed {
+        for label in early.failed.iter().chain(&early.unconfigured) {
             known.push(id::target_configured(label));
         }
     }
+    known.extend(state.loading_causes.iter().cloned());
     for count in 0..=state.streamer.progress_count + 1 {
         known.push(id::progress(count));
     }

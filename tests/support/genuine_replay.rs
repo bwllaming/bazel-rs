@@ -256,9 +256,10 @@ fn id_text(id: &serde_json::Value) -> String {
 
 /// capture.py's `bep_events` of a build event JSON file, as the
 /// comparison's projection: each event as sorted JSON text, the root-cause
-/// ids genuine aborts left out, hex ids normalized, sorted (the order of
+/// ids genuine aborts left out (but for a receipt that records the stream's
+/// end, `root_causes`: B117), hex ids normalized, sorted (the order of
 /// concurrent events is no contract).
-fn bep_events(text: &str, extended: bool) -> Vec<String> {
+fn bep_events(text: &str, extended: bool, root_causes: bool) -> Vec<String> {
     let mut events = Vec::new();
     for line in text.lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -266,7 +267,10 @@ fn bep_events(text: &str, extended: bool) -> Vec<String> {
         let get =
             |value: &serde_json::Value, key: &str| value.get(key).cloned().unwrap_or_default();
         let summary = if let Some(aborted) = event.get("aborted") {
-            if ident.starts_with("configuredLabel ") || ident.starts_with("unconfiguredLabel ") {
+            if !root_causes
+                && (ident.starts_with("configuredLabel ")
+                    || ident.starts_with("unconfiguredLabel "))
+            {
                 continue;
             }
             serde_json::json!({"aborted": ident, "reason": get(aborted, "reason"),
@@ -358,17 +362,18 @@ fn native_bep_order(text: &str) -> Vec<String> {
 
 /// The receipt's `bep` projection (capture.py's summaries) like
 /// [`bep_events`]'.
-fn receipt_events(value: &serde_json::Value) -> Option<Vec<String>> {
+fn receipt_events(value: &serde_json::Value, root_causes: bool) -> Option<Vec<String>> {
     let mut events: Vec<String> = value
         .as_array()?
         .iter()
         .filter(|event| {
-            !event
-                .get("aborted")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| {
-                    id.starts_with("configuredLabel ") || id.starts_with("unconfiguredLabel ")
-                })
+            root_causes
+                || !event
+                    .get("aborted")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| {
+                        id.starts_with("configuredLabel ") || id.starts_with("unconfiguredLabel ")
+                    })
         })
         .map(|event| {
             // Missing keys as null, like the native projection's.
@@ -646,7 +651,10 @@ fn replay(
     if native != genuine || (matches!(mode, Mode::From(_)) && native.is_empty()) {
         problems.push(format!("stderr {native:#?}\ngenuine {genuine:#?}"));
     }
-    if let Some(expected) = receipt_events(&row["bep"]) {
+    // A receipt that records the stream's end records its root causes too
+    // (B117).
+    let root_causes = row["bep_order"].is_array();
+    if let Some(expected) = receipt_events(&row["bep"], root_causes) {
         let text = fs::read_to_string(&bep)
             .unwrap_or_default()
             .replace(ws_text, "<WS>")
@@ -656,7 +664,7 @@ fn replay(
                 .iter()
                 .any(|event| event.get("completed").is_some() && event.get("children").is_some())
         });
-        let events = bep_events(&text, extended);
+        let events = bep_events(&text, extended, root_causes);
         // How the stream ends, where the receipt records it.
         if let Some(order) = row["bep_order"].as_array()
             && matches!(

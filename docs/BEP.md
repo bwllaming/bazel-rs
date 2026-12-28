@@ -169,7 +169,11 @@ Pattern expanded with the requested targets' TargetConfigured ids as
 children — the one whose analysis failed aborted `ANALYSIS_FAILURE`, the
 others configured (`bep::failed_compatibility`: Skymeld finished analyzing
 them; their TargetComplete aborted `INCOMPLETE` by `build`, without a
-reason by `test` and `run`), an incompatible one configured too, its
+reason by `test` and `run`; none after a missing dependency, B120: a
+package or repository that does not resolve, a missing target, a target of
+a package with errors fails while Skymeld resolves the dependency, so the
+others stay announced and the end aborts their TargetConfigured,
+`INCOMPLETE` by `build`, without a reason by `test`), an incompatible one configured too, its
 TargetConfigured also aborted `ANALYSIS_FAILURE` beside an execution phase
 — and BuildFinished's exit code is `PARSING_FAILURE` (code 1); missing
 inputs abort the requested targets' TargetConfigured `INCOMPLETE`; `run`'s
@@ -186,9 +190,21 @@ CYCLE / INCOMPATIBLE_TARGET_REQUESTED, `toolchain` NO_MATCHING_TOOLCHAIN,
 `execution` SOURCE_INPUT_MISSING). A failed `--keep_going` build reports
 BuildView's detail (`target_patterns` TARGET_PATTERN_PARSE_FAILURE,
 `analysis` GENERIC_LOADING_PHASE_FAILURE / NOT_ALL_TARGETS_ANALYZED) and
-aborts its failed targets' TargetConfigured `ANALYSIS_FAILURE`. Declared:
-the root-cause ids genuine aborts (`configuredLabel`, `unconfiguredLabel`),
-a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
+aborts its failed targets' TargetConfigured `ANALYSIS_FAILURE`. The
+failed targets' TargetConfigured aborts post before BuildFinished
+(AnalysisFailureEvent, B117: `bep::post_analysis_failures`), with the
+failure's root causes as children (`bep::note_root_cause`, recorded where
+phase 1 reports a missing dependency edge): a dependency whose package or
+repository does not resolve is an AnalysisFailedCause, its
+`configuredLabel` aborted `ANALYSIS_FAILURE` with the NoSuchPackage message
+as description right after; a missing target, or one of a package with
+errors, is a LoadingFailedCause, its `unconfiguredLabel` only announced and
+aborted at the end (`INCOMPLETE` by a `build` without `--keep_going`, no
+reason otherwise; genuine capture tests/fixtures/unresolved_repo_deps, its
+`bep_order` rows; the replay compares root-cause events where a receipt
+records the order). Declared: which failed target names which root cause
+under `--keep_going` (native: each names all of them; children are not
+compared), a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
 TargetConfigured/TargetComplete events of missing inputs, and which other
 requested targets count as configured (a race in genuine: native counts
 all of them).

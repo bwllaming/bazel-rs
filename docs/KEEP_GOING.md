@@ -44,7 +44,14 @@ not depend on `--loading_phase_threads` or worker timing.
 keeps the targets its BUILD file declared before the error (a package "with
 errors"); they then fail analysis and count as top-level targets (one more
 `errors encountered while analyzing target` warning, a larger `N of M`).
-With a BUILD file that fails before its first target, both agree.
+With a BUILD file that fails before its first target, both agree. A
+dependency on a package with errors is reported like genuine's (B116): the
+package's errors, then TargetProducer's `Target 'L' contains an error and
+its package is in error and referenced by 'R'` for a target the BUILD file
+declared before the error, or `no such target` (with its suggestion) for
+any other — the declared targets come from the partial package the loader
+keeps (`package::package_in_error`); a loading root cause, so
+`--keep_going` ends with `there were loading phase errors`.
 
 ## Analysis
 
