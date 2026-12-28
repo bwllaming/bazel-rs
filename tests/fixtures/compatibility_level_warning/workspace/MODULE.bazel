@@ -1,0 +1,32 @@
+module(
+    name = "compat",
+    version = "1.0",
+    compatibility_level = 1,
+)
+
+print("root print after module()")
+
+bazel_dep(name = "dep_a", version = "", max_compatibility_level = 2)
+local_path_override(
+    module_name = "dep_a",
+    path = "dep_a",
+)
+
+# dep_a requires regdep 2.0: --check_direct_dependencies warns.
+bazel_dep(name = "regdep", version = "1.0")
+
+# An explicit -1 is genuine's default: no warning.
+bazel_dep(name = "dep_c", version = "", max_compatibility_level = -1)
+local_path_override(
+    module_name = "dep_c",
+    path = "dep_c",
+)
+
+include("//:extra.MODULE.bazel")
+
+local_path_override(
+    module_name = "dep_b",
+    path = "dep_b",
+)
+
+print("root print at the end")

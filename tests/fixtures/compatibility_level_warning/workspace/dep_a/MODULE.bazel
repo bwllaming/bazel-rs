@@ -1,0 +1,7 @@
+# Not the root module: no warnings.
+module(
+    name = "dep_a",
+    compatibility_level = 5,
+)
+
+bazel_dep(name = "regdep", version = "2.0", max_compatibility_level = 7)

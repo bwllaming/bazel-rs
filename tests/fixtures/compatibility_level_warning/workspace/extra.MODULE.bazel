@@ -1,0 +1,1 @@
+bazel_dep(name = "dep_b", version = "", max_compatibility_level = 0)

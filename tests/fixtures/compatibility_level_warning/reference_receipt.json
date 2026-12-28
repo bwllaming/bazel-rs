@@ -1,0 +1,89 @@
+{
+ "reference": "bazel 9.3.1",
+ "rows": {
+  "query": {
+   "argv": [
+    "query",
+    "//:all"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:all_files"
+   ],
+   "stderr": [
+    "DEBUG: <WS>/MODULE.bazel:7:6: root print after module()",
+    "DEBUG: <WS>/MODULE.bazel:32:6: root print at the end",
+    "WARNING: <WS>/MODULE.bazel:1:7: The attribute 'compatibility_level' in module() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/MODULE.bazel:9:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/extra.MODULE.bazel:1:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: For repository 'regdep', the root module requires module version regdep@1.0, but got regdep@2.0 in the resolved dependency graph. Please update the version in your MODULE.bazel or set --check_direct_dependencies=off"
+   ]
+  },
+  "query_off": {
+   "argv": [
+    "query",
+    "--check_direct_dependencies=off",
+    "//:all"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:all_files"
+   ],
+   "stderr": [
+    "DEBUG: <WS>/MODULE.bazel:7:6: root print after module()",
+    "DEBUG: <WS>/MODULE.bazel:32:6: root print at the end",
+    "WARNING: <WS>/MODULE.bazel:1:7: The attribute 'compatibility_level' in module() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/MODULE.bazel:9:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/extra.MODULE.bazel:1:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file."
+   ]
+  },
+  "query_error": {
+   "argv": [
+    "query",
+    "--check_direct_dependencies=error",
+    "//:all"
+   ],
+   "exit_code": 48,
+   "stdout": [],
+   "stderr": [
+    "DEBUG: <WS>/MODULE.bazel:7:6: root print after module()",
+    "DEBUG: <WS>/MODULE.bazel:32:6: root print at the end",
+    "WARNING: <WS>/MODULE.bazel:1:7: The attribute 'compatibility_level' in module() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/MODULE.bazel:9:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/extra.MODULE.bazel:1:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "ERROR: For repository 'regdep', the root module requires module version regdep@1.0, but got regdep@2.0 in the resolved dependency graph. Please update the version in your MODULE.bazel or set --check_direct_dependencies=off",
+    "ERROR: Error computing the main repository mapping: Direct dependency check failed."
+   ]
+  },
+  "query_again": {
+   "argv": [
+    "query",
+    "//:all"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//:all_files"
+   ],
+   "stderr": [
+    "DEBUG: <WS>/MODULE.bazel:7:6: root print after module()",
+    "DEBUG: <WS>/MODULE.bazel:32:6: root print at the end",
+    "WARNING: <WS>/MODULE.bazel:1:7: The attribute 'compatibility_level' in module() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/MODULE.bazel:9:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: <WS>/extra.MODULE.bazel:1:10: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+    "WARNING: For repository 'regdep', the root module requires module version regdep@1.0, but got regdep@2.0 in the resolved dependency graph. Please update the version in your MODULE.bazel or set --check_direct_dependencies=off"
+   ]
+  },
+  "broken": {
+   "argv": [
+    "query",
+    "//:all"
+   ],
+   "exit_code": 48,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/MODULE.bazel:6:5: Traceback (most recent call last):",
+    "ERROR: Error computing the main repository mapping: error executing MODULE.bazel file for <root>"
+   ]
+  }
+ }
+}

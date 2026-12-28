@@ -1,0 +1,9 @@
+# A label in another module: the query needs the main repository mapping,
+# so the module graph is resolved (and checked) natively too.
+filegroup(
+    name = "all_files",
+    srcs = [
+        "BUILD.bazel",
+        "@dep_a//:MODULE.bazel",
+    ],
+)

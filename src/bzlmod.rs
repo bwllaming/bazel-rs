@@ -312,6 +312,10 @@ struct State {
     /// Module-wide order of retained tags ([`ExtensionTag::ordinal`]).
     next_tag_ordinal: usize,
     pending_attributes: Vec<PendingAttributes>,
+    /// The root module's warnings (ModuleThreadContext.addWarning), each
+    /// `LOCATION: MESSAGE`: reported once its module file ran
+    /// (ModuleFileFunction.execModuleFile, :686-688).
+    warnings: Vec<String>,
 }
 
 /// Values live in traced module slots, never in this untraced collector.
@@ -717,6 +721,12 @@ pub(crate) fn evaluate_source_with_includes(
         drop(model);
         finish_tag_attributes(&module, &mut collector.state.borrow_mut())
             .map_err(|e| format!("cannot record MODULE attributes in {filename}: {e}"))?;
+        // The module file (with its include()d segments) ran: its warnings
+        // (ModuleFileFunction.execModuleFile, :686-688; B114), after its
+        // print()s, before resolution's.
+        for warning in std::mem::take(&mut collector.state.borrow_mut().warnings) {
+            crate::note!("WARNING: {}", crate::location_printer::located(&warning));
+        }
         Ok::<_, String>(())
     })?;
     let mut state = collector.state.into_inner();
@@ -1527,7 +1537,20 @@ fn invoke<'v>(
                 validate_module_name(&name)?;
             }
             let version = kwargs.version("version")?;
+            // (Genuine's default is -1: an explicit -1 is no setting.)
+            let explicit_level = kwargs.0.contains_key("compatibility_level");
             let compatibility_level = kwargs.integer("compatibility_level", 0, i32::MIN)?;
+            // ModuleFileGlobals.module (:160-167): the root module's
+            // setting is a no-op (B114).
+            if explicit_level
+                && compatibility_level != -1
+                && collector.evaluation_context.role == ModuleRole::Root
+            {
+                state.warnings.push(format!(
+                    "{}: The attribute 'compatibility_level' in module() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+                    caller_location(eval)
+                ));
+            }
             let repo_name = kwargs
                 .0
                 .remove("repo_name")
@@ -1568,6 +1591,16 @@ fn invoke<'v>(
             let version = kwargs.version("version")?;
             let max_compatibility_level =
                 kwargs.integer("max_compatibility_level", -1, i32::MIN)?;
+            // ModuleFileGlobals.bazelDep (:291-298): the root module's
+            // setting is a no-op (B114).
+            if max_compatibility_level != -1
+                && collector.evaluation_context.role == ModuleRole::Root
+            {
+                state.warnings.push(format!(
+                    "{}: The attribute 'max_compatibility_level' in bazel_dep() is a no-op and will be removed in a future Bazel release. Please remove it from your MODULE.bazel file.",
+                    caller_location(eval)
+                ));
+            }
             let repo_name = match kwargs.0.remove("repo_name") {
                 None => DependencyRepoName::Default,
                 Some(v) if v.is_none() => DependencyRepoName::Nodep,

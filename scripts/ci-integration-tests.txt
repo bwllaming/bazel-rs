@@ -11,6 +11,7 @@ bazelrc
 bzl_visibility
 cache_gc
 cc_common_loading
+compatibility_level_warning
 configured_target_keys
 cquery
 cquery_artifacts
