@@ -116,6 +116,46 @@ that staged it (`changed while it was being staged`) and republishing the
 repository. Genuine chmods the shared inode and never re-checks it. The completed directory is renamed into
 `actions/<key>` as before.
 
+**Read-only output directories (B112).** An action may leave directories of
+its tree output read-only or unreadable: `chmod 555 "$1"`, `chmod -R 555`,
+`chmod 000` of a subdirectory, or bazel-skylib's `copy_directory` of an
+`empty_directory` (`rm -rf "$2" && cp -fR "$1/" "$2"`: a spawn sees a tree
+without files read-only, as genuine's does, so the copy is read-only too).
+rename(2) of a directory without write permission to another parent fails
+(`EACCES`: its `..` entry must be rewritten), and nothing can be linked,
+replaced or removed in it, so publication failed with `cannot publish tree
+…: Permission denied`. Genuine renames a sandboxed tree out of its sandbox
+or copies it when the rename fails (SandboxHelpers.moveOutputs) and makes
+every entry `0555` before it lists a directory (TreeArtifactValue.visitTree,
+ActionOutputMetadataStore's `setPathPermissions`). Natively the tree's walk
+(`walk_tree`, an output tree) gives every directory no link led to its
+owner's `rwx` where it lacks a bit, before listing it — the root, a nested
+read-only directory holding a file publication replaces by its store inode
+or unshares (`nlink > 1`), an unreadable directory — never through a link
+(`owner_writable_directory`: an `O_NOFOLLOW` descriptor and `fchmod`, by
+path only after an `lstat` found a directory its owner cannot open); the
+rename and each replacement retry once after making their directory
+writable again should anything have changed it since. Publication then
+seals the tree as always (directories `0555` deepest first, the root
+`TREE_ROOT_MODE`), whatever modes the action left. The same rule holds
+wherever a directory an action may have left read-only is renamed or
+emptied: the trash's renames of a reused root's subtrees (B105's read-only
+trees without files go in the background again instead of at once), the
+standalone execution root's replacements and output removals
+(docs/LOCAL_EXECROOT.md), the removal of work directories (also those
+`--sandbox_debug` keeps, swept once their command ended), the cache's
+collection and `clean`. An output that still cannot be published is a
+failed action on the action-failure console, never native's fatal report:
+a sandboxed spawn's as genuine's `Could not copy outputs from sandbox: …`
+(an EnvironmentalExecException, exit code 36). What checkOutputs rejects —
+a missing output, a tree whose walk failed (`error while validating output
+tree artifact …`), an unresolved symlink output that is no symlink, a file
+output that is a directory — is reported per output in output order, then
+`… failed: not all outputs were created or valid`. Genuine capture:
+tests/fixtures/readonly_tree_outputs (tests/readonly_tree_outputs.rs:
+sandboxed, `local` and `standalone`, published trees and a consumer's view
+equal to genuine's).
+
 **`actions.symlink` outputs are real symlinks.** Like
 `SymlinkAction.execute` (`analysis/actions/SymlinkAction.java:218-238`:
 `outputPath.createSymbolicLink(targetPath)` with the input's absolute path,

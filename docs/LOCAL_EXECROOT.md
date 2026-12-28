@@ -279,9 +279,14 @@ parameter files are written atomically (VirtualActionInput
 .atomicallyWriteRelativeTo). After success the outputs are published from X
 as before (`publish_file`/`publish_tree`), then put back in X: a file as the
 published inode, a tree as a real directory of the published inodes, a
-symlink with its text. A failed spawn leaves X as the process left it. X is
-never stashed for reuse (`reusable = false`); `--sandbox_debug` does not
-apply.
+symlink with its text. A tree the spawn left read-only (`chmod 555 "$1"`,
+a `cp -R` of a read-only tree without files) is made writable for its owner
+by the walk before it moves out of X, then sealed in the cache and again in
+X (B112, docs/HARDLINK_STAGING.md "Read-only output directories"); an
+output or placement replaced or removed later is made writable first, never
+through a link. A failed spawn leaves X as the process left it (a read-only
+tree included: the next run's `prepare_outputs` removes it). X is never
+stashed for reuse (`reusable = false`); `--sandbox_debug` does not apply.
 
 **Keys.** A `local`/`no-cache` action (`!may_be_cached`: it never reaches a
 shared cache), and one tagged `no-sandbox`/`nosandbox` (its own property

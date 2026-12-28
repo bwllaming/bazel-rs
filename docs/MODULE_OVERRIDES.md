@@ -105,3 +105,26 @@ On top of docs/GIT_OVERRIDES.md:
 
 Printed DEBUG lines taint the analysis snapshot, so a later snapshot hit
 never replays them.
+
+## No-op compatibility attributes (B114)
+
+Bazel 9.3 ignores `compatibility_level` in `module()` and
+`max_compatibility_level` in `bazel_dep()` (every module resolves at level
+0; `crate::module_graph`). Genuine warns about them in the root module only
+(ModuleFileGlobals.java:160-167, 291-298): `WARNING: LOCATION: The attribute
+'compatibility_level' in module() is a no-op and will be removed in a future
+Bazel release. Please remove it from your MODULE.bazel file.` for any value
+but the default -1 (an explicit 0 warns, an explicit -1 does not), and the
+same with `'max_compatibility_level' in bazel_dep()` per root `bazel_dep()`,
+an include()d segment's too. LOCATION is the call's left parenthesis
+(`MODULE.bazel:1:7` for `module(` at the start of a line), printed through
+`--attempt_to_print_relative_paths`. ModuleThreadContext collects them and
+ModuleFileFunction.execModuleFile (:686-688) reports them once the root
+module file (with its segments) ran: after its `print()` DEBUG lines, before
+resolution's `--check_direct_dependencies` warnings or errors, not at all
+when the file fails. Natively `crate::bzlmod` collects them for the root
+role and reports them after the evaluation, once per command (a `--batch`
+command of genuine's evaluates the root module every time; a snapshot hit
+replays them with the DEBUG lines). Genuine capture:
+`tests/fixtures/compatibility_level_warning` (`capture.py`,
+`reference_receipt.json`), checked by `tests/compatibility_level_warning.rs`.

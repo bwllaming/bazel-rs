@@ -101,6 +101,19 @@ SkyframeErrorProcessor.processAnalysisErrors under keepGoing
   the target itself) failed or is missing (a loading root cause), never for
   a cycle (SkyframeErrorProcessor :671-685), in label order (Bazel prints
   them in its error map's hash order);
+* a build whose analysis failed (and executed what it could) ends with
+  `ERROR: command succeeded, but there were loading phase errors` when a
+  root cause is a loading one (SkyframeErrorProcessor: a LoadingFailedCause
+  — a dependency that is no target of a package that loads, a target of a
+  package with errors, a repository that failed to fetch), else `…, but not
+  all targets were analyzed` (BuildView.createAnalysisFailureDetail
+  :760-784; `crate::failure_console::loading_root_cause`). A dependency
+  whose package does not exist or whose repository cannot be resolved (an
+  apparent name nothing maps, a module the depending module does not
+  depend on: a NoSuchPackageException, MissingEdgeError's
+  AnalysisFailedCause) is an analysis root cause (B113, genuine 9.3.1:
+  tests/fixtures/unresolved_repo_deps); both kinds still print `Analysis
+  failed`;
 * a `test` request runs only the tests that analyzed: a test whose analysis
   failed is not in the test summary (genuine capture).
 
@@ -129,8 +142,10 @@ runs. After execution:
 * the built targets' outputs (only those) and the action summary;
 * when anything failed: the failure detail (none after an execution failure,
   else the target pattern phase's, else `command succeeded, but there were
-  loading phase errors` after a missing dependency, else `command
-  succeeded, but not all targets were analyzed`; also `build`'s
+  loading phase errors` after a loading root cause (a missing target of a
+  loaded package, see "Analysis"; not a dependency whose package or
+  repository does not resolve, B113), else `command succeeded, but not all
+  targets were analyzed`; also `build`'s
   BuildFinished failure detail), the summary (a build whose every target
   failed counts Skymeld's workspace status action, `INFO: 1 process: 1
   internal.`), `ERROR: Build did NOT complete successfully`, exit code 1
