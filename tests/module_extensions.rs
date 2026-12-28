@@ -271,7 +271,11 @@ fn unused_unknown_routes_and_isolated_demands_do_not_fabricate_repositories() {
     let local = f.run(&["query", "//:copy"]);
     assert!(local.status.success(), "{}", error(&local));
     let unknown = f.run(&["query", "@@+files_extra+made//:data.txt"]);
-    reject(&unknown, "unknown canonical repository");
+    // Genuine 9.3.1's NoSuchPackageException (B115).
+    reject(
+        &unknown,
+        "no such package '@@+files_extra+made//': The repository '@@+files_extra+made' could not be resolved: Repository '@@+files_extra+made' is not defined",
+    );
     assert!(!error(&unknown).contains("UNUSED_EXTENSION_LOADED"));
     f.file("MODULE.bazel", "module(name='main')\ne=use_extension('//:ext.bzl','files',isolate=True)\nuse_repo(e,chosen='made')\n");
     reject(

@@ -2726,10 +2726,20 @@ impl RepositorySet {
     /// command loads names another module's repository. Native resolves the
     /// graph lazily otherwise; a check that is off or a root module without
     /// dependencies has nothing to check and keeps it lazy, and so does a
-    /// pinned (replaying) set.
-    pub fn check_root_direct_deps(&self) -> Result<(), String> {
+    /// pinned (replaying) set. So does a warning-only check whose resolution
+    /// would fetch remote registry files without a lockfile
+    /// (`remote_without_lockfile`): the lazy native profile leaves those
+    /// downloads to a command that needs the graph (NATIVE_BOUNDARY,
+    /// docs/REGISTRY_LOCKFILE.md). Any other resolution failure stays the
+    /// lazy demand's too: reported by the command that needs the graph,
+    /// never here (a query of the main repository still succeeds beside a
+    /// dependency no registry has, NATIVE_BOUNDARY: tests/repositories.rs,
+    /// tests/root_module_validation.rs).
+    pub fn check_root_direct_deps(&self, remote_without_lockfile: bool) -> Result<(), String> {
+        let mode = self.state.options.check_direct_dependencies;
         if self.pinned_tables().is_some()
-            || self.state.options.check_direct_dependencies == module_graph::CheckDirectDeps::Off
+            || mode == module_graph::CheckDirectDeps::Off
+            || (remote_without_lockfile && mode == module_graph::CheckDirectDeps::Warning)
         {
             return Ok(());
         }
@@ -2740,13 +2750,12 @@ impl RepositorySet {
         {
             return Ok(());
         }
-        self.resolve_graph().map(|_| ()).map_err(|error| {
-            if error == module_graph::DIRECT_DEPS_CHECK_FAILED {
-                format!("Error computing the main repository mapping: {error}")
-            } else {
-                error
+        match self.resolve_graph() {
+            Err(error) if error == module_graph::DIRECT_DEPS_CHECK_FAILED => {
+                Err(main_repository_mapping_error(error))
             }
-        })
+            _ => Ok(()),
+        }
     }
 
     /// Whether module resolution already ran and succeeded in this
@@ -9907,6 +9916,19 @@ fn lock_ignoring_poison<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A resolution failure as the main repository mapping's
+/// (RepositoryMappingFunction): `--check_direct_dependencies=error`'s
+/// failure is reported as `Error computing the main repository mapping:
+/// Direct dependency check failed.` by every command that computes the
+/// mapping (B118; `mod` computes none and keeps the bare message); any
+/// other error as it is.
+pub fn main_repository_mapping_error(error: String) -> String {
+    if error == module_graph::DIRECT_DEPS_CHECK_FAILED {
+        format!("Error computing the main repository mapping: {error}")
+    } else {
+        error
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

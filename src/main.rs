@@ -1385,7 +1385,9 @@ fn run() -> Result<(), String> {
             .any(|raw| raw.starts_with("http://") || raw.starts_with("https://"))
         && root.join("MODULE.bazel").is_file()
     {
-        repositories.resolve_graph()?;
+        repositories
+            .resolve_graph()
+            .map_err(bazel_rs::repository::main_repository_mapping_error)?;
     }
     // The main repository mapping's direct dependency check (B118/B119):
     // every command that computes the mapping (its target patterns), also
@@ -1396,7 +1398,11 @@ fn run() -> Result<(), String> {
         command.as_str(),
         "build" | "test" | "run" | "coverage" | "query" | "cquery" | "aquery" | "fetch"
     ) {
-        repositories.check_root_direct_deps()?;
+        let remote_without_lockfile = lockfile_mode == bazel_rs::lockfile::LockfileMode::Off
+            && raw_registries
+                .iter()
+                .any(|raw| raw.starts_with("http://") || raw.starts_with("https://"));
+        repositories.check_root_direct_deps(remote_without_lockfile)?;
     }
     bazel_rs::perf_mark("startup.modules");
     // BazelLockFileModule.afterCommand (Bazel 9.3 :63-100) runs in

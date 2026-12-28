@@ -3139,11 +3139,16 @@ fn evaluate_in_with_prints(
         // PackageLookupFunction's NoSuchPackageException of
         // RepositoryFetchFunction's `Repository '@@R' is not defined`, a
         // missing edge like an unresolvable apparent name
-        // (crate::label::unresolvable_package_message). Any other failure
-        // to provide the root keeps its own message.
-        match repositories.repository_defined(&package.repository) {
-            Ok(false) => undefined_repository_message(package),
-            _ => error,
+        // (crate::label::unresolvable_package_message); also a query's
+        // pattern (genuine: `query @@nonexistent+//:file`, exit 7). Any
+        // other failure to provide the root keeps its own message (the
+        // explicit-module profile's empty @bazel_tools: its own words).
+        if error.starts_with("unknown canonical repository ")
+            && repositories.repository_defined(&package.repository) == Ok(false)
+        {
+            undefined_repository_message(package)
+        } else {
+            error
         }
     })?;
     // PackageLookupFunction: a package inside an ignored directory is
