@@ -2715,6 +2715,40 @@ impl RepositorySet {
         Ok(found)
     }
 
+    /// The main repository mapping Bazel computes before a command that
+    /// loads packages does anything else (RepositoryMappingFunction, through
+    /// BazelDepGraphFunction's module resolution), as far as its
+    /// `--check_direct_dependencies` check goes (B118/B119, genuine 9.3.1:
+    /// tests/fixtures/compatibility_level_warning `*_mainonly*`): the root
+    /// module's direct dependencies against the resolved graph, warned about
+    /// (or failing the command, `Error computing the main repository
+    /// mapping: Direct dependency check failed.`) also when nothing the
+    /// command loads names another module's repository. Native resolves the
+    /// graph lazily otherwise; a check that is off or a root module without
+    /// dependencies has nothing to check and keeps it lazy, and so does a
+    /// pinned (replaying) set.
+    pub fn check_root_direct_deps(&self) -> Result<(), String> {
+        if self.pinned_tables().is_some()
+            || self.state.options.check_direct_dependencies == module_graph::CheckDirectDeps::Off
+        {
+            return Ok(());
+        }
+        let root = self.root_module()?;
+        if root
+            .module_file()
+            .is_none_or(|module| module.effective_dependencies().next().is_none())
+        {
+            return Ok(());
+        }
+        self.resolve_graph().map(|_| ()).map_err(|error| {
+            if error == module_graph::DIRECT_DEPS_CHECK_FAILED {
+                format!("Error computing the main repository mapping: {error}")
+            } else {
+                error
+            }
+        })
+    }
+
     /// Whether module resolution already ran and succeeded in this
     /// invocation (without starting it).
     pub fn graph_resolved(&self) -> bool {

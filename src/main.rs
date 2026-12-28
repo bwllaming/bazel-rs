@@ -1387,6 +1387,17 @@ fn run() -> Result<(), String> {
     {
         repositories.resolve_graph()?;
     }
+    // The main repository mapping's direct dependency check (B118/B119):
+    // every command that computes the mapping (its target patterns), also
+    // when nothing it loads names another module. (Free where the graph is
+    // resolved anyway: above, in any build's toolchain resolution, in a
+    // loading phase of more than one package.)
+    if matches!(
+        command.as_str(),
+        "build" | "test" | "run" | "coverage" | "query" | "cquery" | "aquery" | "fetch"
+    ) {
+        repositories.check_root_direct_deps()?;
+    }
     bazel_rs::perf_mark("startup.modules");
     // BazelLockFileModule.afterCommand (Bazel 9.3 :63-100) runs in
     // LockfileMode.UPDATE/REFRESH only and combines BazelModuleResolution-

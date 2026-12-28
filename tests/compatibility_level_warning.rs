@@ -9,13 +9,15 @@
 //! module every time). Pinned by a genuine capture
 //! (tests/fixtures/compatibility_level_warning: capture.py,
 //! reference_receipt.json): exit code, stdout and stderr's DEBUG, WARNING
-//! and ERROR lines of `query //:all` per case.
+//! and ERROR lines of `query //:all` per case. B118/B119: the main
+//! repository mapping's direct dependency check also when the BUILD file
+//! names no other module's label (`*_mainonly*`), and its failure under
+//! `--check_direct_dependencies=error` (`Error computing the main repository
+//! mapping: Direct dependency check failed.`, exit 48; also of `build` and
+//! `cquery`).
 //!
-//! Declared (docs/OSS_CORPUS.md B118): under `--check_direct_dependencies=error` native prints the
-//! check's ERROR but its `query` does not fail (genuine: `Error computing
-//! the main repository mapping: Direct dependency check failed.`, exit 48;
-//! compared up to the check's ERROR); a failing root module file's error is
-//! starlark-rust's traceback (compared: the exit code, and no warning).
+//! Declared: a failing root module file's error is starlark-rust's
+//! traceback (compared: the exit code, and no warning).
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -27,8 +29,9 @@ fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compatibility_level_warning")
 }
 
-/// capture.py's cases: (case, cache, workspace, flags).
-const CASES: [(&str, &str, &str, &[&str]); 5] = [
+/// capture.py's cases: (case, cache, workspace, flags); the command is
+/// capture.py's `command(case)`.
+const CASES: [(&str, &str, &str, &[&str]); 9] = [
     ("query", "query", "ws", &[]),
     (
         "query_off",
@@ -44,7 +47,38 @@ const CASES: [(&str, &str, &str, &[&str]); 5] = [
     ),
     ("query_again", "query", "ws", &[]),
     ("broken", "broken", "ws_broken", &[]),
+    ("query_mainonly", "query_mainonly", "ws_mainonly", &[]),
+    (
+        "query_mainonly_error",
+        "query_mainonly_error",
+        "ws_mainonly",
+        &["--check_direct_dependencies=error"],
+    ),
+    (
+        "build_mainonly_error",
+        "build_mainonly_error",
+        "ws_mainonly",
+        &["--check_direct_dependencies=error"],
+    ),
+    (
+        "cquery_mainonly_error",
+        "cquery_mainonly_error",
+        "ws_mainonly",
+        &["--check_direct_dependencies=error"],
+    ),
 ];
+
+/// capture.py's workspace whose BUILD file names no other module's label.
+const MAINONLY: &str = "filegroup(\n    name = \"all_files\",\n    srcs = [\"BUILD.bazel\"],\n)\n";
+
+/// capture.py's `command(case)`.
+fn command(case: &str) -> &'static str {
+    match case.split('_').next() {
+        Some("build") => "build",
+        Some("cquery") => "cquery",
+        _ => "query",
+    }
+}
 
 /// capture.py's failing root module file.
 const BROKEN: &str = "module(\n    name = \"broken\",\n    compatibility_level = 1,\n)\n\nfail(\"broken module file\")\n";
@@ -86,6 +120,8 @@ fn root_module_compatibility_levels_warn_like_genuine() {
     copy_dir(&fixture_dir().join("workspace"), &root.join("ws"));
     copy_dir(&fixture_dir().join("workspace"), &root.join("ws_broken"));
     fs::write(root.join("ws_broken/MODULE.bazel"), BROKEN).unwrap();
+    copy_dir(&fixture_dir().join("workspace"), &root.join("ws_mainonly"));
+    fs::write(root.join("ws_mainonly/BUILD.bazel"), MAINONLY).unwrap();
     copy_dir(&fixture_dir().join("registry"), &root.join("registry"));
     fs::create_dir_all(root.join("home")).unwrap();
     let repo = env!("CARGO_MANIFEST_DIR");
@@ -101,7 +137,7 @@ fn root_module_compatibility_levels_warn_like_genuine() {
                 root.join("cases").join(cache).display()
             ))
             .args([
-                "query",
+                command(case),
                 "--experimental-builtin-modules",
                 "--lockfile_mode=off",
             ])
@@ -140,18 +176,8 @@ fn root_module_compatibility_levels_warn_like_genuine() {
         let row = &receipt["rows"][case];
         let genuine_stderr = strings(&row["stderr"]);
         let code = i64::from(output.status.code().unwrap_or(-1));
+        assert_eq!(row["argv"][0], command(case), "{case}");
         match case {
-            "query_error" => {
-                // Up to the check's ERROR (declared, see the module).
-                let upto = |lines: &[String]| -> Vec<String> {
-                    let end = lines
-                        .iter()
-                        .position(|line| line.starts_with("ERROR: "))
-                        .map_or(lines.len(), |at| at + 1);
-                    lines[..end].to_vec()
-                };
-                assert_eq!(upto(&stderr), upto(&genuine_stderr), "{case}: {raw_stderr}");
-            }
             "broken" => {
                 assert_eq!(
                     code,

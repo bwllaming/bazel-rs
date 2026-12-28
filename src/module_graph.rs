@@ -1633,10 +1633,14 @@ fn verify_root_direct_deps(
         }
     }
     if failure {
-        return Err("Direct dependency check failed.".to_owned());
+        return Err(DIRECT_DEPS_CHECK_FAILED.to_owned());
     }
     Ok(())
 }
+
+/// The resolution failure of `--check_direct_dependencies=error`
+/// (BazelModuleResolutionFunction, :285-289).
+pub const DIRECT_DEPS_CHECK_FAILED: &str = "Direct dependency check failed.";
 
 fn selected_key<'a>(key: &Key, selected: &'a Selection) -> Result<&'a Key, String> {
     selected
