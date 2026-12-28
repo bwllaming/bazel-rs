@@ -45,7 +45,7 @@ const MODES: &[(&str, Mode)] = &[
     ("build_repo_and_target_kg", Mode::Unordered),
     ("build_repo_and_pkg_kg", Mode::Unordered),
     ("test_repo_and_target_kg", Mode::Unordered),
-    // Declared, pre-existing (docs/OSS_CORPUS.md B113): a canonical name no
+    // Declared, pre-existing (docs/OSS_CORPUS.md B115): a canonical name no
     // repository has is native's fatal `unknown canonical repository`
     // report (`--keep_going`: its one ERROR line in place of genuine's
     // two, no `Analysis failed`; the rest, the last line included, is
@@ -55,7 +55,7 @@ const MODES: &[(&str, Mode)] = &[
         "build_unknown_canonical_kg",
         Mode::From("INFO: Build succeeded for only"),
     ),
-    // ... and a dependency in a package with errors is reported with
+    // ... and a dependency in a package with errors (B116) is reported with
     // starlark-rust's traceback on native's fatal path (`--keep_going`:
     // without genuine's `Target 'L' contains an error and its package is
     // in error` event, so `not all targets were analyzed`).

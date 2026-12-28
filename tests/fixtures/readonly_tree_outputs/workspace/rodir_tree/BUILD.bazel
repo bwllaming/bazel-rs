@@ -1,0 +1,8 @@
+load("//:defs.bzl", "tree")
+
+# A tree output whose parent (the rule's output directory) the action
+# leaves read-only (B112 review).
+tree(
+    name = "t",
+    cmd = 'mkdir -p "$1/sub" && echo t > "$1/sub/f" && chmod -R 555 "$(dirname "$1")"',
+)

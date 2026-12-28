@@ -1,0 +1,78 @@
+load("//:defs.bzl", "file_out")
+
+# Declared file outputs an action makes something else than a regular
+# file (B112 review): a symlink to a sibling output, to a host file, to
+# nothing, to a directory; a FIFO; a directory (two of them).
+
+genrule(
+    name = "g_link_sibling",
+    outs = [
+        "g_link_sibling_target.txt",
+        "g_link_sibling.txt",
+    ],
+    cmd = "echo s > $(location g_link_sibling_target.txt) && ln -s g_link_sibling_target.txt $(location g_link_sibling.txt)",
+)
+
+genrule(
+    name = "g_link_abs",
+    outs = ["g_link_abs.txt"],
+    cmd = "ln -s /bin/sh $@",
+)
+
+genrule(
+    name = "g_dangling",
+    outs = ["g_dangling.txt"],
+    cmd = "ln -s missing $@",
+)
+
+genrule(
+    name = "g_link_dir",
+    outs = ["g_link_dir.txt"],
+    cmd = "ln -s /usr $@",
+)
+
+genrule(
+    name = "g_fifo",
+    outs = ["g_fifo.txt"],
+    cmd = "mkfifo $@",
+)
+
+genrule(
+    name = "g_dirs",
+    outs = [
+        "g_dir_a.txt",
+        "g_dir_b.txt",
+    ],
+    cmd = "mkdir $(location g_dir_a.txt) $(location g_dir_b.txt)",
+)
+
+file_out(
+    name = "s_link_sibling",
+    cmd = 'echo s > "$2" && ln -s "$(basename "$2")" "$1"',
+    with_target = True,
+)
+
+file_out(
+    name = "s_link_abs",
+    cmd = 'ln -s /bin/sh "$1"',
+)
+
+file_out(
+    name = "s_dangling",
+    cmd = 'ln -s missing "$1"',
+)
+
+file_out(
+    name = "s_link_dir",
+    cmd = 'ln -s /usr "$1"',
+)
+
+file_out(
+    name = "s_fifo",
+    cmd = 'rm -f "$1" && mkfifo "$1"',
+)
+
+file_out(
+    name = "s_dir",
+    cmd = 'rm -f "$1" && mkdir "$1"',
+)

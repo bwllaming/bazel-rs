@@ -1,0 +1,7 @@
+load("//:defs.bzl", "file_out")
+
+# The same with a Starlark rule's file output.
+file_out(
+    name = "s",
+    cmd = 'echo s > "$1" && chmod -R 555 "$(dirname "$1")"',
+)

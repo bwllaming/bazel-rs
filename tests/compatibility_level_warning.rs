@@ -11,7 +11,7 @@
 //! reference_receipt.json): exit code, stdout and stderr's DEBUG, WARNING
 //! and ERROR lines of `query //:all` per case.
 //!
-//! Declared: under `--check_direct_dependencies=error` native prints the
+//! Declared (docs/OSS_CORPUS.md B118): under `--check_direct_dependencies=error` native prints the
 //! check's ERROR but its `query` does not fail (genuine: `Error computing
 //! the main repository mapping: Direct dependency check failed.`, exit 48;
 //! compared up to the check's ERROR); a failing root module file's error is

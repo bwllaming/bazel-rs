@@ -31,16 +31,47 @@ leaves its tree read-only and fails with `--define=fail=1`: built failing
 then built again without the define; rows: both exit codes and the
 published tree.
 
+The review of B112 added outputs in a rule output directory the action
+leaves read-only (`chmod -R 555` of it: a tree, a genrule's and a Starlark
+rule's file, an unresolved symlink output) and file outputs that are links
+to a file (another output, a host file), built with the trees (row
+`other_outputs`), and file outputs that are a dangling link, a link to a
+directory or a directory (two: only the first is reported), built one by
+one, sandboxed and local (rows `bad_*/TARGET`: the exit code and the ERROR,
+`Target` and `--verbose_failures` lines).
+
   capture.py --bazel <genuine bazel 9.3.1> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
 """
-import argparse, json, os, re, shutil, subprocess, sys
+import argparse, hashlib, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 TREES = ["empty", "copy_of_empty", "ro_root", "ro_empty", "ro_nested", "ro_links",
          "unreadable_sub"]
 TARGETS = ["//:consume"] + ["//:" + tree for tree in TREES]
+# Outputs in a rule output directory the action leaves read-only, and file
+# outputs that are links to a file (the review of B112): built with the
+# trees; listed as a tree, files (mode, content), a link's text, and a link
+# to a host file by its content's digest (its mode is the host file's).
+OTHER_TARGETS = ["//rodir_tree:t", "//rodir_file:f", "//rodir_sfile:s", "//rodir_link:l",
+                 "//bad:g_link_sibling", "//bad:s_link_sibling", "//bad:g_link_abs",
+                 "//bad:s_link_abs"]
+OTHER_TREES = ["rodir_tree/t"]
+OTHER_FILES = ["rodir_file/f.txt", "rodir_sfile/s.txt", "bad/g_link_sibling.txt",
+               "bad/s_link_sibling.txt"]
+OTHER_LINKS = ["rodir_link/l"]
+HOST_LINKS = ["bad/g_link_abs.txt", "bad/s_link_abs.txt"]
+# File outputs an action makes something else than a file, each built alone
+# (a failure): (row, target). A FIFO is not captured: genuine 9.3.1 blocks
+# reading it (its digest) and never ends.
+BAD = ["//bad:g_dangling", "//bad:s_dangling", "//bad:g_link_dir", "//bad:s_link_dir",
+       "//bad:g_dirs", "//bad:s_dir"]
+BAD_CASES = [
+    ("bad_sandboxed", []),
+    ("bad_local", ["--spawn_strategy=local"]),
+]
+BAD_LINE = re.compile(r"^(ERROR: |Target //|Use --verbose_failures)")
 # (case, flags)
 CASES = [
     ("sandboxed", []),
@@ -76,6 +107,21 @@ def listing(bin_dir, trees):
             else:
                 with open(path) as f:
                     lines.append(f"{tree} {entry}: f {mode} {f.read().strip()}")
+    return lines
+
+
+def other_listing(bin_dir):
+    """The other outputs (OTHER_TARGETS), links followed but a link output's."""
+    lines = listing(bin_dir, OTHER_TREES)
+    for name in OTHER_FILES:
+        path = os.path.join(bin_dir, name)
+        with open(path) as f:
+            lines.append(f"{name}: f {os.stat(path).st_mode & 0o7777:o} {f.read().strip()}")
+    for name in OTHER_LINKS:
+        lines.append(f"{name}: l {os.readlink(os.path.join(bin_dir, name))}")
+    for name in HOST_LINKS:
+        with open(os.path.join(bin_dir, name), "rb") as f:
+            lines.append(f"{name}: sha256 {hashlib.sha256(f.read()).hexdigest()}")
     return lines
 
 
@@ -120,7 +166,7 @@ def main():
     rows = {}
     for case, flags in CASES:
         ws = workspace(case)
-        result = run(case, ["build", "--jobs=1"] + flags + TARGETS, ws)
+        result = run(case, ["build", "--jobs=1"] + flags + TARGETS + OTHER_TARGETS, ws)
         rows[f"{case}/exit"] = [str(result.returncode)]
         if result.returncode != 0:
             sys.exit(f"{case}: exit {result.returncode}\n{result.stdout}{result.stderr}")
@@ -130,6 +176,7 @@ def main():
         with open(os.path.join(bin_dir, "consume.txt")) as f:
             rows[f"{case}/consume"] = f.read().splitlines()
         rows[f"{case}/outputs"] = listing(bin_dir, TREES)
+        rows[f"{case}/other_outputs"] = other_listing(bin_dir)
     for case, failing, after in FAIL_CASES:
         ws = workspace(case)
         first = run(case, ["build", "--jobs=1", "--define=fail=1"] + failing + ["//:flaky"], ws)
@@ -139,6 +186,13 @@ def main():
             sys.exit(f"{case}: exits {first.returncode}, {second.returncode}\n"
                      f"{first.stderr}\n{second.stderr}")
         rows[f"{case}/outputs"] = listing(os.path.join(ws, "bazel-bin"), ["flaky"])
+    for case, flags in BAD_CASES:
+        ws = workspace(case)
+        for target in BAD:
+            result = run(case, ["build", "--jobs=1"] + flags + [target], ws)
+            rows[f"{case}/{target}"] = [str(result.returncode)] + [
+                line.replace(ws, "<WS>") for line in result.stderr.splitlines()
+                if BAD_LINE.match(line)]
     version = subprocess.run([args.bazel, "--version"], capture_output=True,
                              text=True).stdout.strip() if args.bazel else "native"
     subprocess.run(["chmod", "-R", "u+rwx", scratch])

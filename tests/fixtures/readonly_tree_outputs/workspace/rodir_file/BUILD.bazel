@@ -1,0 +1,6 @@
+# A file output in a rule output directory the action leaves read-only.
+genrule(
+    name = "f",
+    outs = ["f.txt"],
+    cmd = "echo f > $@ && chmod -R 555 $(RULEDIR)",
+)

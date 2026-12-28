@@ -5654,11 +5654,17 @@ fn unshare_output(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
     let copy = temporary(parent, "unshare");
     let copied = fs::copy(path, &copy).or_else(|error| {
         // A directory the action left read-only (B112): writable for its
-        // owner first (sealed with its tree, if it is one, at publication).
+        // owner first (sealed with its tree, if it is one, at publication);
+        // a file it left unreadable (`chmod 000`): readable for its owner
+        // (genuine chmods the shared inode before reading it,
+        // OutputPermissions.READONLY), never through a link.
         if error.kind() != io::ErrorKind::PermissionDenied {
             return Err(error);
         }
         owner_writable_directory(parent)?;
+        if metadata.permissions().mode() & 0o400 == 0 {
+            chmod_unopenable(path, rustix::fs::FileType::RegularFile, |mode| mode | 0o400)?;
+        }
         fs::copy(path, &copy)
     });
     copied.map_err(|e| io_error("cannot copy output", path, e))?;
@@ -5682,9 +5688,8 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 /// created, replaced or removed in it; one without read or search
 /// permission cannot be listed or walked. Never through a link at `path`:
 /// the directory is opened `O_NOFOLLOW` and changed through its descriptor;
-/// one its owner cannot open (no read permission) is changed by path after
-/// an `lstat` found a directory there. Anything but a directory (a link, a
-/// file, nothing) is left alone.
+/// one its owner cannot open (no read permission) by [`chmod_unopenable`].
+/// Anything but a directory (a link, a file, nothing) is left alone.
 fn owner_writable_directory(path: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, Mode, OFlags, fchmod, fstat, openat};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -5700,12 +5705,7 @@ fn owner_writable_directory(path: &Path) -> io::Result<()> {
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let metadata = fs::symlink_metadata(path)?;
-            let mode = metadata.permissions().mode();
-            if metadata.is_dir() && mode & 0o700 != 0o700 {
-                fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
-            }
-            Ok(())
+            chmod_unopenable(path, rustix::fs::FileType::Directory, |mode| mode | 0o700)
         }
         // A link (ELOOP), anything but a directory (ENOTDIR) or nothing.
         Err(error)
@@ -5718,6 +5718,131 @@ fn owner_writable_directory(path: &Path) -> io::Result<()> {
         }
         Err(error) => Err(error),
     }
+}
+
+/// Change the permission bits of the entry at `path` — of type `kind` (a
+/// directory or a regular file), which its owner cannot open (no read
+/// permission) — to `mode(current)`, never through a link at `path`
+/// (review of B112: a link swapped in after an `lstat` must not get a
+/// store blob's mode changed). Linux: opened `O_PATH | O_NOFOLLOW` (which
+/// needs no permission on it; a link opens as the link itself), its type
+/// checked with `fstat` and its mode changed through the descriptor's own
+/// inode, `/proc/self/fd/N` (fchmod refuses `O_PATH` descriptors; glibc's
+/// `fchmodat(AT_SYMLINK_NOFOLLOW)` does the same). Elsewhere (macOS):
+/// `fchmodat(AT_SYMLINK_NOFOLLOW)` after an `lstat` found that type, which
+/// changes a link swapped in meanwhile itself, never its target. Anything
+/// else at `path` (or nothing) is left alone.
+#[cfg(target_os = "linux")]
+fn chmod_unopenable(
+    path: &Path,
+    kind: rustix::fs::FileType,
+    mode: impl Fn(u32) -> u32,
+) -> io::Result<()> {
+    use rustix::fs::{CWD, FileType, Mode, OFlags, fstat, openat};
+    use std::os::fd::AsRawFd as _;
+    let mut flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    if kind == FileType::Directory {
+        flags |= OFlags::DIRECTORY;
+    }
+    let opened = crate::fd_budget::retry(|| {
+        openat(CWD, path, flags, Mode::empty()).map_err(io::Error::from)
+    });
+    let descriptor = match opened {
+        Ok(descriptor) => descriptor,
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR]
+                    .iter()
+                    .any(|errno| error.raw_os_error() == Some(errno.raw_os_error())) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let stat = fstat(&descriptor)?;
+    if FileType::from_raw_mode(stat.st_mode) != kind {
+        return Ok(());
+    }
+    let current = crate::platform::stat_mode(&stat) & 0o7777;
+    let wanted = mode(current);
+    if wanted != current {
+        fs::set_permissions(
+            format!("/proc/self/fd/{}", descriptor.as_raw_fd()),
+            fs::Permissions::from_mode(wanted),
+        )?;
+    }
+    Ok(())
+}
+
+/// [`chmod_unopenable`] where no `O_PATH` exists.
+#[cfg(not(target_os = "linux"))]
+fn chmod_unopenable(
+    path: &Path,
+    kind: rustix::fs::FileType,
+    mode: impl Fn(u32) -> u32,
+) -> io::Result<()> {
+    use rustix::fs::{AtFlags, CWD, FileType};
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if FileType::from_raw_mode(metadata.mode() as rustix::fs::RawMode) != kind {
+        return Ok(());
+    }
+    let current = metadata.permissions().mode() & 0o7777;
+    let wanted = mode(current);
+    if wanted != current {
+        rustix::fs::chmodat(CWD, path, mode_of(wanted), AtFlags::SYMLINK_NOFOLLOW)?;
+    }
+    Ok(())
+}
+
+/// Replace the file output `path`, a symlink that resolves to a regular
+/// file, by a copy of that file (its content and mode; publication
+/// normalizes the mode): genuine follows such a link
+/// (ActionOutputMetadataStore reads the output through it); a native
+/// output lives in its action's own cache entry, where the link would not
+/// resolve (docs/HARDLINK_STAGING.md "Read-only output directories"). A
+/// parent the action left read-only is made writable for its owner first.
+fn materialize_output_link(path: &Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("invalid output path {}", path.display()))?;
+    let copy = temporary(parent, "link");
+    let copied = fs::copy(path, &copy).or_else(|error| {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        owner_writable_directory(parent)?;
+        fs::copy(path, &copy)
+    });
+    copied.and_then(|_| fs::rename(&copy, path)).map_err(|e| {
+        let _ = fs::remove_file(&copy);
+        io_error("cannot copy the file the output links to", path, e)
+    })
+}
+
+/// Rename the execution-root output `source` to `target` (in the
+/// completed entry: another parent). A directory the action left read-only
+/// refuses it (B112): a tree's root (rename(2) rewrites its `..`) or the
+/// source's parent (`chmod -R 555 $(RULEDIR)`, any output in it); on
+/// `EACCES`/`EPERM` both are made writable for their owner, never through a
+/// link ([`owner_writable_directory`]; the parent always lies in the
+/// execution root), and the rename is tried once more. Genuine moves a
+/// sandboxed spawn's outputs by rename and copies them when that fails
+/// (SandboxHelpers.moveOutputs) and leaves a standalone spawn's in place.
+fn rename_output(source: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(source, target).or_else(|error| {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        owner_writable_directory(source)?;
+        if let Some(parent) = source.parent() {
+            owner_writable_directory(parent)?;
+        }
+        fs::rename(source, target)
+    })
 }
 
 /// [`owner_writable_directory`] where an `lstat` of `path` gave `metadata`:
@@ -8492,7 +8617,7 @@ fn publish_file(cas: &Path, root: &Path, source: &Path, target: &Path) -> Result
         ensure_directory(parent)?;
     }
     let blob = ensure_blob_hashed(cas, &input, root, Some(state))?;
-    if hard_link(&blob, target).is_ok() || fs::rename(source, target).is_ok() {
+    if hard_link(&blob, target).is_ok() || rename_output(source, target).is_ok() {
         count_link(true);
     } else {
         link_ensured_blob(cas, root, &input, target, OUTPUT_MODE)?;
@@ -8528,16 +8653,9 @@ fn publish_tree(
     // A root without write permission cannot move to another parent
     // (rename(2) rewrites its `..`; B112): the walk made it writable for
     // its owner ([`walk_tree`]); should anything have taken that away
-    // since, it is made so again (never through a link) and the rename
-    // retried. Sealed below.
-    let renamed = fs::rename(source, target).or_else(|error| {
-        if error.kind() != io::ErrorKind::PermissionDenied {
-            return Err(error);
-        }
-        owner_writable_directory(source)?;
-        fs::rename(source, target)
-    });
-    renamed.map_err(|e| io_error("cannot publish tree", target, e))?;
+    // since, or the action left the tree's parent read-only, they are
+    // made so ([`rename_output`]). Sealed below.
+    rename_output(source, target).map_err(|e| io_error("cannot publish tree", target, e))?;
     count_link(true);
     if !tree.links.is_empty() {
         materialize_links(target, &tree, &linked, &|name| {
@@ -12262,42 +12380,105 @@ fn execute_with_remote_inner(
     // SkyframeActionExecutor.checkOutputs: every output the action did not
     // create (reportMissingOutputFile) or created invalid — a tree whose
     // walk failed (reportOutputTreeArtifactErrors), an unresolved symlink
-    // output that is no symlink, a file output that is a directory
-    // (checkForUnsoundDirectoryOutput) — is reported in output order, then
-    // the action fails with `not all outputs were created or valid`, on the
-    // action-failure console (B112: never native's fatal path).
-    let problems: Vec<crate::action_console::OutputProblem<'_>> = outputs
+    // output that is no symlink, a file output that is a symlink that does
+    // not resolve (`is a dangling symbolic link`) — is reported in output
+    // order, then the action fails with `not all outputs were created or
+    // valid`, on the action-failure console (B112: never native's fatal
+    // path, never a publication failure). A file output that is (or
+    // resolves to) a directory ends the check there
+    // (checkForUnsoundDirectoryOutput returns at the first). Genuine capture
+    // tests/fixtures/readonly_tree_outputs (`bad/`).
+    let persistent_execroot = (!sandboxed && !worker_sandboxed).then_some(execroot.as_path());
+    let mut problems: Vec<crate::action_console::OutputProblem<'_>> = Vec::new();
+    for name in outputs
         .iter()
         .filter(|name| !remote_only.contains_key(*name))
-        .filter_map(|name| {
-            use crate::action_console::OutputProblem;
-            let tree = action.extra.tree_outputs.contains(name);
-            let symlink = action.extra.symlink_outputs.contains(name);
-            let found = fs::symlink_metadata(execroot.join(spawn_path(name)));
-            match found {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    Some(OutputProblem::Missing { path: name, tree })
-                }
-                Ok(metadata) if symlink && !metadata.file_type().is_symlink() => {
-                    Some(OutputProblem::Invalid(format!(
-                        "declared output '{}' is not a symlink",
-                        pretty_output(name)
-                    )))
-                }
-                Ok(metadata) if !tree && !symlink && metadata.is_dir() => {
-                    Some(OutputProblem::Invalid(format!(
-                        "output '{}' of {} is a directory but was not declared as such",
-                        pretty_output(name),
-                        crate::action_console::target_label(action)
-                    )))
-                }
-                _ => match tree_reads.get(name) {
-                    Some(Err(error)) => Some(OutputProblem::Invalid(error.clone())),
-                    _ => None,
-                },
+    {
+        use crate::action_console::OutputProblem;
+        let tree = action.extra.tree_outputs.contains(name);
+        let symlink = action.extra.symlink_outputs.contains(name);
+        // A file output a spawn made (a native transform's are links by
+        // design).
+        let file = !tree && !symlink && symlink_target.is_none();
+        let path = execroot.join(spawn_path(name));
+        let unsound = || {
+            OutputProblem::Invalid(format!(
+                "output '{}' of {} is a directory but was not declared as such",
+                pretty_output(name),
+                crate::action_console::target_label(action)
+            ))
+        };
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                problems.push(OutputProblem::Missing { path: name, tree });
             }
-        })
-        .collect();
+            Ok(metadata) if symlink && !metadata.file_type().is_symlink() => {
+                problems.push(OutputProblem::Invalid(format!(
+                    "declared output '{}' is not a symlink",
+                    pretty_output(name)
+                )));
+            }
+            Ok(metadata) if file && metadata.is_dir() => {
+                problems.push(unsound());
+                break;
+            }
+            Ok(metadata) if file && metadata.file_type().is_symlink() => {
+                // Genuine reads the output through the link once the
+                // spawn's sandbox and temporary directory are gone
+                // (ActionOutputMetadataStore: any failure to stat it is
+                // reportMissingOutputFile's dangling link).
+                let into_work = fs::read_link(&path).is_ok_and(|target| {
+                    target.is_absolute()
+                        && target.starts_with(&work.0)
+                        && !persistent_execroot.is_some_and(|execroot| target.starts_with(execroot))
+                });
+                match fs::metadata(&path) {
+                    Ok(resolved) if !into_work && resolved.is_dir() => {
+                        problems.push(unsound());
+                        break;
+                    }
+                    // A link to a regular file: genuine's output is the
+                    // file it resolves to (its metadata read through the
+                    // link); natively the link becomes a copy of that file,
+                    // before anything is published (a link to another
+                    // output still resolves), then is published like any
+                    // output — as a tree's links are (docs/TREE_SYMLINKS.md).
+                    Ok(resolved) if !into_work && resolved.is_file() => {
+                        if let Err(error) = materialize_output_link(&path) {
+                            problems.push(OutputProblem::Invalid(error));
+                        }
+                    }
+                    Ok(_) if !into_work => problems.push(OutputProblem::Invalid(
+                        regular_file(&path, None).err().unwrap_or_else(|| {
+                            format!("symlink is not allowed: '{}'", path.display())
+                        }),
+                    )),
+                    _ => problems.push(OutputProblem::Invalid(format!(
+                        "{}'{}' is a dangling symbolic link",
+                        if action.extra.mnemonic == "Genrule" {
+                            "declared output "
+                        } else {
+                            "output "
+                        },
+                        pretty_output(name)
+                    ))),
+                }
+            }
+            // A FIFO, a socket, a device: no regular file.
+            Ok(metadata) if file && !metadata.is_file() => {
+                problems.push(OutputProblem::Invalid(
+                    regular_file(&path, None)
+                        .err()
+                        .unwrap_or_else(|| format!("expected regular file: '{}'", path.display())),
+                ));
+            }
+            _ => {
+                if let Some(Err(error)) = tree_reads.get(name) {
+                    problems.push(OutputProblem::Invalid(error.clone()));
+                }
+            }
+        }
+    }
     if !problems.is_empty() {
         return Err(crate::action_console::missing_outputs(
             action, &problems, runner,
@@ -12344,7 +12525,8 @@ fn execute_with_remote_inner(
                 if let Some(parent) = target.parent() {
                     ensure_directory(parent)?;
                 }
-                fs::rename(&source, &target).map_err(|e| io_error("cannot publish", &target, e))?;
+                rename_output(&source, &target)
+                    .map_err(|e| io_error("cannot publish", &target, e))?;
                 let text = link.as_os_str().as_bytes();
                 return Ok(Output {
                     name: hex_name,
@@ -12367,7 +12549,8 @@ fn execute_with_remote_inner(
                 if let Some(parent) = target.parent() {
                     ensure_directory(parent)?;
                 }
-                fs::rename(&source, &target).map_err(|e| io_error("cannot publish", &target, e))?;
+                rename_output(&source, &target)
+                    .map_err(|e| io_error("cannot publish", &target, e))?;
                 let symlink = Some(hex(link.as_os_str().as_bytes()));
                 let runfiles = match runfiles_sibling {
                     Some(sibling) => Some(publish_runfiles_tree(
@@ -14328,7 +14511,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_nonregular_and_symlink_inputs_outputs() {
+    fn reject_nonregular_and_symlink_inputs_outputs_follow_file_links() {
         let fixture = Fixture::new();
         let original = fixture.action();
         let link = fixture.0.join("link");
@@ -14349,16 +14532,27 @@ mod tests {
         action.inputs[0].0 = fixture.0.join("missing").into();
         assert!(execute(&fixture.cache(), &action).is_err());
         for command in [
-            format!("ln -s '{}' out/result", original.inputs[0].0.display()),
             format!("rmdir out; ln -s '{}' out", fixture.0.display()),
             "mkdir out/result".into(),
             "mkfifo out/result".into(),
+            "ln -s missing out/result".into(),
+            format!("ln -s '{}' out/result", fixture.0.display()),
         ] {
             action = original.clone();
             action.command = command;
             assert!(execute(&fixture.cache(), &action).is_err());
             fixture.assert_unpublished();
         }
+        // A file output that is a link to a file is the file it resolves to
+        // (genuine follows it; review of B112): published as a regular
+        // file with that content.
+        action = original.clone();
+        action.command = format!("ln -s '{}' out/result", original.inputs[0].0.display());
+        let done = execute(&fixture.cache(), &action).unwrap();
+        let published = fs::symlink_metadata(&done.outputs[0]).unwrap();
+        assert!(published.is_file());
+        assert_eq!(published.permissions().mode() & 0o7777, OUTPUT_MODE);
+        assert_eq!(fs::read(&done.outputs[0]).unwrap(), b"hello\n");
     }
 
     #[test]
@@ -14584,8 +14778,8 @@ mod tests {
     /// B112: a tree output the action left read-only — its root (`chmod
     /// 555`, `chmod -R 555`, skylib's `cp -fR` of a read-only tree without
     /// files), a nested directory holding a file publication replaces by
-    /// its store inode, a hardlinked pair in a read-only directory, an
-    /// unreadable directory — is published like any other: every directory
+    /// its store inode, a hardlinked pair in a read-only directory or
+    /// unreadable, an unreadable directory — is published like any other: every directory
     /// sealed, every file a store inode, a cache hit the next time.
     #[test]
     fn read_only_tree_outputs_are_published() {
@@ -14594,7 +14788,7 @@ mod tests {
         action.inputs.clear();
         action.outputs = vec!["out/tree".into()];
         action.extra.tree_outputs = BTreeSet::from([PathBuf::from("out/tree")]);
-        let cases: [(&str, &[&str]); 6] = [
+        let cases: [(&str, &[&str]); 7] = [
             ("chmod 555 out/tree", &[]),
             (
                 "mkdir -p out/tree/sub/deeper && printf a > out/tree/a && printf b > out/tree/sub/b && chmod -R 555 out/tree",
@@ -14611,6 +14805,12 @@ mod tests {
             (
                 "mkdir out/tree/sub && printf u > out/tree/sub/f && chmod 000 out/tree/sub",
                 &["sub", "sub/f"],
+            ),
+            // A hardlinked pair the action left unreadable (review: made
+            // readable before its private copy).
+            (
+                "mkdir out/tree/sub && printf z > out/tree/sub/one && ln out/tree/sub/one out/tree/sub/two && chmod 000 out/tree/sub/one",
+                &["sub", "sub/one", "sub/two"],
             ),
             (
                 "mkdir empty && chmod 555 empty && rm -rf out/tree && cp -fR empty/ out/tree",
@@ -14693,6 +14893,42 @@ mod tests {
         assert_eq!(mode(&target), 0o555);
         assert_eq!(mode(&file), 0o444);
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        // Entries their owner cannot open (review NIT 3): a link at the
+        // path is never followed.
+        let closed_directory = root.join("closed-directory");
+        let closed_file = root.join("closed-file");
+        fs::create_dir(&closed_directory).unwrap();
+        fs::write(&closed_file, b"c").unwrap();
+        for path in [&closed_directory, &closed_file] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        std::os::unix::fs::symlink(&closed_directory, root.join("to-directory")).unwrap();
+        std::os::unix::fs::symlink(&closed_file, root.join("to-file")).unwrap();
+        owner_writable_directory(&root.join("to-directory")).unwrap();
+        chmod_unopenable(
+            &root.join("to-directory"),
+            rustix::fs::FileType::Directory,
+            |m| m | 0o700,
+        )
+        .unwrap();
+        chmod_unopenable(
+            &root.join("to-file"),
+            rustix::fs::FileType::RegularFile,
+            |m| m | 0o400,
+        )
+        .unwrap();
+        assert_eq!(mode(&closed_directory), 0o000);
+        assert_eq!(mode(&closed_file), 0o000);
+        // A file asked for as a directory (and the reverse) is left alone.
+        chmod_unopenable(&closed_file, rustix::fs::FileType::Directory, |m| m | 0o700).unwrap();
+        assert_eq!(mode(&closed_file), 0o000);
+        chmod_unopenable(&closed_file, rustix::fs::FileType::RegularFile, |m| {
+            m | 0o400
+        })
+        .unwrap();
+        assert_eq!(mode(&closed_file), 0o400);
+        owner_writable_directory(&closed_directory).unwrap();
+        assert_eq!(mode(&closed_directory), 0o700);
     }
 
     #[test]

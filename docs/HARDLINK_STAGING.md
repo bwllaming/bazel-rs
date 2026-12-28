@@ -131,11 +131,19 @@ ActionOutputMetadataStore's `setPathPermissions`). Natively the tree's walk
 (`walk_tree`, an output tree) gives every directory no link led to its
 owner's `rwx` where it lacks a bit, before listing it — the root, a nested
 read-only directory holding a file publication replaces by its store inode
-or unshares (`nlink > 1`), an unreadable directory — never through a link
-(`owner_writable_directory`: an `O_NOFOLLOW` descriptor and `fchmod`, by
-path only after an `lstat` found a directory its owner cannot open); the
-rename and each replacement retry once after making their directory
-writable again should anything have changed it since. Publication then
+or unshares (`nlink > 1`; an unreadable shared file is made readable for
+its owner first, as genuine chmods it), an unreadable directory — never
+through a link (`owner_writable_directory`: an `O_NOFOLLOW` descriptor and
+`fchmod`; one its owner cannot open through an `O_PATH | O_NOFOLLOW`
+descriptor and `/proc/self/fd/N` on Linux, `fchmodat(AT_SYMLINK_NOFOLLOW)`
+on macOS: `chmod_unopenable`); the rename and each replacement retry once
+after making their directory writable again should anything have changed
+it since. An output whose parent the action left read-only (`chmod -R 555
+$(RULEDIR)`: a tree, a file's rename fallback, an unresolved symlink
+output) is moved the same way: on `EACCES` its parent (in the execution
+root) is made writable too and the rename retried (`rename_output`;
+genuine copies a sandboxed spawn's outputs when the rename fails and leaves
+a standalone spawn's in place). Publication then
 seals the tree as always (directories `0555` deepest first, the root
 `TREE_ROOT_MODE`), whatever modes the action left. The same rule holds
 wherever a directory an action may have left read-only is renamed or
@@ -150,11 +158,27 @@ a sandboxed spawn's as genuine's `Could not copy outputs from sandbox: …`
 (an EnvironmentalExecException, exit code 36). What checkOutputs rejects —
 a missing output, a tree whose walk failed (`error while validating output
 tree artifact …`), an unresolved symlink output that is no symlink, a file
-output that is a directory — is reported per output in output order, then
-`… failed: not all outputs were created or valid`. Genuine capture:
+output that is a link that does not resolve once the sandbox is gone
+(`output 'P' is a dangling symbolic link`, a genrule's `declared output
+'P' …`; an absolute link into the action's sandbox or temporary directory
+too), a file output that is or resolves to a directory (`output 'P' of L
+is a directory but was not declared as such`, only the first such output,
+as checkForUnsoundDirectoryOutput returns there), a FIFO or other special
+file (genuine blocks reading a FIFO; natively `expected regular file`) —
+is reported per output in output order, then `… failed: not all outputs
+were created or valid`, exit 1. A file output that is a link to a regular
+file (another output, a host file) is genuine's output too (its metadata
+read through the link): natively the link is replaced by a copy of that
+file before anything is published, then published like any output (0555,
+its store inode), as a tree's links are (docs/TREE_SYMLINKS.md; `lstat`
+and `readlink` differ, and a link to a host file shows 0555 instead of the
+host file's mode). The publication failure that remains is reported with
+BuildFinished's `sandbox { code: COPY_OUTPUTS_IO_EXCEPTION }` for a
+sandboxed spawn. Genuine capture:
 tests/fixtures/readonly_tree_outputs (tests/readonly_tree_outputs.rs:
 sandboxed, `local` and `standalone`, published trees and a consumer's view
-equal to genuine's).
+equal to genuine's; the read-only rule output directories, the link
+outputs and the failing file outputs of `bad/`, sandboxed and local).
 
 **`actions.symlink` outputs are real symlinks.** Like
 `SymlinkAction.execute` (`analysis/actions/SymlinkAction.java:218-238`:

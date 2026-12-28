@@ -1,0 +1,8 @@
+load("//:defs.bzl", "symlink_out")
+
+# An unresolved symlink output in a rule output directory the action
+# leaves read-only.
+symlink_out(
+    name = "l",
+    cmd = 'ln -s some/target "$1" && chmod -R 555 "$(dirname "$1")"',
+)

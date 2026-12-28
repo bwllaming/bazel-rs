@@ -5,7 +5,7 @@
    "0"
   ],
   "sandboxed/processes": [
-   "INFO: 9 processes: 1 internal, 8 processwrapper-sandbox."
+   "INFO: 17 processes: 1 internal, 16 processwrapper-sandbox."
   ],
   "sandboxed/consume": [
    "empty root: 555",
@@ -52,11 +52,23 @@
    "unreadable_sub sub: d 555",
    "unreadable_sub sub/f: f 555 u"
   ],
+  "sandboxed/other_outputs": [
+   "rodir_tree/t root: 555",
+   "rodir_tree/t sub: d 555",
+   "rodir_tree/t sub/f: f 555 t",
+   "rodir_file/f.txt: f 555 f",
+   "rodir_sfile/s.txt: f 555 s",
+   "bad/g_link_sibling.txt: f 555 s",
+   "bad/s_link_sibling.txt: f 555 s",
+   "rodir_link/l: l some/target",
+   "bad/g_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42",
+   "bad/s_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42"
+  ],
   "local/exit": [
    "0"
   ],
   "local/processes": [
-   "INFO: 9 processes: 1 internal, 8 local."
+   "INFO: 17 processes: 1 internal, 16 local."
   ],
   "local/consume": [
    "empty root: 555",
@@ -104,11 +116,23 @@
    "unreadable_sub sub: d 555",
    "unreadable_sub sub/f: f 555 u"
   ],
+  "local/other_outputs": [
+   "rodir_tree/t root: 555",
+   "rodir_tree/t sub: d 555",
+   "rodir_tree/t sub/f: f 555 t",
+   "rodir_file/f.txt: f 555 f",
+   "rodir_sfile/s.txt: f 555 s",
+   "bad/g_link_sibling.txt: f 555 s",
+   "bad/s_link_sibling.txt: f 555 s",
+   "rodir_link/l: l some/target",
+   "bad/g_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42",
+   "bad/s_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42"
+  ],
   "standalone/exit": [
    "0"
   ],
   "standalone/processes": [
-   "INFO: 9 processes: 1 internal, 8 local."
+   "INFO: 17 processes: 1 internal, 16 local."
   ],
   "standalone/consume": [
    "empty root: 555",
@@ -156,6 +180,18 @@
    "unreadable_sub sub: d 555",
    "unreadable_sub sub/f: f 555 u"
   ],
+  "standalone/other_outputs": [
+   "rodir_tree/t root: 555",
+   "rodir_tree/t sub: d 555",
+   "rodir_tree/t sub/f: f 555 t",
+   "rodir_file/f.txt: f 555 f",
+   "rodir_sfile/s.txt: f 555 s",
+   "bad/g_link_sibling.txt: f 555 s",
+   "bad/s_link_sibling.txt: f 555 s",
+   "rodir_link/l: l some/target",
+   "bad/g_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42",
+   "bad/s_link_abs.txt: sha256 86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42"
+  ],
   "sandboxed_fail/exit": [
    "1",
    "0"
@@ -173,6 +209,102 @@
    "flaky root: 555",
    "flaky sub: d 555",
    "flaky sub/f: f 555 y"
+  ],
+  "bad_sandboxed///bad:g_dangling": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:22:8: declared output 'bad/g_dangling.txt' is a dangling symbolic link",
+   "ERROR: <WS>/bad/BUILD.bazel:22:8: Executing genrule //bad:g_dangling failed: not all outputs were created or valid",
+   "Target //bad:g_dangling failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_sandboxed///bad:s_dangling": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:60:9: output 'bad/s_dangling.txt' is a dangling symbolic link",
+   "ERROR: <WS>/bad/BUILD.bazel:60:9: FileOutput //bad:s_dangling failed: not all outputs were created or valid",
+   "Target //bad:s_dangling failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_sandboxed///bad:g_link_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:28:8: output 'bad/g_link_dir.txt' of //bad:g_link_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:28:8: Executing genrule //bad:g_link_dir failed: not all outputs were created or valid",
+   "Target //bad:g_link_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_sandboxed///bad:s_link_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:65:9: output 'bad/s_link_dir.txt' of //bad:s_link_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:65:9: FileOutput //bad:s_link_dir failed: not all outputs were created or valid",
+   "Target //bad:s_link_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_sandboxed///bad:g_dirs": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:40:8: output 'bad/g_dir_a.txt' of //bad:g_dirs is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:40:8: Executing genrule //bad:g_dirs failed: not all outputs were created or valid",
+   "Target //bad:g_dirs failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_sandboxed///bad:s_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:75:9: output 'bad/s_dir.txt' of //bad:s_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:75:9: FileOutput //bad:s_dir failed: not all outputs were created or valid",
+   "Target //bad:s_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:g_dangling": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:22:8: declared output 'bad/g_dangling.txt' is a dangling symbolic link",
+   "ERROR: <WS>/bad/BUILD.bazel:22:8: Executing genrule //bad:g_dangling failed: not all outputs were created or valid",
+   "Target //bad:g_dangling failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:s_dangling": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:60:9: output 'bad/s_dangling.txt' is a dangling symbolic link",
+   "ERROR: <WS>/bad/BUILD.bazel:60:9: FileOutput //bad:s_dangling failed: not all outputs were created or valid",
+   "Target //bad:s_dangling failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:g_link_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:28:8: output 'bad/g_link_dir.txt' of //bad:g_link_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:28:8: Executing genrule //bad:g_link_dir failed: not all outputs were created or valid",
+   "Target //bad:g_link_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:s_link_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:65:9: output 'bad/s_link_dir.txt' of //bad:s_link_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:65:9: FileOutput //bad:s_link_dir failed: not all outputs were created or valid",
+   "Target //bad:s_link_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:g_dirs": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:40:8: output 'bad/g_dir_a.txt' of //bad:g_dirs is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:40:8: Executing genrule //bad:g_dirs failed: not all outputs were created or valid",
+   "Target //bad:g_dirs failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
+  ],
+  "bad_local///bad:s_dir": [
+   "1",
+   "ERROR: <WS>/bad/BUILD.bazel:75:9: output 'bad/s_dir.txt' of //bad:s_dir is a directory but was not declared as such",
+   "ERROR: <WS>/bad/BUILD.bazel:75:9: FileOutput //bad:s_dir failed: not all outputs were created or valid",
+   "Target //bad:s_dir failed to build",
+   "Use --verbose_failures to see the command lines of failed build steps.",
+   "ERROR: Build did NOT complete successfully"
   ]
  }
 }

@@ -19,6 +19,19 @@
 //! trees (modes and contents, links followed). An action that leaves its
 //! tree read-only and fails (sandboxed with `--sandbox_debug`, and `local`,
 //! whose tree stays in the execution root) builds again once fixed.
+//!
+//! The review of B112 added: outputs in a rule output directory the action
+//! leaves read-only (`chmod -R 555` of it: a tree, a genrule's and a
+//! Starlark rule's file, an unresolved symlink output) and file outputs
+//! that are links to a file (another output, a host file: genuine follows
+//! them, native publishes the file they resolve to), all published like
+//! genuine's; and file outputs that are a dangling link, a link to a
+//! directory or directories (only the first reported), which fail like
+//! genuine's checkOutputs (exit 1, its messages), sandboxed and local. A
+//! FIFO output is not captured (genuine blocks reading it); natively it
+//! fails the same way. Declared: a link to a host file is compared by its
+//! content (genuine shows the host file's mode through the link; the native
+//! output is published 0555).
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -39,6 +52,28 @@ const TREES: [&str; 7] = [
     "ro_nested",
     "ro_links",
     "unreadable_sub",
+];
+
+/// capture.py's other outputs (the review of B112), built with the trees.
+const OTHER_TARGETS: [&str; 8] = [
+    "//rodir_tree:t",
+    "//rodir_file:f",
+    "//rodir_sfile:s",
+    "//rodir_link:l",
+    "//bad:g_link_sibling",
+    "//bad:s_link_sibling",
+    "//bad:g_link_abs",
+    "//bad:s_link_abs",
+];
+
+/// capture.py's file outputs that are no file, each built alone.
+const BAD: [&str; 6] = [
+    "//bad:g_dangling",
+    "//bad:s_dangling",
+    "//bad:g_link_dir",
+    "//bad:s_link_dir",
+    "//bad:g_dirs",
+    "//bad:s_dir",
 ];
 
 /// capture.py's cases: (case, flags).
@@ -84,12 +119,20 @@ impl Scratch {
     }
 
     fn workspace(&self, case: &str) -> PathBuf {
-        let ws = self.0.path().join("ws").join(case);
-        fs::create_dir_all(&ws).unwrap();
-        for entry in fs::read_dir(fixture_dir().join("workspace")).unwrap() {
-            let entry = entry.unwrap();
-            fs::copy(entry.path(), ws.join(entry.file_name())).unwrap();
+        fn copy_dir(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_dir(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
         }
+        let ws = self.0.path().join("ws").join(case);
+        copy_dir(&fixture_dir().join("workspace"), &ws);
         ws
     }
 
@@ -165,6 +208,46 @@ fn listing(bin: &Path, trees: &[&str]) -> Vec<String> {
     lines
 }
 
+/// capture.py's `other_listing`: the tree, the files (mode, content), the
+/// link output's text, a link to a host file by its content's digest.
+fn other_listing(bin: &Path) -> Vec<String> {
+    use sha2::Digest as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut lines = listing(bin, &["rodir_tree/t"]);
+    for name in [
+        "rodir_file/f.txt",
+        "rodir_sfile/s.txt",
+        "bad/g_link_sibling.txt",
+        "bad/s_link_sibling.txt",
+    ] {
+        let path = bin.join(name);
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        let content = fs::read_to_string(&path).unwrap();
+        lines.push(format!("{name}: f {mode:o} {}", content.trim()));
+    }
+    let link = fs::read_link(bin.join("rodir_link/l")).unwrap();
+    lines.push(format!("rodir_link/l: l {}", link.display()));
+    for name in ["bad/g_link_abs.txt", "bad/s_link_abs.txt"] {
+        let digest = sha2::Sha256::digest(fs::read(bin.join(name)).unwrap());
+        lines.push(format!("{name}: sha256 {digest:x}"));
+    }
+    lines
+}
+
+/// What capture.py keeps of a failing build's stderr.
+fn bad_lines(stderr: &str, ws: &Path) -> Vec<String> {
+    let ws = ws.display().to_string();
+    stderr
+        .lines()
+        .filter(|line| {
+            line.starts_with("ERROR: ")
+                || line.starts_with("Target //")
+                || line.starts_with("Use --verbose_failures")
+        })
+        .map(|line| line.replace(&ws, "<WS>"))
+        .collect()
+}
+
 fn receipt() -> serde_json::Value {
     let receipt: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(fixture_dir().join("reference_receipt.json")).unwrap(),
@@ -201,6 +284,7 @@ fn read_only_tree_outputs_publish_like_genuine() {
     let mut keys = Vec::new();
     let mut targets = vec!["//:consume".to_owned()];
     targets.extend(TREES.iter().map(|tree| format!("//:{tree}")));
+    targets.extend(OTHER_TARGETS.iter().map(|target| (*target).to_owned()));
     for (case, flags) in CASES {
         let ws = scratch.workspace(case);
         let mut args: Vec<&str> = flags.to_vec();
@@ -244,6 +328,43 @@ fn read_only_tree_outputs_publish_like_genuine() {
             &listing(&bin, &TREES),
             &mut keys,
         );
+        compare(
+            &receipt,
+            &format!("{case}/other_outputs"),
+            &other_listing(&bin),
+            &mut keys,
+        );
+    }
+    // File outputs that are no file: genuine's checkOutputs failures, exit
+    // 1 (never a sandbox copy failure, exit 36).
+    for (case, flags) in [
+        ("bad_sandboxed", &[][..]),
+        ("bad_local", &["--spawn_strategy=local"][..]),
+    ] {
+        let ws = scratch.workspace(case);
+        for target in BAD {
+            let mut args = flags.to_vec();
+            args.push(target);
+            let output = scratch.build(case, &ws, &args);
+            let mut row = vec![output.status.code().unwrap_or(-1).to_string()];
+            row.extend(bad_lines(&stderr(&output), &ws));
+            compare(&receipt, &format!("{case}/{target}"), &row, &mut keys);
+        }
+        // A FIFO (not captured: genuine blocks reading it): natively the
+        // action fails like the others, exit 1.
+        for target in ["//bad:g_fifo", "//bad:s_fifo"] {
+            let mut args = flags.to_vec();
+            args.push(target);
+            let output = scratch.build(case, &ws, &args);
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{case} {target}: {text}");
+            assert!(
+                text.contains("expected regular file: '")
+                    && text.contains(" failed: not all outputs were created or valid")
+                    && !text.contains("Could not copy outputs from sandbox"),
+                "{case} {target}: {text}"
+            );
+        }
     }
     for (case, failing, after) in FAIL_CASES {
         let ws = scratch.workspace(case);

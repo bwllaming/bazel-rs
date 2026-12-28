@@ -2342,6 +2342,20 @@ fn failure_detail(error: &str, exit_code: i32) -> Msg {
         message = tail.to_owned();
     }
     let mut detail = Msg::new().str(1, "message", message);
+    // AbstractSandboxSpawnRunner.runSpawn's EnvironmentalExecException for
+    // outputs it cannot move out of the sandbox (B112,
+    // crate::action_console::unpublished_outputs).
+    if reported.as_ref().is_some_and(|reported| {
+        reported
+            .message
+            .contains(" failed: Could not copy outputs from sandbox: ")
+    }) {
+        detail = detail.msg(
+            137,
+            "sandbox",
+            Msg::new().enumeration(1, "code", (13, "COPY_OUTPUTS_IO_EXCEPTION")),
+        );
+    }
     if spawn_exit {
         detail = detail.msg(
             123,
@@ -2958,6 +2972,32 @@ mod tests {
             started: false,
             error: None,
         }
+    }
+
+    /// B112 review: outputs a sandboxed spawn could not publish carry
+    /// genuine's Sandbox category (COPY_OUTPUTS_IO_EXCEPTION).
+    #[test]
+    fn unpublished_sandbox_outputs_carry_the_sandbox_code() {
+        let error = format!(
+            "{}linux-sandbox\u{2}/ws/BUILD:1:1: \u{2}Executing genrule //:x failed: Could not copy outputs from sandbox: boom\u{3}\u{3}",
+            crate::action_console::REPORTED
+        );
+        let json = failure_detail(&error, 0).to_json();
+        assert!(
+            json.contains("\"sandbox\":{\"code\":\"COPY_OUTPUTS_IO_EXCEPTION\"}"),
+            "{json}"
+        );
+        assert!(
+            json.contains(
+                "\"message\":\"Executing genrule //:x failed: Could not copy outputs from sandbox: boom\""
+            ),
+            "{json}"
+        );
+        let other = format!(
+            "{}local\u{2}\u{2}Executing genrule //:x failed: not all outputs were created or valid\u{3}\u{3}",
+            crate::action_console::REPORTED
+        );
+        assert!(!failure_detail(&other, 0).to_json().contains("sandbox"));
     }
 
     #[test]
