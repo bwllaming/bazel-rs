@@ -1958,8 +1958,29 @@ mod tests {
         };
         for (jobs, first) in [(2, "z0"), (1, "a0")] {
             let order = Mutex::new(Vec::new());
+            let wave = std::sync::Condvar::new();
             let worker = |_: &Path, action: &Action| {
-                order.lock().unwrap().push(action.id.clone());
+                let mut recorded = order.lock().unwrap();
+                recorded.push(action.id.clone());
+                // The first wave (the `jobs` actions dispatched together)
+                // all record before any of them ends: a worker can be
+                // descheduled between taking its job and running it, and
+                // another wave member would otherwise end, free its slot
+                // and let a later action record first (macOS CI: `a0, a1,
+                // z0`). Bounded, so a scheduler that dispatched fewer fails
+                // the assertion below instead of hanging.
+                if recorded.len() <= jobs {
+                    wave.notify_all();
+                    let deadline = std::time::Instant::now() + TIMEOUT;
+                    while recorded.len() < jobs {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        recorded = wave.wait_timeout(recorded, left).unwrap().0;
+                    }
+                }
+                drop(recorded);
                 success(action)
             };
             execute_with(Path::new("unused"), graph(), jobs, &worker).unwrap();
