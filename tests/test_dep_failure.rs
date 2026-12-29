@@ -15,7 +15,9 @@
 //! (`build_*fail_kg`, package `order`): the failed actions' ActionExecuted
 //! and the targets' TargetComplete events in genuine's timing order
 //! (`exec_order`): two actions failing together before the completions, a
-//! failure four seconds later after the completions before it.
+//! failure four seconds later after the completions before it; published
+//! successful actions (`build_publish_all_kg`) and tests' results and
+//! summaries (`test_order`) as they end.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -78,5 +80,5 @@ const MODES: &[(&str, Mode)] = &[
 
 #[test]
 fn tests_whose_dependency_fails_to_build_print_like_genuine() {
-    replay_receipt("test-dep-failure-", 17, MODES);
+    replay_receipt("test-dep-failure-", 19, MODES);
 }

@@ -194,10 +194,17 @@ impl State {
     }
 
     /// B123: the keys whose own phase-2 failure `key`'s comes from (the
-    /// root causes genuine names: each failing rule itself), in edge order,
-    /// each once; memoized per key (`memo`), so a failed subgraph many
+    /// root causes genuine names: each failing rule itself), each once, in a
+    /// deterministic order (edge order, or a shared child set's); memoized
+    /// per key (`memo`), so a failed subgraph many
     /// requested targets share is walked once and the cost is linear in the
-    /// failed keys' edges and their causes.
+    /// failed keys' edges and their causes. A key's set is its largest
+    /// child's own (shared, not copied) when that child's covers the union —
+    /// a chain, a tree over one failing rule. Otherwise a key holds a set of
+    /// its own: memory O(failed ancestors × distinct failing rules) in the
+    /// worst case (many failing rules merging under many ancestors), as
+    /// genuine's NestedSets of causes, whose per-target lists the build
+    /// events spell out anyway.
     pub(crate) fn own_causes(
         &self,
         key: &ConfiguredTargetKey,
@@ -215,14 +222,24 @@ impl State {
             memo.insert(key.clone(), std::sync::Arc::from([]));
             let mut seen = FxHashSet::default();
             let mut causes = Vec::new();
+            // The largest child set: shared when it is the whole union (a
+            // chain or a tree over one failing rule shares one set).
+            let mut largest: Option<std::sync::Arc<[ConfiguredTargetKey]>> = None;
             for child in self.edges.get(key).into_iter().flatten() {
-                for cause in self.own_causes(child, memo).iter() {
+                let found = self.own_causes(child, memo);
+                for cause in found.iter() {
                     if seen.insert(cause.clone()) {
                         causes.push(cause.clone());
                     }
                 }
+                if largest.as_ref().is_none_or(|set| set.len() < found.len()) {
+                    largest = Some(found);
+                }
             }
-            causes.into()
+            match largest {
+                Some(set) if set.len() == causes.len() => set,
+                _ => causes.into(),
+            }
         };
         memo.insert(key.clone(), found.clone());
         found

@@ -217,7 +217,14 @@ with the error as description (B123, `bep::note_rule_failure`, from the
 keep-going bookkeeping's `fail_own` and the fail-fast plan loops): a
 `--keep_going` target names the failing rules its failure comes from
 (`keep_going::State::own_causes`, memoized per key, so a failed subgraph
-many targets share is walked once; `bep::note_failed_target_rules`).
+many targets share is walked once — a key shares its largest dependency's
+cause set when that covers the union, else holds its own: O(failed
+ancestors × distinct failing rules) in the worst case;
+`bep::note_failed_target_rules`). A `--keep_going` build's causes are taken
+into its plan at the end of planning (`bep::take_keep_going_root_causes`,
+KeepGoingPlan::root_causes, canonical: in the order the failed targets
+name them), recorded also without build events, so a snapshot hit streams
+the miss's root-cause events (S1; tests/snapshot.rs).
 Declared: the description of a rule error's cause is native's error text
 (a starlark-rust traceback); a phase-1 error of the rule's own (a
 visibility error, an attribute's) names no root cause natively; a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
@@ -266,14 +273,22 @@ completions before it (genuine 9.3.1, captured twice each:
 tests/fixtures/test_dep_failure `build_two_fail_kg`,
 `build_late_fail_kg`; native posted each failed action with its target
 and every successful TargetComplete in plan order). Natively the events
-are posted after execution, ordered by the actions' recorded end times: a
-failed action's at its end, a target's chunk (its NamedSetOfFiles and
-TargetComplete) at its last producer's end plus `COMPLETION_DELAY` (1 s:
-genuine's Skyframe latency is tens of milliseconds, the wider window keeps
-actions that fail together — a scheduling jitter apart — before the
-completions under load), the tests' results and summaries after them.
-The replay compares the order with each run of one kind sorted (which of
-two actions failing together ends first is a race in both).
+are posted after execution, ordered by the actions' recorded end times on
+the monotonic clock (a clock step cannot reorder them): a published
+action's ActionExecuted at its end — a failed one's, and with
+`--build_event_publish_all_actions` every executed one's (genuine
+`build_publish_all_kg`: each before its target's completion, a slow one's
+after the completions before it) —, a target's chunk (its
+NamedSetOfFiles and TargetComplete) at its last producer's end plus
+`COMPLETION_DELAY` (1 s: genuine's Skyframe latency is tens of
+milliseconds, the wider window keeps actions that fail together — a
+scheduling jitter apart — before the completions under load), and a test
+attempt's TestResult at its end in the same window, never before its
+target's completion, its TestSummary with the last attempt (genuine
+`test_order`: both tests' completions, then each test's result and
+summary as it ends, a slower build's completion after them). The replay
+compares the order with each run of one kind sorted (which of two actions
+failing together ends first is a race in both).
 
 ## The stream
 

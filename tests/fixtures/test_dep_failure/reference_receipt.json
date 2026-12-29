@@ -1742,14 +1742,14 @@
    "stdout": [],
    "stderr": [
     "",
-    "ERROR: <WS>/order/BUILD.bazel:12:8: Executing genrule //order:f2 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f2) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f2 failed >&2; exit 1'",
-    "",
-    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
-    "f2 failed",
-    "ERROR: <WS>/order/BUILD.bazel:6:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
+    "ERROR: <WS>/order/BUILD.bazel:8:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
     "",
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "f1 failed",
+    "ERROR: <WS>/order/BUILD.bazel:14:8: Executing genrule //order:f2 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f2) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f2 failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f2 failed",
     "INFO: Build succeeded for only 1 of 3 top-level targets",
     "Use --verbose_failures to see the command lines of failed build steps.",
     "INFO: 4 processes: 3 internal, 1 processwrapper-sandbox.",
@@ -1762,10 +1762,10 @@
      "expanded": "pattern //order:f1 //order:f2 //order:quick"
     },
     {
-     "configured": "targetConfigured //order:f2"
+     "configured": "targetConfigured //order:quick"
     },
     {
-     "configured": "targetConfigured //order:quick"
+     "configured": "targetConfigured //order:f2"
     },
     {
      "configured": "targetConfigured //order:f1"
@@ -1872,11 +1872,11 @@
    "stdout": [],
    "stderr": [
     "",
-    "ERROR: <WS>/order/BUILD.bazel:6:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
+    "ERROR: <WS>/order/BUILD.bazel:8:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
     "",
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "f1 failed",
-    "ERROR: <WS>/order/BUILD.bazel:18:8: Executing genrule //order:f_late failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'",
+    "ERROR: <WS>/order/BUILD.bazel:20:8: Executing genrule //order:f_late failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'",
     "",
     "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
     "f_late failed",
@@ -1895,10 +1895,10 @@
      "configured": "targetConfigured //order:quick"
     },
     {
-     "configured": "targetConfigured //order:f1"
+     "configured": "targetConfigured //order:f_late"
     },
     {
-     "configured": "targetConfigured //order:f_late"
+     "configured": "targetConfigured //order:f1"
     },
     {
      "action": "//order:f1",
@@ -1988,6 +1988,233 @@
     "targetCompleted //order:f1",
     "actionCompleted //order:f_late",
     "targetCompleted //order:f_late"
+   ]
+  },
+  "build_publish_all_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "--build_event_publish_all_actions",
+    "//order:quick",
+    "//order:slow_ok",
+    "//order:f_late"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/order/BUILD.bazel:20:8: Executing genrule //order:f_late failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f_late failed",
+    "INFO: Build succeeded for only 2 of 3 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 4 processes: 2 internal, 2 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //order:quick //order:slow_ok //order:f_late"
+    },
+    {
+     "action": "@@bazel_tools//tools:internal_platform",
+     "type": "BazelWorkspaceStatusAction",
+     "exitCode": null,
+     "failureDetail": null
+    },
+    {
+     "configured": "targetConfigured //order:quick"
+    },
+    {
+     "configured": "targetConfigured //order:slow_ok"
+    },
+    {
+     "configured": "targetConfigured //order:f_late"
+    },
+    {
+     "action": "//order:quick",
+     "type": "Genrule",
+     "exitCode": null,
+     "failureDetail": null
+    },
+    {
+     "completed": "targetCompleted //order:quick",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "action": "//order:slow_ok",
+     "type": "Genrule",
+     "exitCode": null,
+     "failureDetail": null
+    },
+    {
+     "completed": "targetCompleted //order:slow_ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "action": "//order:f_late",
+     "type": "Genrule",
+     "exitCode": 1,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    },
+    {
+     "completed": "targetCompleted //order:f_late",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //order:f_late"
+     ]
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "exec_order": [
+    "actionCompleted @@bazel_tools//tools:internal_platform",
+    "actionCompleted //order:quick",
+    "targetCompleted //order:quick",
+    "actionCompleted //order:slow_ok",
+    "targetCompleted //order:slow_ok",
+    "actionCompleted //order:f_late",
+    "targetCompleted //order:f_late"
+   ]
+  },
+  "test_order": {
+   "argv": [
+    "test",
+    "//order:t_quick",
+    "//order:t_slow",
+    "//order:slower_ok"
+   ],
+   "exit_code": 0,
+   "stdout": [
+    "//order:t_quick                                                          PASSED in <T>s",
+    "//order:t_slow                                                           PASSED in <T>s",
+    "",
+    "Executed 2 out of 2 tests: 2 tests pass.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are."
+   ],
+   "stderr": [
+    "",
+    "INFO: 14 processes: 11 internal, 5 processwrapper-sandbox.",
+    "INFO: Build completed successfully, 14 total actions",
+    "INFO: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //order:t_quick //order:t_slow //order:slower_ok"
+    },
+    {
+     "configured": "targetConfigured //order:slower_ok"
+    },
+    {
+     "configured": "targetConfigured //order:t_quick"
+    },
+    {
+     "configured": "targetConfigured //order:t_slow"
+    },
+    {
+     "completed": "targetCompleted //order:t_quick",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //order:t_quick run 1 shard 1 attempt 1",
+      "testSummary //order:t_quick"
+     ]
+    },
+    {
+     "completed": "targetCompleted //order:t_slow",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //order:t_slow run 1 shard 1 attempt 1",
+      "testSummary //order:t_slow"
+     ]
+    },
+    {
+     "testSummary": "testSummary //order:t_quick",
+     "status": "PASSED"
+    },
+    {
+     "testSummary": "testSummary //order:t_slow",
+     "status": "PASSED"
+    },
+    {
+     "completed": "targetCompleted //order:slower_ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "finished": {
+      "name": "SUCCESS"
+     },
+     "failureDetail": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "exec_order": [
+    "targetCompleted //order:t_quick",
+    "targetCompleted //order:t_slow",
+    "testResult //order:t_quick run 1 shard 1 attempt 1",
+    "testSummary //order:t_quick",
+    "testResult //order:t_slow run 1 shard 1 attempt 1",
+    "testSummary //order:t_slow",
+    "targetCompleted //order:slower_ok"
    ]
   }
  }

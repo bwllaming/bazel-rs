@@ -1744,6 +1744,102 @@ fn action_failures_and_keep_going_analysis_failures_save() {
         .assert_saved();
 }
 
+/// The root-cause events of a build event JSON file (B117/B123): each
+/// aborted TargetConfigured with its children, each aborted ConfiguredLabel
+/// and UnconfiguredLabel with its payload, sorted.
+fn root_cause_events(path: &Path) -> Vec<String> {
+    let mut events: Vec<String> = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .lines()
+        .filter_map(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            let id = &event["id"];
+            let root_cause = id.get("configuredLabel").is_some()
+                || id.get("unconfiguredLabel").is_some()
+                || (id.get("targetConfigured").is_some() && event.get("aborted").is_some());
+            root_cause.then(|| {
+                let mut children: Vec<String> = event["children"]
+                    .as_array()
+                    .map(|ids| ids.iter().map(ToString::to_string).collect())
+                    .unwrap_or_default();
+                children.sort();
+                format!("{id} {} {children:?}", event["aborted"])
+            })
+        })
+        .collect();
+    events.sort();
+    events
+}
+
+/// S1 of the B121-B123 review: a `--keep_going` plan with analysis
+/// failures is saved (si1) and carries their root causes
+/// (KeepGoingPlan::root_causes), so a hit streams the same root-cause events
+/// as the miss and as the run without the snapshot — a missing target, a
+/// missing package, a rule implementation's error and a target above it —
+/// also when the miss streamed no build events (their options are no part
+/// of the key).
+#[test]
+fn keep_going_root_causes_stream_alike_on_a_hit() {
+    let twin = fixture();
+    twin.write(
+        "rc/defs.bzl",
+        "def _fails(ctx):\n    fail('impl error of ' + ctx.label.name)\n\nfails = rule(implementation = _fails)\n",
+    );
+    let build = "load(':defs.bzl', 'fails')\nfails(name = 'own')\ngenrule(name = 'uses_own', srcs = [':own'], outs = ['u.txt'], cmd = 'touch $@')\ngenrule(name = 'missing', srcs = ['//rcsub:nope', '//rcnopkg:x'], outs = ['m.txt'], cmd = 'touch $@')\ngenrule(name = 'good', outs = ['g.txt'], cmd = 'touch $@')\n";
+    twin.write("rc/BUILD.bazel", build);
+    twin.write("rcsub/BUILD.bazel", "exports_files(['x'])\n");
+    let targets = ["//rc:own", "//rc:uses_own", "//rc:missing", "//rc:good"];
+    let with_events: Vec<&str> = [
+        "build",
+        "--keep_going",
+        "--build_event_json_file=../bep.json",
+    ]
+    .into_iter()
+    .chain(targets)
+    .collect();
+    let without_events: Vec<&str> = ["build", "--keep_going"]
+        .into_iter()
+        .chain(targets)
+        .collect();
+    let compare = |what: &str| {
+        let on = root_cause_events(&twin.side(ON).join("bep.json"));
+        let off = root_cause_events(&twin.side(OFF).join("bep.json"));
+        assert_eq!(on, off, "{what}: snapshot on (left) and off (right)");
+        on
+    };
+    let miss = twin.same(&with_events, &[]);
+    assert!(!miss.on.status.success());
+    miss.assert_saved();
+    let expected = compare("miss");
+    // Every root cause: the rule error (twice named), the missing target,
+    // the missing package.
+    for needle in [
+        "{\"targetConfigured\":{\"label\":\"//rc:uses_own\"}}",
+        "{\"configuredLabel\":{\"label\":\"//rc:own\",\"configuration\"",
+        "{\"unconfiguredLabel\":{\"label\":\"//rcsub:nope\"}}",
+        "{\"configuredLabel\":{\"label\":\"//rcnopkg:x\",\"configuration\"",
+    ] {
+        assert!(
+            expected.iter().any(|event| event.contains(needle)),
+            "{needle}: {expected:#?}"
+        );
+    }
+    let hit = twin.same(&with_events, &[]);
+    assert!(!hit.on.status.success());
+    hit.assert_hit();
+    assert_eq!(compare("hit"), expected);
+    // A miss without build events (a BUILD edit), then a hit with them.
+    twin.write("rc/BUILD.bazel", &format!("{build}# edited\n"));
+    twin.each(|root| fs::remove_file(root.join("bep.json")).unwrap());
+    let quiet = twin.same(&without_events, &[]);
+    assert!(!quiet.on.status.success());
+    quiet.assert_miss("rc/BUILD.bazel").assert_saved();
+    let hit = twin.same(&with_events, &[]);
+    assert!(!hit.on.status.success());
+    hit.assert_hit();
+    assert_eq!(compare("hit after a miss without build events"), expected);
+}
+
 const FLAKY_REPOS: &str = r#"def _flaky(rctx):
     # A host check the snapshot cannot see (an execute() result).
     result = rctx.execute(["sh", "-c", "test -e " + rctx.attr.flag])
@@ -6205,6 +6301,11 @@ mod verify_mode {
     #[test]
     fn a_no_op_build_hits_and_replays_what_planning_printed() {
         verified(super::a_no_op_build_hits_and_replays_what_planning_printed);
+    }
+
+    #[test]
+    fn keep_going_root_causes_stream_alike_on_a_hit() {
+        verified(super::keep_going_root_causes_stream_alike_on_a_hit);
     }
 
     #[test]

@@ -485,6 +485,9 @@ struct ActionRecord {
     argv: Vec<String>,
     start: SystemTime,
     end: SystemTime,
+    /// When the action ended, on the monotonic clock (the execution
+    /// events' order, [`post_execution`]: a clock step cannot reorder it).
+    ended: Instant,
 }
 
 /// One test action result (TestResult event).
@@ -498,6 +501,8 @@ struct TestRecord {
     cached_remotely: bool,
     start: SystemTime,
     duration: Duration,
+    /// When the attempt ended, on the monotonic clock ([`post_execution`]).
+    ended: Instant,
     log: Option<PathBuf>,
     xml: Option<PathBuf>,
     strategy: String,
@@ -520,8 +525,10 @@ struct PlannedState {
     /// The request's reported artifacts (label, produced).
     requested: Vec<Produced>,
     execute: bool,
-    /// --keep_going: the requested targets whose analysis failed.
+    /// --keep_going: the requested targets whose analysis failed, and the
+    /// failures' root causes (the plan's, also on a snapshot hit).
     analysis_failed: Vec<String>,
+    root_causes: plan::RootCauses,
     actions_created: usize,
     created_by_mnemonic: BTreeMap<String, usize>,
 }
@@ -977,6 +984,11 @@ pub fn planned(request: &crate::request::PlannedRequest) {
                 .collect(),
             execute: request.execute,
             analysis_failed,
+            root_causes: request
+                .keep_going
+                .as_ref()
+                .map(|plan| plan.root_causes.clone())
+                .unwrap_or_default(),
             actions_created: request.nodes.len(),
             created_by_mnemonic,
         });
@@ -1045,17 +1057,7 @@ struct RootCauses {
     of_target: HashMap<String, Vec<usize>>,
 }
 
-/// `loading` for a LoadingFailedCause (a dependency that is no target of a
-/// package that loaded, a target of a package with errors), else an
-/// AnalysisFailedCause (a dependency whose package or repository does not
-/// resolve), with its configuration (the referencing rule's, the
-/// ConfiguredLabelId's) and its message (its aborted description).
-struct RootCause {
-    label: String,
-    loading: bool,
-    configuration: Option<String>,
-    description: Option<String>,
-}
+use plan::RootCause;
 
 static ROOT_CAUSES: std::sync::LazyLock<Mutex<RootCauses>> =
     std::sync::LazyLock::new(Default::default);
@@ -1078,9 +1080,6 @@ pub fn note_root_cause(
     description: Option<String>,
     edge: &str,
 ) {
-    if !active() {
-        return;
-    }
     let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
     let RootCauses {
         causes,
@@ -1131,9 +1130,6 @@ fn cause_index(
 /// ANALYSIS_FAILURE with the error as description; genuine 9.3.1:
 /// tests/fixtures/unresolved_repo_deps `*impl_error*`).
 pub fn note_rule_failure(label: &crate::label::Label, configuration: String, message: &str) {
-    if !active() {
-        return;
-    }
     let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
     let RootCauses {
         causes, by_label, ..
@@ -1159,9 +1155,6 @@ pub fn note_failed_target_rules(
     label: &crate::label::Label,
     failed: &[(crate::label::Label, String)],
 ) {
-    if !active() {
-        return;
-    }
     let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
     let found: Vec<usize> = failed
         .iter()
@@ -1178,6 +1171,34 @@ pub fn note_failed_target_rules(
         .insert(crate::test_runner::label_print(label), found);
 }
 
+/// The recorded root causes of a `--keep_going` analysis whose requested
+/// targets `failed` (crate::engine, at the end of planning), taken into its
+/// plan in their canonical order ([`plan::RootCauses`]). Recorded whether or
+/// not this command streams build events: a snapshot of the plan may serve
+/// a command that does (S1, the BEP options are no part of its key).
+pub fn take_keep_going_root_causes(failed: &[(crate::label::Label, bool)]) -> plan::RootCauses {
+    let recorded = std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut table = plan::RootCauses::default();
+    let mut index_of: HashMap<usize, u32> = HashMap::new();
+    for (label, _) in failed {
+        let label = crate::test_runner::label_print(label);
+        let Some(own) = recorded.of_target.get(&label) else {
+            continue;
+        };
+        let indices = own
+            .iter()
+            .map(|&index| {
+                *index_of.entry(index).or_insert_with(|| {
+                    table.causes.push(recorded.causes[index].clone());
+                    (table.causes.len() - 1) as u32
+                })
+            })
+            .collect();
+        table.of_target.push((label, indices));
+    }
+    table
+}
+
 /// `--keep_going`: requested `label`'s analysis failed with `error`
 /// (crate::engine's keep-going bookkeeping). Its root causes are the
 /// recorded ones whose missing-edge events are among the error's events
@@ -1185,9 +1206,6 @@ pub fn note_failed_target_rules(
 /// linear in the error's events (genuine: the target's own
 /// ConfiguredValueCreationException's root causes).
 pub fn note_failed_target(label: &crate::label::Label, error: &str) {
-    if !active() {
-        return;
-    }
     let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
     if causes.by_edge.is_empty() {
         return;
@@ -1396,6 +1414,7 @@ pub fn failed_compatibility(plan: plan::BepPlan, analysis_failed: Vec<String>) {
             requested: Vec::new(),
             execute: false,
             analysis_failed,
+            root_causes: plan::RootCauses::default(),
             actions_created: 0,
             created_by_mnemonic: BTreeMap::new(),
         });
@@ -1586,6 +1605,7 @@ pub fn action_done(
         },
         start,
         end,
+        ended: Instant::now(),
     });
 }
 
@@ -1641,6 +1661,7 @@ pub fn test_result(
             cached_remotely: result.remote_cached,
             start,
             duration,
+            ended: Instant::now(),
             log,
             xml,
             strategy: strategy.to_owned(),
@@ -2191,11 +2212,19 @@ fn post_execution(state: &mut State, exit_code: i32) {
             ),
         ));
     }
-    // Successful published actions first (they complete before targets).
+    // When an action ended, on the monotonic clock (the execution events'
+    // order below, B123); a target whose actions did not run completes at
+    // the start.
+    let ended = |index: usize| -> Instant { state.actions[index].ended };
+    let started = state.clock;
+    // The successful published actions' events when they ended (genuine
+    // posts each as its action completes), the failed ones' with the first
+    // target that names them (each a chunk of its own, below).
+    let mut action_chunks: Vec<(Instant, Event)> = Vec::new();
     let mut failed_events: HashMap<usize, Event> = HashMap::new();
     for (index, event) in action_events {
         if state.actions[index].success {
-            events.push(event);
+            action_chunks.push((ended(index), event));
         } else {
             failed_events.insert(index, event);
         }
@@ -2224,19 +2253,13 @@ fn post_execution(state: &mut State, exit_code: i32) {
     // follows the completions before it (genuine 9.3.1, two captures each:
     // tests/fixtures/test_dep_failure `build_two_fail_kg`,
     // `build_late_fail_kg`). Each target's events (its NamedSetOfFiles, its
-    // TargetComplete) are one chunk keyed by that time, each failed action
-    // one keyed by its end; the chunks are posted in key order (a stable
-    // sort), the tests' results and summaries after them.
-    let ended = |index: usize| -> Duration {
-        state.actions[index]
-            .end
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-    };
-    let mut chunks: Vec<(Duration, std::ops::Range<usize>)> =
-        vec![(Duration::ZERO, 0..events.len())];
-    let mut action_chunks: Vec<(Duration, Event)> = Vec::new();
-    let mut test_events: Vec<Event> = Vec::new();
+    // TargetComplete) are one chunk keyed by that time, each published
+    // action one keyed by its end, each test attempt's TestResult its end
+    // in the same window (its TestSummary with the last); the chunks are
+    // posted in key order (a stable sort) on the monotonic clock.
+    let mut chunks: Vec<(Instant, std::ops::Range<usize>)> = vec![(started, 0..events.len())];
+    // The tests' results and summaries, keyed like the completions (B123).
+    let mut test_events: Vec<(Instant, Event)> = Vec::new();
     for target in &planned.plan.targets {
         let start = events.len();
         let key = 'target: {
@@ -2256,7 +2279,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
                             ),
                         ),
                     ));
-                    break 'target Duration::ZERO;
+                    break 'target started;
                 }
                 plan::Compatibility::Rejected => {
                     // An early analysis failure (B106, genuine
@@ -2286,12 +2309,12 @@ fn post_execution(state: &mut State, exit_code: i32) {
                         _ => Msg::new(),
                     };
                     events.push(Event::new(completed_id, (4, "aborted", payload)));
-                    break 'target Duration::ZERO;
+                    break 'target started;
                 }
                 plan::Compatibility::Compatible => {}
             }
             if !planned.execute {
-                break 'target Duration::ZERO;
+                break 'target started;
             }
             // A failed action kept the target from completing (B108): its own
             // or a dependency's (TargetCompleteEvent with the root cause's
@@ -2340,7 +2363,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
             }
             if state.unbuilt_targets.contains(&target.label) {
                 // Closed by an Aborted event at the end.
-                break 'target Duration::ZERO;
+                break 'target started;
             }
             // The producers of the target's reported files: built when each
             // succeeded.
@@ -2369,7 +2392,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
                 .filter_map(|producer| by_id.get(producer).copied())
                 .map(ended)
                 .max()
-                .unwrap_or_default();
+                .unwrap_or(started);
             if !failed.is_empty() {
                 let mut children = Vec::new();
                 for index in &failed {
@@ -2405,7 +2428,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
             if missing {
                 // Never built (a failure elsewhere stopped the build): closed by
                 // an Aborted event at the end.
-                break 'target Duration::ZERO;
+                break 'target started;
             }
             let groups = completion_groups(
                 target,
@@ -2464,16 +2487,27 @@ fn post_execution(state: &mut State, exit_code: i32) {
                 }
             }
             events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
+            let completed = last_ended + COMPLETION_DELAY;
             if testing {
+                // Each attempt's TestResult when it ended, its TestSummary
+                // with the last (genuine: the test strategy posts them as
+                // the test finishes, after its target completed), in the
+                // completions' window (never before the target's own).
+                let mut summarized = completed;
                 for test in tests.into_iter().flatten() {
-                    test_events.push(test_result_event(test, &configuration));
+                    let key = (test.ended + COMPLETION_DELAY).max(completed);
+                    summarized = summarized.max(key);
+                    test_events.push((key, test_result_event(test, &configuration)));
                 }
                 if let Some(summary) = summaries.get(target.label.as_str()) {
                     let records: Vec<&TestRecord> = tests.into_iter().flatten().copied().collect();
-                    test_events.push(test_summary_event(summary, &records, &configuration));
+                    test_events.push((
+                        summarized,
+                        test_summary_event(summary, &records, &configuration),
+                    ));
                 }
             }
-            last_ended + COMPLETION_DELAY
+            completed
         };
         chunks.push((key, start..events.len()));
     }
@@ -2530,11 +2564,11 @@ fn post_execution(state: &mut State, exit_code: i32) {
         Events(std::ops::Range<usize>),
         Action(Event),
     }
-    let mut ordered: Vec<(Duration, usize, Chunk)> = Vec::new();
+    let mut ordered: Vec<(Instant, usize, Chunk)> = Vec::new();
     for (key, range) in chunks {
         ordered.push((key, ordered.len(), Chunk::Events(range)));
     }
-    for (key, event) in action_chunks {
+    for (key, event) in action_chunks.into_iter().chain(test_events) {
         ordered.push((key, ordered.len(), Chunk::Action(event)));
     }
     ordered.sort_by_key(|(key, sequence, _)| (*key, *sequence));
@@ -2552,7 +2586,7 @@ fn post_execution(state: &mut State, exit_code: i32) {
             Chunk::Action(event) => state.streamer.post(event),
         }
     }
-    for event in test_events.into_iter().chain(symlinks) {
+    for event in symlinks {
         state.streamer.post(event);
     }
     state.skipped_tests = skipped_tests;
@@ -2806,11 +2840,32 @@ fn post_analysis_failures(state: &mut State) {
     if failed.is_empty() {
         return;
     }
-    let RootCauses {
-        causes,
-        mut of_target,
-        ..
-    } = std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
+    // An early failure's causes are this analysis's (none was planned); a
+    // `--keep_going` build's are its plan's (S1: a snapshot hit streams the
+    // miss's).
+    let early = failed.iter().any(|(_, every)| *every);
+    let (causes, mut of_target): (Vec<RootCause>, HashMap<String, Vec<usize>>) =
+        match &state.planned {
+            Some(planned) if !early => (
+                planned.root_causes.causes.clone(),
+                planned
+                    .root_causes
+                    .of_target
+                    .iter()
+                    .map(|(label, own)| {
+                        (
+                            label.clone(),
+                            own.iter().map(|&index| index as usize).collect(),
+                        )
+                    })
+                    .collect(),
+            ),
+            _ => {
+                let recorded =
+                    std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
+                (recorded.causes, recorded.of_target)
+            }
+        };
     let ids: Vec<Msg> = causes
         .iter()
         .map(|cause| {

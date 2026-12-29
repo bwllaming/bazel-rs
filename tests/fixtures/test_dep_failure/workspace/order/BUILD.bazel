@@ -1,3 +1,5 @@
+load("//:defs.bzl", "script_test")
+
 # B123 (a package of its own: not part of //:all): two actions failing
 # together, one failing four seconds later: the order of their
 # ActionExecuted and TargetComplete events follows genuine's timing (an
@@ -25,4 +27,27 @@ genrule(
     name = "quick",
     outs = ["quick.txt"],
     cmd = "touch $@",
+)
+
+# B123 follow-up: a successful action ending two seconds in
+# (`--build_event_publish_all_actions` posts its ActionExecuted when it
+# ends), and two tests, one running three seconds (each TestResult and
+# TestSummary when the test ends).
+genrule(
+    name = "slow_ok",
+    outs = ["slow_ok.txt"],
+    cmd = "sleep 2; touch $@",
+)
+
+genrule(
+    name = "slower_ok",
+    outs = ["slower_ok.txt"],
+    cmd = "sleep 6; touch $@",
+)
+
+script_test(name = "t_quick")
+
+script_test(
+    name = "t_slow",
+    sleep = 3,
 )

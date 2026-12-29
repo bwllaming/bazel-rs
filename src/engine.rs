@@ -12476,9 +12476,9 @@ impl Engine {
                     .phase2_failure(label, |key| self.rule_delegations.get(key).cloned());
                 if let Some(dependency) = failure {
                     failed_labels.insert(label.clone(), dependency);
-                    if crate::bep::active()
-                        && let Some(root) = self.keep_going_state.roots.get(label)
-                    {
+                    // (Recorded also without build events: the plan
+                    // carries them, S1.)
+                    if let Some(root) = self.keep_going_state.roots.get(label) {
                         let mut failed: Vec<(Label, String)> = Vec::new();
                         let mut seen = HashSet::new();
                         let owner = self.rule_delegations.get(root).cloned();
@@ -14245,13 +14245,17 @@ impl Engine {
             // failures included, and the plan carries what reporting reads
             // of them; docs/ANALYSIS_SNAPSHOT.md "Failed builds".)
             let errors = self.keep_going_state.take_errors();
+            let failed: Vec<(Label, bool)> =
+                std::mem::take(&mut failed_labels).into_iter().collect();
+            let root_causes = crate::bep::take_keep_going_root_causes(&failed);
             self.keep_going_plan = Some(crate::request::KeepGoingPlan {
                 incompatible: self.incompatible_errors.clone(),
                 top_level: all_labels.len(),
                 errors,
                 input_errors,
                 unbuilt: input_unbuilt,
-                failed: std::mem::take(&mut failed_labels).into_iter().collect(),
+                root_causes,
+                failed,
                 targets: order
                     .into_iter()
                     .zip(ids_of)

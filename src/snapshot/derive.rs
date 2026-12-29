@@ -593,6 +593,7 @@ pub fn derive(
             .collect(),
         input_errors: Vec::new(),
         unbuilt: Vec::new(),
+        root_causes: Default::default(),
     });
     // The build events of the requested targets, in request order: a test
     // keeps the top-level configuration, any other target the trimmed one.

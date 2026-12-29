@@ -219,6 +219,9 @@ pub struct KeepGoingPlan {
     /// The analyzed requested targets whose own top-level artifacts are
     /// missing inputs.
     pub unbuilt: Vec<Label>,
+    /// The failures' root causes (B117/B123), for the build events: a
+    /// snapshot hit streams them like the analysis it replays (S1).
+    pub root_causes: crate::bep::plan::RootCauses,
 }
 
 /// Everything execution and reporting need after planning (PLAN-L2 §1d).

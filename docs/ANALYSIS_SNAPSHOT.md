@@ -65,7 +65,12 @@ each failure after reading the inputs that decided it, which the window
 recorded like any other (the BUILD file that lacks the target, the absence
 of the package's BUILD file, the absence of the input), and the plan carries
 everything reporting reads of the failures (KeepGoingPlan: the root-cause
-errors, the failed and unbuilt targets, the input errors). So a hit reports
+errors, the failed and unbuilt targets, the input errors, and — codec
+format 15, B123's review S1 — the failures' root causes for the build
+events: each cause once and each failed target's own, in a canonical order,
+recorded whether or not the command streams build events, since their
+options are no part of the key; tests/snapshot.rs
+`keep_going_root_causes_stream_alike_on_a_hit`). So a hit reports
 the same failures, builds the rest, and fails the same way, and declaring
 the target, creating the package or the input misses. Before, every such
 run was `taint errors: --keep_going analysis failures` and the next command

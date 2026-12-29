@@ -8,6 +8,33 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The root causes of a `--keep_going` analysis's failures (B117/B123,
+/// docs/BEP.md "Failed builds"), carried by its planned request
+/// (crate::request::KeepGoingPlan) so that a snapshot hit streams them like
+/// the analysis it replays: each cause once, and each failed requested
+/// target (Label.toString) with its causes, in order. Canonical: the
+/// causes in the order the failed targets (label order) name them first,
+/// none no target names (the analysis's own order of finding them is not
+/// part of the plan).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootCauses {
+    pub causes: Vec<RootCause>,
+    pub of_target: Vec<(String, Vec<u32>)>,
+}
+
+/// A root cause: `loading` for a LoadingFailedCause (a dependency that is
+/// no target of a package that loaded, a target of a package with errors:
+/// its UnconfiguredLabel), else an AnalysisFailedCause (a dependency whose
+/// package or repository does not resolve, a rule's own analysis error:
+/// its ConfiguredLabel in `configuration`, the message its description).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootCause {
+    pub label: String,
+    pub loading: bool,
+    pub configuration: Option<String>,
+    pub description: Option<String>,
+}
+
 /// One configuration a TargetConfigured/TargetComplete event names
 /// (BuildConfigurationEvent): its BEP id and Configuration payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

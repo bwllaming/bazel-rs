@@ -418,8 +418,8 @@ fn native_bep_children(text: &str) -> serde_json::Map<String, serde_json::Value>
     children
 }
 
-/// capture.py's `exec_order` (B123): the ActionExecuted and
-/// TargetComplete ids before BuildFinished, in order, each run of
+/// capture.py's `exec_order` (B123): the ActionExecuted, TargetComplete,
+/// TestResult and TestSummary ids before BuildFinished, in order, each run of
 /// consecutive ids of one kind sorted (the order of two actions failing
 /// together, or of two targets completing together, is genuine's race).
 fn exec_order(ids: Vec<String>) -> Vec<String> {
@@ -449,7 +449,15 @@ fn native_exec_order(text: &str) -> Vec<String> {
         if ident == "buildFinished" {
             break;
         }
-        if ident.starts_with("actionCompleted ") || ident.starts_with("targetCompleted ") {
+        if [
+            "actionCompleted ",
+            "targetCompleted ",
+            "testResult ",
+            "testSummary ",
+        ]
+        .iter()
+        .any(|kind| ident.starts_with(kind))
+        {
             ids.push(ident);
         }
     }

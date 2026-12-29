@@ -59,6 +59,10 @@ CASES += [
     # B123: the order of failed actions' and completed targets' events.
     ("build_two_fail_kg", "build", [KG], ["//order:f1", "//order:f2", "//order:quick"]),
     ("build_late_fail_kg", "build", [KG], ["//order:f1", "//order:f_late", "//order:quick"]),
+    # ... successful actions' events (published) and tests' results by time.
+    ("build_publish_all_kg", "build", [KG, "--build_event_publish_all_actions"],
+     ["//order:quick", "//order:slow_ok", "//order:f_late"]),
+    ("test_order", "test", [], ["//order:t_quick", "//order:t_slow", "//order:slower_ok"]),
 ]
 
 # Lines that depend on timing, loading or the host.
@@ -151,9 +155,10 @@ def bep_order(path, ws, scratch):
 
 
 def exec_order(path, ws, scratch):
-    """B123: the ActionExecuted and TargetComplete ids before BuildFinished,
-    in stream order (genuine's follows timing: an action's event when it
-    ends, a target's completion when Skyframe completes it)."""
+    """B123: the ActionExecuted, TargetComplete, TestResult and TestSummary
+    ids before BuildFinished, in stream order (genuine's follows timing: an
+    action's event when it ends, a target's completion when Skyframe
+    completes it, a test's result and summary when it ends)."""
     if not os.path.exists(path):
         return None
     ids = []
@@ -163,7 +168,8 @@ def exec_order(path, ws, scratch):
             ident = id_text(event["id"])
             if ident == "buildFinished":
                 break
-            if ident.startswith(("actionCompleted ", "targetCompleted ")):
+            if ident.startswith(("actionCompleted ", "targetCompleted ", "testResult ",
+                                 "testSummary ")):
                 ids.append(ident)
     return ids
 
