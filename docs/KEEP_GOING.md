@@ -53,6 +53,19 @@ any other — the declared targets come from the partial package the loader
 keeps (`package::package_in_error`); a loading root cause, so
 `--keep_going` ends with `there were loading phase errors`.
 
+A rule with several missing dependencies reports every missing edge
+before it fails (B121; genuine's ConfiguredTargetFunction resolves the
+dependencies together), its other dependencies still analyzed; without
+`--keep_going` the first fails it (genuine's fail-fast evaluation reports
+whichever finishes first). The analysis errors are printed event by event,
+each once (B121/B122): a missing target's loading event (`<BUILD>: no such
+target '…'`), a missing package's, a package's own errors (a syntax error,
+a traceback) belong to every referencing rule's error natively but to one
+Skyframe node in genuine (one hash lookup per event,
+`report_keep_going_errors`), and an event the target pattern phase already
+printed (a package that does not parse under `//pkg/...`) is not printed
+again.
+
 ## Analysis
 
 SkyframeErrorProcessor.processAnalysisErrors under keepGoing

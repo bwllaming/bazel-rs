@@ -51,6 +51,9 @@ pub fn events(error: &str) -> Vec<&str> {
 fn starts_loading_message(line: &str) -> bool {
     [
         "no such target '",
+        // A missing package's own event before its edge, also after another
+        // rule's edge (B121: a rule's several missing dependencies).
+        "no such package '",
         "package contains errors: ",
         "Error evaluating '",
         "error loading package '",
@@ -393,6 +396,29 @@ fn mentions(text: &str, label: &str) -> bool {
     })
 }
 
+/// The exception message of a missing edge `event`
+/// (TargetUtils.formatMissingEdge appends ` and referenced by 'R'` to it):
+/// a NoSuchTargetException's or NoSuchPackageException's, a target of a
+/// package with errors' (`Target 'L' contains an error and its package is
+/// in error: ` and the package's error, `first`); `None` for any other
+/// event (an implicit dependency's is the first event's).
+fn edge_cause(event: &str, first: &str) -> Option<String> {
+    let message = unlocated(event);
+    let (cause, referenced) = message.rsplit_once(" and referenced by '")?;
+    if !referenced.ends_with('\'') || referenced[..referenced.len() - 1].contains('\'') {
+        return None;
+    }
+    if cause.starts_with("no such target '") || cause.starts_with("no such package '") {
+        return Some(cause.to_owned());
+    }
+    if cause.starts_with("Target '")
+        && cause.ends_with("' contains an error and its package is in error")
+    {
+        return Some(format!("{cause}: {}", unlocated(first)));
+    }
+    None
+}
+
 /// The message of the build's failure detail (BuildFinished) for an
 /// analysis failure (ViewCreationFailedException's FailureDetail,
 /// SkyframeErrorProcessor.maybeContextualizeFailureDetail): the abort
@@ -426,11 +452,20 @@ pub fn analysis_failure_detail(error: &str, aborted: Option<&str>) -> String {
         .filter(|event| requested.is_some() && failing_target(event) == requested)
         .map(|event| unlocated(event))
         .collect();
+    // A dependency's missing edge: its exception's message (the edge
+    // without `and referenced by 'R'`; B122, genuine 9.3.1: a dependency on
+    // a package that does not parse reports the missing target's
+    // NoSuchTargetException, not the package's syntax error).
+    let edge = own
+        .is_empty()
+        .then(|| events.iter().find_map(|event| edge_cause(event, events[0])))
+        .flatten();
     let cause = own
         .iter()
         .find(|message| configured(message))
         .or(own.last())
         .copied()
+        .or(edge.as_deref())
         .or_else(|| events.first().map(|event| unlocated(event)))
         .unwrap_or(error);
     let cause = match cause.strip_prefix("While resolving toolchains for target ") {

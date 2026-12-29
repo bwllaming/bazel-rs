@@ -3629,8 +3629,22 @@ fn report_keep_going_errors(request: &Result<bazel_rs::request::PlannedRequest, 
     if let Ok(request) = request
         && let Some(plan) = &request.keep_going
     {
+        // Each event once (B121/B122): a missing target's loading event, a
+        // package's own errors (a syntax error, its `no such target`) are
+        // part of every referencing rule's error; genuine reports them once
+        // (one Skyframe node each), also when the target pattern phase
+        // reported them. One hash lookup per event.
+        let earlier = PRINTED_LOADING_EVENTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut printed: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for error in &plan.errors {
-            eprint_error_events(error);
+            for event in bazel_rs::failure_console::events(error) {
+                let text = event.trim_end_matches('\n');
+                if !earlier.contains(text) && printed.insert(text) {
+                    eprint_error_event(event);
+                }
+            }
         }
     }
 }
@@ -5069,16 +5083,32 @@ fn test_tail(
     );
 }
 
+/// The loading errors' events the target pattern phase printed (under
+/// `--keep_going`), which the analysis's errors do not print again.
+static PRINTED_LOADING_EVENTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// The target pattern phase's events (TargetPatternPhaseFunction.java
 /// :134-139, 189-191): test-suite expansion errors as they were reported,
 /// `All specified test targets were excluded by filters`, and `Target
 /// pattern parsing failed.` for an expansion error of the tests to run.
 fn report_target_pattern_phase(phase: &bazel_rs::engine::TargetPatternPhase) {
     // --keep_going: the skipped packages' loading errors, then (after the
-    // warning, as genuine 9.3 prints them) the skipped patterns.
+    // warning, as genuine 9.3 prints them) the skipped patterns. Their
+    // events are not printed again by the analysis (B122: a package's
+    // syntax error is one event in genuine, also when a rule references
+    // the package; [`report_keep_going_errors`]).
+    let mut printed = PRINTED_LOADING_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for error in &phase.loading_errors {
-        eprint_error_events(error);
+        for event in bazel_rs::failure_console::events(error) {
+            eprint_error_event(event);
+            printed.insert(event.trim_end_matches('\n').to_owned());
+        }
     }
+    drop(printed);
     for error in &phase.errors {
         eprintln!("ERROR: {error}");
     }

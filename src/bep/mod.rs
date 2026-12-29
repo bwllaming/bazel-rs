@@ -1088,15 +1088,16 @@ pub fn note_root_cause(
         by_edge,
         ..
     } = &mut *causes;
-    let index = *by_label.entry(label.clone()).or_insert_with(|| {
-        causes.push(RootCause {
+    let index = cause_index(
+        causes,
+        by_label,
+        RootCause {
             label,
             loading,
             configuration,
             description,
-        });
-        causes.len() - 1
-    });
+        },
+    );
     // The edge's own event: its last (a missing package's edge follows the
     // package's NoSuchPackageException event, TargetUtils.formatMissingEdge).
     if let Some(event) = crate::failure_console::events(edge).last() {
@@ -1104,6 +1105,77 @@ pub fn note_root_cause(
             .entry(event.trim_end_matches('\n').to_owned())
             .or_insert(index);
     }
+}
+
+/// The index of `cause` among the recorded ones, recorded when new: one
+/// per label (a ConfiguredLabel's per label and configuration).
+fn cause_index(
+    causes: &mut Vec<RootCause>,
+    by_label: &mut HashMap<String, usize>,
+    cause: RootCause,
+) -> usize {
+    let key = match &cause.configuration {
+        Some(configuration) => format!("{} {configuration}", cause.label),
+        None => cause.label.clone(),
+    };
+    *by_label.entry(key).or_insert_with(|| {
+        causes.push(cause);
+        causes.len() - 1
+    })
+}
+
+/// B123: target `label`'s own analysis failed (phase 2: its rule
+/// implementation, `message`) in `configuration`: genuine's
+/// ConfiguredValueCreationException without root causes names the failing
+/// target itself, an AnalysisFailedCause (its ConfiguredLabel aborted
+/// ANALYSIS_FAILURE with the error as description; genuine 9.3.1:
+/// tests/fixtures/unresolved_repo_deps `*impl_error*`).
+pub fn note_rule_failure(label: &crate::label::Label, configuration: String, message: &str) {
+    if !active() {
+        return;
+    }
+    let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
+    let RootCauses {
+        causes, by_label, ..
+    } = &mut *causes;
+    let description = crate::failure_console::unlocated(message.trim_end_matches('\n')).to_owned();
+    cause_index(
+        causes,
+        by_label,
+        RootCause {
+            label: crate::rule_declarations::canonical_form(label),
+            loading: false,
+            configuration: Some(configuration),
+            description: Some(description),
+        },
+    );
+}
+
+/// B123, `--keep_going`: requested `label`'s analysis failed in phase 2,
+/// through the targets `failed` (label, configuration) whose own analysis
+/// failed ([`note_rule_failure`]; crate::engine's keep-going bookkeeping
+/// finds them): its root causes.
+pub fn note_failed_target_rules(
+    label: &crate::label::Label,
+    failed: &[(crate::label::Label, String)],
+) {
+    if !active() {
+        return;
+    }
+    let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
+    let found: Vec<usize> = failed
+        .iter()
+        .filter_map(|(failed, configuration)| {
+            let key = format!(
+                "{} {configuration}",
+                crate::rule_declarations::canonical_form(failed)
+            );
+            causes.by_label.get(&key).copied()
+        })
+        .collect();
+    causes
+        .of_target
+        .insert(crate::test_runner::label_print(label), found);
 }
 
 /// `--keep_going`: requested `label`'s analysis failed with `error`
@@ -1989,6 +2061,15 @@ fn completion_groups(
     groups
 }
 
+/// How long after the last action a target waited for genuine posts its
+/// TargetComplete, for the execution events' order ([`post_execution`],
+/// B123): Skyframe completes the target after the action's node, tens of
+/// milliseconds later; the window is wider natively, whose order is
+/// reconstructed after the fact from the actions' recorded end times, so
+/// that actions failing together (their ends a scheduling jitter apart)
+/// precede their targets' completions as in genuine.
+const COMPLETION_DELAY: Duration = Duration::from_secs(1);
+
 fn post_execution(state: &mut State, exit_code: i32) {
     let Some(planned) = state.planned.take() else {
         return;
@@ -2135,238 +2216,272 @@ fn post_execution(state: &mut State, exit_code: i32) {
     // The failed actions' ActionExecuted ids once posted (B111: every
     // TargetComplete they stopped names theirs as a child).
     let mut posted_failures: HashMap<usize, Msg> = HashMap::new();
+    // B123: the execution's events in genuine's timing (its order is the
+    // order things happen): a failed action's ActionExecuted when the
+    // action ended, a target's TargetComplete when Skyframe completed it,
+    // shortly after the last action it waited for — so actions failing
+    // together all precede their targets' completions, a later failure
+    // follows the completions before it (genuine 9.3.1, two captures each:
+    // tests/fixtures/test_dep_failure `build_two_fail_kg`,
+    // `build_late_fail_kg`). Each target's events (its NamedSetOfFiles, its
+    // TargetComplete) are one chunk keyed by that time, each failed action
+    // one keyed by its end; the chunks are posted in key order (a stable
+    // sort), the tests' results and summaries after them.
+    let ended = |index: usize| -> Duration {
+        state.actions[index]
+            .end
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+    };
+    let mut chunks: Vec<(Duration, std::ops::Range<usize>)> =
+        vec![(Duration::ZERO, 0..events.len())];
+    let mut action_chunks: Vec<(Duration, Event)> = Vec::new();
+    let mut test_events: Vec<Event> = Vec::new();
     for target in &planned.plan.targets {
-        let configuration = configuration_of(target.configuration);
-        let completed_id = id::target_completed(&target.label, &configuration);
-        match target.compatibility {
-            plan::Compatibility::Skipped => {
-                events.push(Event::new(
-                    completed_id,
-                    (
-                        4,
-                        "aborted",
-                        Msg::new().enumeration(1, "reason", (7, "SKIPPED")).str(
-                            2,
-                            "description",
-                            format!("Target {} build was skipped.", target.label),
-                        ),
-                    ),
-                ));
-                continue;
-            }
-            plan::Compatibility::Rejected => {
-                // An early analysis failure (B106, genuine
-                // `build_incompatible`, `nobuild_incompatible`): the
-                // TargetConfigured abort only beside an execution phase, the
-                // TargetComplete aborted INCOMPLETE by `build` (`test` and
-                // `run`, whose BuildFinished has no failure detail, abort it
-                // without a reason: `test_incompatible`, `run_incompatible`).
-                let early = state
-                    .early
-                    .as_ref()
-                    .filter(|early| matches!(early.kind, EarlyKind::Analysis));
-                if early.is_none_or(|early| early.execution) {
+        let start = events.len();
+        let key = 'target: {
+            let configuration = configuration_of(target.configuration);
+            let completed_id = id::target_completed(&target.label, &configuration);
+            match target.compatibility {
+                plan::Compatibility::Skipped => {
                     events.push(Event::new(
-                        id::target_configured(&target.label),
+                        completed_id,
                         (
                             4,
                             "aborted",
-                            Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE")),
+                            Msg::new().enumeration(1, "reason", (7, "SKIPPED")).str(
+                                2,
+                                "description",
+                                format!("Target {} build was skipped.", target.label),
+                            ),
                         ),
                     ));
+                    break 'target Duration::ZERO;
                 }
-                let payload = match early {
-                    Some(_) if state.header.command == "build" => {
-                        Msg::new().enumeration(1, "reason", (10, "INCOMPLETE"))
-                    }
-                    _ => Msg::new(),
-                };
-                events.push(Event::new(completed_id, (4, "aborted", payload)));
-                continue;
-            }
-            plan::Compatibility::Compatible => {}
-        }
-        if !planned.execute {
-            continue;
-        }
-        // A failed action kept the target from completing (B108): its own
-        // or a dependency's (TargetCompleteEvent with the root cause's
-        // failure detail; no TestSummary for a test that did not build).
-        // The files of a failed target that built (its other groups left
-        // out: genuine lists a test's executable, not a failed genrule's
-        // output, B111).
-        let built = |produced: &Produced| match &produced.producer {
-            None => true,
-            Some((producer, _)) => by_id
-                .get(producer.as_str())
-                .is_some_and(|index| state.actions[*index].success),
-        };
-        if let Some(root) = state.target_failures.get(&target.label)
-            && let Some(&index) = by_id.get(root.as_str())
-        {
-            let mut children = Vec::new();
-            if let Some(event) = failed_events.remove(&index) {
-                posted_failures.insert(index, event.id.clone());
-                children.push(event.id.clone());
-                events.push(event);
-            } else if let Some(id) = posted_failures.get(&index) {
-                // (Each target the failure stopped names it.)
-                children.push(id.clone());
-            }
-            let groups = completion_groups(
-                target,
-                &planned,
-                &state.outputs,
-                (&execution_root, &workspace),
-                Some(&built),
-                (&mut named_set, &mut named_sets),
-                &mut events,
-            );
-            let error = state.actions[index].error.clone().unwrap_or_default();
-            let payload = Msg::new()
-                .msgs(2, "output_group", groups)
-                .strs(3, "tag", target.completion_tags.iter().cloned())
-                .msg(
-                    9,
-                    "failure_detail",
-                    failure_detail(&error, state.actions[index].exit_code),
-                );
-            events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
-            continue;
-        }
-        if state.unbuilt_targets.contains(&target.label) {
-            // Closed by an Aborted event at the end.
-            continue;
-        }
-        // The producers of the target's reported files: built when each
-        // succeeded.
-        let mut producers: Vec<&str> = Vec::new();
-        for (_, files) in &target.groups {
-            for &file in files {
-                if let Some(produced) = planned.requested.get(file)
-                    && let Some((producer, _)) = &produced.producer
-                    && !producers.contains(&producer.as_str())
-                {
-                    producers.push(producer);
-                }
-            }
-        }
-        let failed: Vec<usize> = producers
-            .iter()
-            .filter_map(|producer| by_id.get(producer).copied())
-            .filter(|index| !state.actions[*index].success)
-            .collect();
-        let missing = producers
-            .iter()
-            .any(|producer| !by_id.contains_key(producer));
-        if !failed.is_empty() {
-            let mut children = Vec::new();
-            for index in &failed {
-                if let Some(event) = failed_events.remove(index) {
-                    posted_failures.insert(*index, event.id.clone());
-                    children.push(event.id.clone());
-                    events.push(event);
-                } else if let Some(id) = posted_failures.get(index) {
-                    children.push(id.clone());
-                }
-            }
-            let groups = completion_groups(
-                target,
-                &planned,
-                &state.outputs,
-                (&execution_root, &workspace),
-                Some(&built),
-                (&mut named_set, &mut named_sets),
-                &mut events,
-            );
-            let error = state.actions[failed[0]].error.clone().unwrap_or_default();
-            let payload = Msg::new()
-                .msgs(2, "output_group", groups)
-                .strs(3, "tag", target.completion_tags.iter().cloned())
-                .msg(
-                    9,
-                    "failure_detail",
-                    failure_detail(&error, state.actions[failed[0]].exit_code),
-                );
-            events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
-            continue;
-        }
-        if missing {
-            // Never built (a failure elsewhere stopped the build): closed by
-            // an Aborted event at the end.
-            continue;
-        }
-        let groups = completion_groups(
-            target,
-            &planned,
-            &state.outputs,
-            (&execution_root, &workspace),
-            None,
-            (&mut named_set, &mut named_sets),
-            &mut events,
-        );
-        let mut payload = Msg::new()
-            .bool(1, "success", true)
-            .msgs(2, "output_group", groups)
-            .strs(3, "tag", target.completion_tags.iter().cloned());
-        let mut children = Vec::new();
-        let tests = tests_by_label.get(target.label.as_str());
-        if testing && let Some((_, timeout)) = &target.test {
-            payload = payload
-                .i64(7, "test_timeout_seconds", *timeout as i64)
-                .duration(10, "test_timeout", Duration::from_secs(*timeout));
-            for test in tests.into_iter().flatten() {
-                children.push(id::test_result(
-                    &test.label,
-                    &configuration,
-                    test.run,
-                    test.shard,
-                    test.attempt,
-                ));
-            }
-            if summaries.contains_key(target.label.as_str()) {
-                children.push(id::test_summary(&target.label, &configuration));
-            } else if tests.is_none_or(Vec::is_empty)
-                && let Some(&(runs, shards)) = state.test_plan.get(target.label.as_str())
-            {
-                // A test that built but did not run (a failure stopped the
-                // build first): TargetCompleteEvent still announces its
-                // attempts and summary — each run and shard's first
-                // attempt — which the end aborts (B111, genuine
-                // tests/fixtures/test_dep_failure `test_built`). Only a test
-                // the command runs (TargetCompletor: skyKey.willTest()):
-                // one the test filters excluded announces none
-                // (`test_tag_filtered`).
-                for run in 1..=runs {
-                    for shard in 1..=shards {
-                        children.push(id::test_result(
-                            &target.label,
-                            &configuration,
-                            run as i32,
-                            shard as i32,
-                            1,
+                plan::Compatibility::Rejected => {
+                    // An early analysis failure (B106, genuine
+                    // `build_incompatible`, `nobuild_incompatible`): the
+                    // TargetConfigured abort only beside an execution phase, the
+                    // TargetComplete aborted INCOMPLETE by `build` (`test` and
+                    // `run`, whose BuildFinished has no failure detail, abort it
+                    // without a reason: `test_incompatible`, `run_incompatible`).
+                    let early = state
+                        .early
+                        .as_ref()
+                        .filter(|early| matches!(early.kind, EarlyKind::Analysis));
+                    if early.is_none_or(|early| early.execution) {
+                        events.push(Event::new(
+                            id::target_configured(&target.label),
+                            (
+                                4,
+                                "aborted",
+                                Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE")),
+                            ),
                         ));
                     }
+                    let payload = match early {
+                        Some(_) if state.header.command == "build" => {
+                            Msg::new().enumeration(1, "reason", (10, "INCOMPLETE"))
+                        }
+                        _ => Msg::new(),
+                    };
+                    events.push(Event::new(completed_id, (4, "aborted", payload)));
+                    break 'target Duration::ZERO;
                 }
-                children.push(id::test_summary(&target.label, &configuration));
-                skipped_tests.extend(children.iter().cloned());
+                plan::Compatibility::Compatible => {}
             }
-        }
-        events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
-        if testing {
-            for test in tests.into_iter().flatten() {
-                events.push(test_result_event(test, &configuration));
+            if !planned.execute {
+                break 'target Duration::ZERO;
             }
-            if let Some(summary) = summaries.get(target.label.as_str()) {
-                let records: Vec<&TestRecord> = tests.into_iter().flatten().copied().collect();
-                events.push(test_summary_event(summary, &records, &configuration));
+            // A failed action kept the target from completing (B108): its own
+            // or a dependency's (TargetCompleteEvent with the root cause's
+            // failure detail; no TestSummary for a test that did not build).
+            // The files of a failed target that built (its other groups left
+            // out: genuine lists a test's executable, not a failed genrule's
+            // output, B111).
+            let built = |produced: &Produced| match &produced.producer {
+                None => true,
+                Some((producer, _)) => by_id
+                    .get(producer.as_str())
+                    .is_some_and(|index| state.actions[*index].success),
+            };
+            if let Some(root) = state.target_failures.get(&target.label)
+                && let Some(&index) = by_id.get(root.as_str())
+            {
+                let mut children = Vec::new();
+                if let Some(event) = failed_events.remove(&index) {
+                    posted_failures.insert(index, event.id.clone());
+                    children.push(event.id.clone());
+                    action_chunks.push((ended(index), event));
+                } else if let Some(id) = posted_failures.get(&index) {
+                    // (Each target the failure stopped names it.)
+                    children.push(id.clone());
+                }
+                let groups = completion_groups(
+                    target,
+                    &planned,
+                    &state.outputs,
+                    (&execution_root, &workspace),
+                    Some(&built),
+                    (&mut named_set, &mut named_sets),
+                    &mut events,
+                );
+                let error = state.actions[index].error.clone().unwrap_or_default();
+                let payload = Msg::new()
+                    .msgs(2, "output_group", groups)
+                    .strs(3, "tag", target.completion_tags.iter().cloned())
+                    .msg(
+                        9,
+                        "failure_detail",
+                        failure_detail(&error, state.actions[index].exit_code),
+                    );
+                events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
+                break 'target ended(index) + COMPLETION_DELAY;
             }
-        }
+            if state.unbuilt_targets.contains(&target.label) {
+                // Closed by an Aborted event at the end.
+                break 'target Duration::ZERO;
+            }
+            // The producers of the target's reported files: built when each
+            // succeeded.
+            let mut producers: Vec<&str> = Vec::new();
+            for (_, files) in &target.groups {
+                for &file in files {
+                    if let Some(produced) = planned.requested.get(file)
+                        && let Some((producer, _)) = &produced.producer
+                        && !producers.contains(&producer.as_str())
+                    {
+                        producers.push(producer);
+                    }
+                }
+            }
+            let failed: Vec<usize> = producers
+                .iter()
+                .filter_map(|producer| by_id.get(producer).copied())
+                .filter(|index| !state.actions[*index].success)
+                .collect();
+            let missing = producers
+                .iter()
+                .any(|producer| !by_id.contains_key(producer));
+            // When its last producer ended (none ran: the start).
+            let last_ended = producers
+                .iter()
+                .filter_map(|producer| by_id.get(producer).copied())
+                .map(ended)
+                .max()
+                .unwrap_or_default();
+            if !failed.is_empty() {
+                let mut children = Vec::new();
+                for index in &failed {
+                    if let Some(event) = failed_events.remove(index) {
+                        posted_failures.insert(*index, event.id.clone());
+                        children.push(event.id.clone());
+                        action_chunks.push((ended(*index), event));
+                    } else if let Some(id) = posted_failures.get(index) {
+                        children.push(id.clone());
+                    }
+                }
+                let groups = completion_groups(
+                    target,
+                    &planned,
+                    &state.outputs,
+                    (&execution_root, &workspace),
+                    Some(&built),
+                    (&mut named_set, &mut named_sets),
+                    &mut events,
+                );
+                let error = state.actions[failed[0]].error.clone().unwrap_or_default();
+                let payload = Msg::new()
+                    .msgs(2, "output_group", groups)
+                    .strs(3, "tag", target.completion_tags.iter().cloned())
+                    .msg(
+                        9,
+                        "failure_detail",
+                        failure_detail(&error, state.actions[failed[0]].exit_code),
+                    );
+                events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
+                break 'target last_ended + COMPLETION_DELAY;
+            }
+            if missing {
+                // Never built (a failure elsewhere stopped the build): closed by
+                // an Aborted event at the end.
+                break 'target Duration::ZERO;
+            }
+            let groups = completion_groups(
+                target,
+                &planned,
+                &state.outputs,
+                (&execution_root, &workspace),
+                None,
+                (&mut named_set, &mut named_sets),
+                &mut events,
+            );
+            let mut payload = Msg::new()
+                .bool(1, "success", true)
+                .msgs(2, "output_group", groups)
+                .strs(3, "tag", target.completion_tags.iter().cloned());
+            let mut children = Vec::new();
+            let tests = tests_by_label.get(target.label.as_str());
+            if testing && let Some((_, timeout)) = &target.test {
+                payload = payload
+                    .i64(7, "test_timeout_seconds", *timeout as i64)
+                    .duration(10, "test_timeout", Duration::from_secs(*timeout));
+                for test in tests.into_iter().flatten() {
+                    children.push(id::test_result(
+                        &test.label,
+                        &configuration,
+                        test.run,
+                        test.shard,
+                        test.attempt,
+                    ));
+                }
+                if summaries.contains_key(target.label.as_str()) {
+                    children.push(id::test_summary(&target.label, &configuration));
+                } else if tests.is_none_or(Vec::is_empty)
+                    && let Some(&(runs, shards)) = state.test_plan.get(target.label.as_str())
+                {
+                    // A test that built but did not run (a failure stopped the
+                    // build first): TargetCompleteEvent still announces its
+                    // attempts and summary — each run and shard's first
+                    // attempt — which the end aborts (B111, genuine
+                    // tests/fixtures/test_dep_failure `test_built`). Only a test
+                    // the command runs (TargetCompletor: skyKey.willTest()):
+                    // one the test filters excluded announces none
+                    // (`test_tag_filtered`).
+                    for run in 1..=runs {
+                        for shard in 1..=shards {
+                            children.push(id::test_result(
+                                &target.label,
+                                &configuration,
+                                run as i32,
+                                shard as i32,
+                                1,
+                            ));
+                        }
+                    }
+                    children.push(id::test_summary(&target.label, &configuration));
+                    skipped_tests.extend(children.iter().cloned());
+                }
+            }
+            events.push(Event::new(completed_id, (8, "completed", payload)).children(children));
+            if testing {
+                for test in tests.into_iter().flatten() {
+                    test_events.push(test_result_event(test, &configuration));
+                }
+                if let Some(summary) = summaries.get(target.label.as_str()) {
+                    let records: Vec<&TestRecord> = tests.into_iter().flatten().copied().collect();
+                    test_events.push(test_summary_event(summary, &records, &configuration));
+                }
+            }
+            last_ended + COMPLETION_DELAY
+        };
+        chunks.push((key, start..events.len()));
     }
     // Failed actions no completed target named (a hidden artifact's).
     let mut rest: Vec<(usize, Event)> = failed_events.into_iter().collect();
     rest.sort_by_key(|(index, _)| *index);
-    events.extend(rest.into_iter().map(|(_, event)| event));
+    action_chunks.extend(rest.into_iter().map(|(index, event)| (ended(index), event)));
+    let symlinks_start = events.len();
     // ExecutionTool.handleConvenienceSymlinks (crate::convenience_symlinks;
     // not with --noexperimental_convenience_symlinks_bep_event).
     if planned.execute
@@ -2409,7 +2524,35 @@ fn post_execution(state: &mut State, exit_code: i32) {
         );
     }
     let _ = exit_code;
-    for event in events {
+    // The chunks in time order (ties: as built), then the tests' events,
+    // then the convenience symlinks.
+    enum Chunk {
+        Events(std::ops::Range<usize>),
+        Action(Event),
+    }
+    let mut ordered: Vec<(Duration, usize, Chunk)> = Vec::new();
+    for (key, range) in chunks {
+        ordered.push((key, ordered.len(), Chunk::Events(range)));
+    }
+    for (key, event) in action_chunks {
+        ordered.push((key, ordered.len(), Chunk::Action(event)));
+    }
+    ordered.sort_by_key(|(key, sequence, _)| (*key, *sequence));
+    let symlinks = events.split_off(symlinks_start);
+    let mut events: Vec<Option<Event>> = events.into_iter().map(Some).collect();
+    for (_, _, chunk) in ordered {
+        match chunk {
+            Chunk::Events(range) => {
+                for event in &mut events[range] {
+                    if let Some(event) = event.take() {
+                        state.streamer.post(event);
+                    }
+                }
+            }
+            Chunk::Action(event) => state.streamer.post(event),
+        }
+    }
+    for event in test_events.into_iter().chain(symlinks) {
         state.streamer.post(event);
     }
     state.skipped_tests = skipped_tests;
@@ -2699,9 +2842,8 @@ fn post_analysis_failures(state: &mut State) {
         events.push(Event::new(configured, (4, "aborted", aborted())).children(children));
     }
     drop(failed);
-    for event in events {
-        state.streamer.post(event);
-    }
+    // The AnalysisFailedCauses first (genuine's AnalysisRootCauseEvent
+    // precedes the AnalysisFailureEvent naming it, B123), each once.
     state.loading_causes = Vec::new();
     for (index, cause) in causes.into_iter().enumerate() {
         if !named[index] {
@@ -2717,6 +2859,9 @@ fn post_analysis_failures(state: &mut State) {
             }
             state.streamer.post(Event::new(id, (4, "aborted", payload)));
         }
+    }
+    for event in events {
+        state.streamer.post(event);
     }
 }
 

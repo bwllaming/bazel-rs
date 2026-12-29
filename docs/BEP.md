@@ -202,17 +202,25 @@ their own causes, never with their product: tests/bep_root_causes.rs): a
 dependency whose package or repository does not resolve is an
 AnalysisFailedCause, its `configuredLabel` (in the referencing rule's
 configuration) aborted `ANALYSIS_FAILURE` with the NoSuchPackage message as
-description right after, once, and only when a posted TargetConfigured
-names it; a missing target, or one of a package with errors, is a
-LoadingFailedCause, its `unconfiguredLabel` only announced and aborted at
-the end (`INCOMPLETE` by a `build` without `--keep_going`, no reason
+description, once, only when a posted TargetConfigured names it, and before
+the TargetConfigured events (genuine's AnalysisRootCauseEvent precedes the
+AnalysisFailureEvent); a missing target, or one of a package with errors,
+is a LoadingFailedCause, its `unconfiguredLabel` only announced and aborted
+at the end (`INCOMPLETE` by a `build` without `--keep_going`, no reason
 otherwise; genuine capture tests/fixtures/unresolved_repo_deps, its
 `bep_order` and `children` rows; the replay compares root-cause events and
-each failed target's children where a receipt records them). Declared: a
-failure's root causes other than missing edges (a rule's own analysis
-error: genuine's ConfiguredValueCreationException names the target itself,
-an AnalysisFailedCause natively not posted), a rule with several missing
-dependencies names only its first natively (B121), a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
+each failed target's children where a receipt records them). Under
+`--keep_going` a rule names every missing dependency of its own (B121). A
+rule's own analysis failure in phase 2 (its implementation's error) is an
+AnalysisFailedCause too, the failing target itself in its configuration
+with the error as description (B123, `bep::note_rule_failure`, from the
+keep-going bookkeeping's `fail_own` and the fail-fast plan loops): a
+`--keep_going` target names the failing rules its failure comes from
+(`keep_going::State::own_causes`, memoized per key, so a failed subgraph
+many targets share is walked once; `bep::note_failed_target_rules`).
+Declared: the description of a rule error's cause is native's error text
+(a starlark-rust traceback); a phase-1 error of the rule's own (a
+visibility error, an attribute's) names no root cause natively; a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
 TargetConfigured/TargetComplete events of missing inputs, and which other
 requested targets count as configured (a race in genuine: native counts
 all of them).
@@ -248,6 +256,24 @@ before the final progress and the aborted events; `build` after them
 `bep_order`). Declared: the order of the aborted events themselves —
 genuine posts them in its HashSet's order, which varies run to run
 (captured twice); natively in id order.
+
+The execution's events follow genuine's timing (B123, `post_execution`):
+genuine posts a failed action's ActionExecuted when the action ends and a
+target's TargetComplete when Skyframe completes it, after the last action
+it waited for — so two actions failing together both precede the
+targets' completions, while a failure four seconds later follows the
+completions before it (genuine 9.3.1, captured twice each:
+tests/fixtures/test_dep_failure `build_two_fail_kg`,
+`build_late_fail_kg`; native posted each failed action with its target
+and every successful TargetComplete in plan order). Natively the events
+are posted after execution, ordered by the actions' recorded end times: a
+failed action's at its end, a target's chunk (its NamedSetOfFiles and
+TargetComplete) at its last producer's end plus `COMPLETION_DELAY` (1 s:
+genuine's Skyframe latency is tens of milliseconds, the wider window keeps
+actions that fail together — a scheduling jitter apart — before the
+completions under load), the tests' results and summaries after them.
+The replay compares the order with each run of one kind sorted (which of
+two actions failing together ends first is a race in both).
 
 ## The stream
 

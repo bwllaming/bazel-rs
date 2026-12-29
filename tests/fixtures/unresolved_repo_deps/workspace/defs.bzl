@@ -8,3 +8,8 @@ script_test = rule(
     attrs = {"data": attr.label_list(allow_files = True)},
     test = True,
 )
+
+def _impl_fail_impl(ctx):
+    fail("impl error of " + ctx.label.name)
+
+impl_fail = rule(implementation = _impl_fail_impl)

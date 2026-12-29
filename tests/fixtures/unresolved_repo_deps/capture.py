@@ -23,7 +23,10 @@ host (see `console`), and the build events that tell how the command ended
 (see `bep_events`), the order of the stream's end (see `bep_order`;
 B117) and each failed target's root causes (see `bep_children`). B120 adds, without `--keep_going`, a good target beside each
 failing one (`build_two_*`, `test_two_*`), and B116 a target the package
-with errors never declared (`broken_pkg_missing`).
+with errors never declared (`broken_pkg_missing`). B121 adds a rule with
+several missing dependencies and rules sharing them (`*multi*`), B122 three
+packages depending on a package that does not parse and on the package with
+errors (`*_three*`), B123 rule implementation errors (`*impl_error*`).
 
   capture.py --bazel <genuine bazel 9.3.1 binary> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -70,6 +73,31 @@ CASES += [
 for name in DEPENDENCIES:
     if name != "dep_hidden_in_dep":
         CASES.append((f"build_two_{name}", "build", [], ["//:ok", f"//:{name}"]))
+# B121: every missing edge of a rule, each loading event once.
+CASES += [
+    ("build_multi_missing", "build", [], ["//:multi_missing"]),
+    ("build_multi_missing_kg", "build", [KG], ["//:multi_missing", "//:ok"]),
+    ("build_multi_shared_kg", "build", [KG],
+     ["//:uses_multi_a", "//:uses_multi_b", "//:missing_target", "//:nope_again", "//:ok"]),
+    ("test_multi_shared_kg", "test", [KG],
+     ["//:t_missing_target", "//:uses_multi_a", "//:nope_again", "//:t_pass"]),
+]
+# B122: three packages depending on one that does not parse (and on one
+# whose BUILD file fails): its errors once.
+CASES += [
+    ("build_syntax_three", "build", [], ["//refs/a:g", "//refs/b:g", "//refs/c:g"]),
+    ("build_syntax_three_kg", "build", [KG], ["//refs/a:g", "//refs/b:g", "//refs/c:g", "//:ok"]),
+    ("build_broken_three_kg", "build", [KG], ["//refs/a:h", "//refs/b:h", "//refs/c:h", "//:ok"]),
+    # The target pattern phase reports the package's errors first: once.
+    ("build_syntax_pattern_kg", "build", [KG], ["//syntax/...", "//refs/a:g", "//refs/b:g"]),
+]
+# B123: a rule implementation error's root cause (the target itself).
+CASES += [
+    ("build_impl_error", "build", [], ["//:impl_error"]),
+    ("build_impl_error_kg", "build", [KG],
+     ["//:impl_error", "//:uses_impl_error", "//:impl_error2", "//:ok"]),
+    ("test_impl_error_kg", "test", [KG], ["//:t_impl_error", "//:t_pass"]),
+]
 CASES += [
     ("build_two_unknown_repo_first", "build", [], ["//:unknown_repo", "//:ok"]),
     ("test_two_unknown_repo", "test", [], ["//:t_pass", "//:t_unknown_repo"]),

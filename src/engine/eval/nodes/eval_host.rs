@@ -573,6 +573,10 @@ impl Host for EvalHost<'_, '_> {
         self.shared.options.cquery
     }
 
+    fn keep_going(&self) -> bool {
+        self.shared.options.keep_going
+    }
+
     fn cquery_capture(&mut self) -> Option<&mut cquery::Capture> {
         None
     }

@@ -35,10 +35,22 @@ enum Mode {
     /// [`Mode::Console`] without the stderr lines that contain the text
     /// (a line genuine prints in some runs only: `test`'s `Skipping`).
     ConsoleWithout(&'static str),
-    /// stdout, exit code, BuildFinished and stderr as a multiset of lines
-    /// (two failing targets' events in Skyframe's evaluation order, which
-    /// varies between genuine's runs).
+    /// stdout, exit code, the build events (but BuildFinished's detail: which
+    /// failure is the build's own) and stderr as a multiset of lines (two
+    /// failing targets' events in Skyframe's evaluation order, which varies
+    /// between genuine's runs).
     Unordered,
+    /// [`Mode::Unordered`] from the first line starting with the prefix on
+    /// (a package with errors' traceback, then events in Skyframe's order).
+    FromUnordered(&'static str),
+    /// [`Mode::From`] and the build events, a rule error's root-cause
+    /// description (its Starlark traceback: the error's own text) aside
+    /// (B123).
+    FromWithEvents(&'static str),
+    /// [`Mode::Full`] with the two labels exchanged in the native output:
+    /// which of the requested targets a fail-fast build stops at is
+    /// genuine's evaluation race (native: the first in order).
+    Swapped(&'static str, &'static str),
     /// stdout and exit code (a successful command's console, unchanged:
     /// genuine runs the workspace status action of an empty build and
     /// prints `cquery`'s build summary).
@@ -342,6 +354,32 @@ fn bep_order(ids: Vec<String>) -> Vec<String> {
     ordered
 }
 
+/// A projected event (bep_events) without its description when it is an
+/// aborted ConfiguredLabel of a rule error (anything but a missing
+/// package's NoSuchPackageException), and BuildFinished without the
+/// detail of an early failure (which quotes the rule error).
+fn without_rule_error_description(event: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(event).unwrap();
+    let rule_error = value["aborted"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("configuredLabel "))
+        && !value["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with("no such package '"));
+    if rule_error {
+        value["description"] = serde_json::json!("<rule error>");
+    }
+    // An early failure's detail names the rule error (its text, too).
+    if value.get("finished").is_some()
+        && value["failureDetail"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("; build aborted: "))
+    {
+        value["failureDetail"] = serde_json::json!("<rule error>");
+    }
+    value.to_string()
+}
+
 /// capture.py's `bep_children` of the native build event file: each
 /// aborted TargetConfigured's children (its root causes, B117), sorted, a
 /// ConfiguredLabel's with whether it names a configuration.
@@ -378,6 +416,44 @@ fn native_bep_children(text: &str) -> serde_json::Map<String, serde_json::Value>
         children.insert(ident, serde_json::json!(named));
     }
     children
+}
+
+/// capture.py's `exec_order` (B123): the ActionExecuted and
+/// TargetComplete ids before BuildFinished, in order, each run of
+/// consecutive ids of one kind sorted (the order of two actions failing
+/// together, or of two targets completing together, is genuine's race).
+fn exec_order(ids: Vec<String>) -> Vec<String> {
+    let mut ordered = Vec::new();
+    let mut run: Vec<String> = Vec::new();
+    for id in ids {
+        if run
+            .first()
+            .is_some_and(|first| first.split(' ').next() != id.split(' ').next())
+        {
+            run.sort();
+            ordered.append(&mut run);
+        }
+        run.push(id);
+    }
+    run.sort();
+    ordered.append(&mut run);
+    ordered
+}
+
+/// The native build event file's [`exec_order`] ids.
+fn native_exec_order(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ident = id_text(&event["id"]);
+        if ident == "buildFinished" {
+            break;
+        }
+        if ident.starts_with("actionCompleted ") || ident.starts_with("targetCompleted ") {
+            ids.push(ident);
+        }
+    }
+    exec_order(ids)
 }
 
 /// The native build event file's [`bep_order`] ids.
@@ -625,9 +701,19 @@ fn replay(
         .output()
         .unwrap();
     assert_ne!(output.status.code(), Some(124), "{name}: CLI timed out");
-    let raw_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // The two labels of a fail-fast race exchanged (Mode::Swapped).
+    let swap = |text: String| -> String {
+        match mode {
+            Mode::Swapped(first, second) => text
+                .replace(first, "\u{0}")
+                .replace(second, first)
+                .replace('\u{0}', second),
+            _ => text,
+        }
+    };
+    let raw_stderr = swap(String::from_utf8_lossy(&output.stderr).into_owned());
     let stdout = console(
-        &String::from_utf8_lossy(&output.stdout),
+        &swap(String::from_utf8_lossy(&output.stdout).into_owned()),
         ws_text,
         scratch_text,
     );
@@ -651,9 +737,20 @@ fn replay(
     }) {
         problems.push(format!("fatal report: {fatal}"));
     }
+    let sorted = |lines: Vec<String>| -> Vec<String> {
+        let mut lines = lines;
+        lines.sort();
+        lines
+    };
     let (native, genuine) = match mode {
-        Mode::Full | Mode::Console => (stderr.clone(), expected_stderr.clone()),
-        Mode::From(prefix) => (from(&stderr, prefix), from(&expected_stderr, prefix)),
+        Mode::Full | Mode::Console | Mode::Swapped(..) => (stderr.clone(), expected_stderr.clone()),
+        Mode::From(prefix) | Mode::FromWithEvents(prefix) => {
+            (from(&stderr, prefix), from(&expected_stderr, prefix))
+        }
+        Mode::FromUnordered(prefix) => (
+            sorted(from(&stderr, prefix)),
+            sorted(from(&expected_stderr, prefix)),
+        ),
         Mode::WithoutProcesses
         | Mode::WithoutProcessesWithEvents
         | Mode::StderrWithoutProcesses => {
@@ -676,25 +773,33 @@ fn replay(
             };
             (without(&stderr), without(&expected_stderr))
         }
-        Mode::Unordered => {
-            let sorted = |lines: &[String]| -> Vec<String> {
-                let mut lines = lines.to_vec();
-                lines.sort();
-                lines
-            };
-            (sorted(&stderr), sorted(&expected_stderr))
-        }
+        Mode::Unordered => (sorted(stderr.clone()), sorted(expected_stderr.clone())),
         Mode::ExitOnly | Mode::Unsupported => (Vec::new(), Vec::new()),
     };
-    if native != genuine || (matches!(mode, Mode::From(_)) && native.is_empty()) {
+    if native != genuine
+        || (matches!(
+            mode,
+            Mode::From(_) | Mode::FromUnordered(_) | Mode::FromWithEvents(_)
+        ) && native.is_empty())
+    {
         problems.push(format!("stderr {native:#?}\ngenuine {genuine:#?}"));
     }
     // A receipt that records the stream's end records its root causes too
     // (B117).
     let root_causes = row["bep_order"].is_array();
     if let Some(expected) = receipt_events(&row["bep"], root_causes) {
+        // (The pattern's expansion keeps the command line's order.)
         let text = fs::read_to_string(&bep)
             .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                if line.contains("{\"pattern\":") {
+                    format!("{line}\n")
+                } else {
+                    swap(format!("{line}\n"))
+                }
+            })
+            .collect::<String>()
             .replace(ws_text, "<WS>")
             .replace(scratch_text, "<S>");
         let extended = row["bep"].as_array().is_some_and(|events| {
@@ -702,19 +807,64 @@ fn replay(
                 .iter()
                 .any(|event| event.get("completed").is_some() && event.get("children").is_some())
         });
-        let events = bep_events(&text, extended, root_causes);
+        let mut events = bep_events(&text, extended, root_causes);
+        let mut expected = expected;
+        // A rule error's root cause: its description is the error's own
+        // text, a Starlark traceback (declared, Mode::FromWithEvents).
+        if matches!(mode, Mode::FromWithEvents(_)) {
+            for list in [&mut events, &mut expected] {
+                for event in list.iter_mut() {
+                    *event = without_rule_error_description(event);
+                }
+                list.sort();
+            }
+        }
+        // Which of two failures is the build's own (BuildFinished's detail)
+        // is genuine's race too (Mode::Unordered).
+        if matches!(mode, Mode::Unordered | Mode::FromUnordered(_)) {
+            for list in [&mut events, &mut expected] {
+                for event in list.iter_mut() {
+                    let mut value: serde_json::Value = serde_json::from_str(event).unwrap();
+                    if value.get("finished").is_some() {
+                        value["failureDetail"] = serde_json::Value::Null;
+                        *event = value.to_string();
+                    }
+                }
+                list.sort();
+            }
+        }
+        // The modes comparing the build events in full.
+        let with_events = matches!(
+            mode,
+            Mode::Full
+                | Mode::WithoutProcessesWithEvents
+                | Mode::Without(_)
+                | Mode::Unordered
+                | Mode::FromUnordered(_)
+                | Mode::FromWithEvents(_)
+                | Mode::Swapped(..)
+        );
         // How the stream ends, where the receipt records it.
         if let Some(order) = row["bep_order"].as_array()
-            && matches!(
-                mode,
-                Mode::Full | Mode::WithoutProcessesWithEvents | Mode::Without(_)
-            )
+            && with_events
         {
             let expected = bep_order(strings(&serde_json::json!(order)));
             let native = native_bep_order(&text);
             if native != expected {
                 problems.push(format!(
                     "build event order {native:#?}\ngenuine {expected:#?}"
+                ));
+            }
+        }
+        // The execution's events in order, where the receipt records it.
+        if let Some(order) = row["exec_order"].as_array()
+            && with_events
+        {
+            let expected = exec_order(strings(&serde_json::json!(order)));
+            let native = native_exec_order(&text);
+            if native != expected {
+                problems.push(format!(
+                    "execution order {native:#?}\ngenuine {expected:#?}"
                 ));
             }
         }
@@ -731,10 +881,7 @@ fn replay(
                 ));
             }
         }
-        if matches!(
-            mode,
-            Mode::Full | Mode::WithoutProcessesWithEvents | Mode::Without(_)
-        ) {
+        if with_events {
             if events != expected {
                 problems.push(format!("build events {events:#?}\ngenuine {expected:#?}"));
             }

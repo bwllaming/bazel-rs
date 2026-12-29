@@ -74,6 +74,9 @@ pub(crate) trait Host {
     fn intern_no_config(&mut self) -> ConfigId;
     /// A cquery/aquery capture is on.
     fn cquery(&self) -> bool;
+    /// `--keep_going`: a rule reports every missing dependency edge before
+    /// it fails (B121).
+    fn keep_going(&self) -> bool;
     /// The evaluator's attempt stopped at a dependency that is not ready
     /// (its result is discarded; the walk never stops): a lookup's error
     /// then says nothing about the target.

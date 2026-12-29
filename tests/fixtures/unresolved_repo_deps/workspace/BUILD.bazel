@@ -1,4 +1,4 @@
-load(":defs.bzl", "script_test")
+load(":defs.bzl", "impl_fail", "script_test")
 
 # B113: dependencies whose repository cannot be resolved (genuine: an
 # analysis root cause, `not all targets were analyzed`) against a missing
@@ -98,4 +98,57 @@ script_test(
 script_test(
     name = "t_missing_target",
     data = ["//other:nope"],
+)
+
+# B121: a rule with several missing dependencies (genuine reports every
+# missing edge under --keep_going), rules that depend on it, and a second
+# rule naming //other:nope (its loading event is reported once).
+genrule(
+    name = "multi_missing",
+    srcs = [
+        "//other:nope",
+        "@emojis//file",
+        "//nopkg:file",
+    ],
+    outs = ["multi_missing.out"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "uses_multi_a",
+    srcs = [":multi_missing"],
+    outs = ["uses_multi_a.out"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "uses_multi_b",
+    srcs = [":multi_missing"],
+    outs = ["uses_multi_b.out"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "nope_again",
+    srcs = ["//other:nope"],
+    outs = ["nope_again.out"],
+    cmd = "touch $@",
+)
+
+# B123: rule implementation errors (the failing target itself is the root
+# cause, an AnalysisFailedCause).
+impl_fail(name = "impl_error")
+
+impl_fail(name = "impl_error2")
+
+genrule(
+    name = "uses_impl_error",
+    srcs = [":impl_error"],
+    outs = ["uses_impl_error.out"],
+    cmd = "touch $@",
+)
+
+script_test(
+    name = "t_impl_error",
+    data = [":impl_error"],
 )

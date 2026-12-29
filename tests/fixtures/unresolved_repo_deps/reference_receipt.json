@@ -2501,6 +2501,1017 @@
     ],
     "targetConfigured //:t_pass": []
    }
+  },
+  "build_multi_missing": {
+   "argv": [
+    "build",
+    "//:multi_missing"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:multi_missing'",
+    "ERROR: Analysis of target '//:multi_missing' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:multi_missing"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "targetConfigured //:multi_missing",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:multi_missing' failed; build aborted: The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+      "packageLoading": {
+       "code": "REPOSITORY_MISSING"
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:multi_missing": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
+  },
+  "build_multi_missing_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:multi_missing",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+    "ERROR: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg and referenced by '//:multi_missing'",
+    "WARNING: errors encountered while analyzing target '//:multi_missing', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:multi_missing //:ok"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "configuredLabel //nopkg:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //:multi_missing",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //other:nope",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:multi_missing": [
+     "configuredLabel //nopkg:file (configuration)",
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)",
+     "unconfiguredLabel //other:nope"
+    ]
+   }
+  },
+  "build_multi_shared_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:uses_multi_a",
+    "//:uses_multi_b",
+    "//:missing_target",
+    "//:nope_again",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+    "ERROR: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:131:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:nope_again'",
+    "ERROR: <WS>/BUILD.bazel:63:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:missing_target'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg and referenced by '//:multi_missing'",
+    "WARNING: errors encountered while analyzing target '//:uses_multi_b', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//:nope_again', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//:uses_multi_a', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//:missing_target', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 5 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:uses_multi_a //:uses_multi_b //:missing_target //:nope_again //:ok"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "configuredLabel //nopkg:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //:uses_multi_b",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:nope_again",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:uses_multi_a",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:missing_target",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //other:nope",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:uses_multi_b": [
+     "configuredLabel //nopkg:file (configuration)",
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)",
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:nope_again": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:uses_multi_a": [
+     "configuredLabel //nopkg:file (configuration)",
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)",
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:missing_target": [
+     "unconfiguredLabel //other:nope"
+    ]
+   }
+  },
+  "test_multi_shared_kg": {
+   "argv": [
+    "test",
+    "--keep_going",
+    "//:t_missing_target",
+    "//:uses_multi_a",
+    "//:nope_again",
+    "//:t_pass"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:t_pass                                                                PASSED in <T>s",
+    "",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.",
+    "All tests passed but there were other errors during the build.",
+    ""
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/other/BUILD.bazel: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel",
+    "ERROR: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg",
+    "ERROR: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository",
+    "ERROR: <WS>/BUILD.bazel:131:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:nope_again'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository and referenced by '//:multi_missing'",
+    "ERROR: <WS>/BUILD.bazel:106:8: no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.",
+    " - nopkg and referenced by '//:multi_missing'",
+    "",
+    "ERROR: <WS>/BUILD.bazel:98:12: no such target '//other:nope': target 'nope' not declared in package 'other' defined by <WS>/other/BUILD.bazel and referenced by '//:t_missing_target'",
+    "WARNING: errors encountered while analyzing target '//:nope_again', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//:t_missing_target', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//:uses_multi_a', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 4 top-level targets",
+    "Target //:t_pass up-to-date:",
+    "  bazel-bin/t_pass.sh",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:t_missing_target //:uses_multi_a //:nope_again //:t_pass"
+    },
+    {
+     "aborted": "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package '@@[unknown repo 'emojis' requested from @@]//file': The repository '@@[unknown repo 'emojis' requested from @@]' could not be resolved: No repository visible as '@emojis' from main repository"
+    },
+    {
+     "aborted": "configuredLabel //nopkg:file",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "no such package 'nopkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nopkg"
+    },
+    {
+     "configured": "targetConfigured //:t_pass"
+    },
+    {
+     "completed": "targetCompleted //:t_pass",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:t_pass run 1 shard 1 attempt 1",
+      "testSummary //:t_pass"
+     ]
+    },
+    {
+     "testSummary": "testSummary //:t_pass",
+     "status": "PASSED"
+    },
+    {
+     "aborted": "targetConfigured //:nope_again",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:t_missing_target",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:uses_multi_a",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    },
+    {
+     "aborted": "unconfiguredLabel //other:nope",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "unconfiguredLabel //other:nope (aborted)",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:nope_again": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:t_missing_target": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:uses_multi_a": [
+     "configuredLabel //nopkg:file (configuration)",
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)",
+     "unconfiguredLabel //other:nope"
+    ]
+   }
+  },
+  "build_syntax_three": {
+   "argv": [
+    "build",
+    "//refs/a:g",
+    "//refs/b:g",
+    "//refs/c:g"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/syntax/BUILD.bazel:8:1: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/syntax/BUILD.bazel: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: <WS>/refs/b/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/b:g'",
+    "ERROR: Analysis of target '//refs/b:g' failed; build aborted: Analysis failed",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //refs/a:g //refs/b:g //refs/c:g"
+    },
+    {
+     "aborted": "targetConfigured //refs/b:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//refs/b:g' failed; build aborted: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+      "packageLoading": {
+       "code": "TARGET_MISSING"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //syntax:x",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/a:g",
+     "reason": "INCOMPLETE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/c:g",
+     "reason": "INCOMPLETE",
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //syntax:x (aborted)",
+    "targetConfigured //refs/a:g (aborted)",
+    "targetConfigured //refs/c:g (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //refs/b:g": [
+     "unconfiguredLabel //syntax:x"
+    ],
+    "targetConfigured //refs/a:g": [],
+    "targetConfigured //refs/c:g": []
+   }
+  },
+  "build_syntax_three_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//refs/a:g",
+    "//refs/b:g",
+    "//refs/c:g",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/syntax/BUILD.bazel:8:1: syntax error at 'newline': expected expression",
+    "ERROR: <WS>/syntax/BUILD.bazel: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: <WS>/refs/c/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/c:g'",
+    "ERROR: <WS>/refs/b/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/b:g'",
+    "ERROR: <WS>/refs/a/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/a:g'",
+    "WARNING: errors encountered while analyzing target '//refs/a:g', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//refs/b:g', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//refs/c:g', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 4 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //refs/a:g //refs/b:g //refs/c:g //:ok"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //refs/a:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/b:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/c:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //syntax:x",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //syntax:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //refs/a:g": [
+     "unconfiguredLabel //syntax:x"
+    ],
+    "targetConfigured //refs/b:g": [
+     "unconfiguredLabel //syntax:x"
+    ],
+    "targetConfigured //refs/c:g": [
+     "unconfiguredLabel //syntax:x"
+    ]
+   }
+  },
+  "build_broken_three_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//refs/a:h",
+    "//refs/b:h",
+    "//refs/c:h",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: Traceback (most recent call last):",
+    "\tFile \"<WS>/broken/BUILD.bazel\", line 8, column 5, in <toplevel>",
+    "\t\tfail(\"broken package\")",
+    "Error in fail: broken package",
+    "ERROR: <WS>/refs/c/BUILD.bazel:9:8: Target '//broken:x' contains an error and its package is in error and referenced by '//refs/c:h'",
+    "ERROR: <WS>/refs/b/BUILD.bazel:9:8: Target '//broken:x' contains an error and its package is in error and referenced by '//refs/b:h'",
+    "ERROR: <WS>/refs/a/BUILD.bazel:9:8: Target '//broken:x' contains an error and its package is in error and referenced by '//refs/a:h'",
+    "WARNING: errors encountered while analyzing target '//refs/b:h', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//refs/a:h', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//refs/c:h', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 4 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but there were loading phase errors",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //refs/a:h //refs/b:h //refs/c:h //:ok"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //refs/b:h",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/a:h",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/c:h",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were loading phase errors",
+      "analysis": {
+       "code": "GENERIC_LOADING_PHASE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //broken:x",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //broken:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //refs/b:h": [
+     "unconfiguredLabel //broken:x"
+    ],
+    "targetConfigured //refs/a:h": [
+     "unconfiguredLabel //broken:x"
+    ],
+    "targetConfigured //refs/c:h": [
+     "unconfiguredLabel //broken:x"
+    ]
+   }
+  },
+  "build_impl_error": {
+   "argv": [
+    "build",
+    "//:impl_error"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:140:10: in impl_fail rule //:impl_error: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl",
+    "\t\tfail(\"impl error of \" + ctx.label.name)",
+    "Error in fail: impl error of impl_error",
+    "ERROR: <WS>/BUILD.bazel:140:10: Analysis of target '//:impl_error' (config: a7a71fd) failed",
+    "ERROR: Analysis of target '//:impl_error' failed; build aborted",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_error"
+    },
+    {
+     "aborted": "configuredLabel //:impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in impl_fail rule //:impl_error: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl\n\t\tfail(\"impl error of \" + ctx.label.name)\nError in fail: impl error of impl_error"
+    },
+    {
+     "aborted": "targetConfigured //:impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "PARSING_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "Analysis of target '//:impl_error' failed; build aborted: Analysis of target '//:impl_error' (config: a7a71fd) failed",
+      "analysis": {
+       "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:impl_error": [
+     "configuredLabel //:impl_error (configuration)"
+    ]
+   }
+  },
+  "build_impl_error_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//:impl_error",
+    "//:uses_impl_error",
+    "//:impl_error2",
+    "//:ok"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:140:10: in impl_fail rule //:impl_error: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl",
+    "\t\tfail(\"impl error of \" + ctx.label.name)",
+    "Error in fail: impl error of impl_error",
+    "ERROR: <WS>/BUILD.bazel:142:10: in impl_fail rule //:impl_error2: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl",
+    "\t\tfail(\"impl error of \" + ctx.label.name)",
+    "Error in fail: impl error of impl_error2",
+    "ERROR: <WS>/BUILD.bazel:142:10: Analysis of target '//:impl_error2' (config: a7a71fd) failed",
+    "ERROR: <WS>/BUILD.bazel:140:10: Analysis of target '//:impl_error' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:impl_error', it will not be built.",
+    "WARNING: errors encountered while analyzing target '//:impl_error2', it will not be built.",
+    "WARNING: errors encountered while analyzing target '//:uses_impl_error', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 4 top-level targets",
+    "Target //:ok up-to-date:",
+    "  bazel-bin/ok.out",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:impl_error //:uses_impl_error //:impl_error2 //:ok"
+    },
+    {
+     "aborted": "configuredLabel //:impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in impl_fail rule //:impl_error: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl\n\t\tfail(\"impl error of \" + ctx.label.name)\nError in fail: impl error of impl_error"
+    },
+    {
+     "aborted": "configuredLabel //:impl_error2",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in impl_fail rule //:impl_error2: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl\n\t\tfail(\"impl error of \" + ctx.label.name)\nError in fail: impl error of impl_error2"
+    },
+    {
+     "configured": "targetConfigured //:ok"
+    },
+    {
+     "completed": "targetCompleted //:ok",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "aborted": "targetConfigured //:impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:impl_error2",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //:uses_impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but not all targets were analyzed",
+      "analysis": {
+       "code": "NOT_ALL_TARGETS_ANALYZED"
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:impl_error": [
+     "configuredLabel //:impl_error (configuration)"
+    ],
+    "targetConfigured //:impl_error2": [
+     "configuredLabel //:impl_error2 (configuration)"
+    ],
+    "targetConfigured //:uses_impl_error": [
+     "configuredLabel //:impl_error (configuration)"
+    ]
+   }
+  },
+  "test_impl_error_kg": {
+   "argv": [
+    "test",
+    "--keep_going",
+    "//:t_impl_error",
+    "//:t_pass"
+   ],
+   "exit_code": 1,
+   "stdout": [
+    "//:t_pass                                                                PASSED in <T>s",
+    "",
+    "Executed 1 out of 1 test: 1 test passes.",
+    "There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.",
+    "All tests passed but there were other errors during the build.",
+    ""
+   ],
+   "stderr": [
+    "",
+    "ERROR: <WS>/BUILD.bazel:140:10: in impl_fail rule //:impl_error: ",
+    "Traceback (most recent call last):",
+    "\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl",
+    "\t\tfail(\"impl error of \" + ctx.label.name)",
+    "Error in fail: impl error of impl_error",
+    "ERROR: <WS>/BUILD.bazel:140:10: Analysis of target '//:impl_error' (config: a7a71fd) failed",
+    "WARNING: errors encountered while analyzing target '//:t_impl_error', it will not be built.",
+    "Analysis failed",
+    "INFO: Build succeeded for only 1 of 2 top-level targets",
+    "Target //:t_pass up-to-date:",
+    "  bazel-bin/t_pass.sh",
+    "ERROR: command succeeded, but not all targets were analyzed",
+    "INFO: 7 processes: 6 internal, 2 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //:t_impl_error //:t_pass"
+    },
+    {
+     "aborted": "configuredLabel //:impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": "in impl_fail rule //:impl_error: \nTraceback (most recent call last):\n\tFile \"<WS>/defs.bzl\", line 13, column 9, in _impl_fail_impl\n\t\tfail(\"impl error of \" + ctx.label.name)\nError in fail: impl error of impl_error"
+    },
+    {
+     "configured": "targetConfigured //:t_pass"
+    },
+    {
+     "completed": "targetCompleted //:t_pass",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": [
+      "testResult //:t_pass run 1 shard 1 attempt 1",
+      "testSummary //:t_pass"
+     ]
+    },
+    {
+     "testSummary": "testSummary //:t_pass",
+     "status": "PASSED"
+    },
+    {
+     "aborted": "targetConfigured //:t_impl_error",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //:t_impl_error": [
+     "configuredLabel //:impl_error (configuration)"
+    ]
+   }
+  },
+  "build_syntax_pattern_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//syntax/...",
+    "//refs/a:g",
+    "//refs/b:g"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "ERROR: <WS>/syntax/BUILD.bazel:8:1: syntax error at 'newline': expected expression",
+    "ERROR: package contains errors: syntax",
+    "ERROR: package contains errors: syntax: syntax error at 'newline': expected expression",
+    "WARNING: Target pattern parsing failed.",
+    "",
+    "ERROR: <WS>/syntax/BUILD.bazel: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel",
+    "ERROR: <WS>/refs/b/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/b:g'",
+    "ERROR: <WS>/refs/a/BUILD.bazel:2:8: no such target '//syntax:x': target 'x' not declared in package 'syntax' defined by <WS>/syntax/BUILD.bazel and referenced by '//refs/a:g'",
+    "WARNING: errors encountered while analyzing target '//refs/a:g', it will not be built.",
+    "Analysis failed",
+    "WARNING: errors encountered while analyzing target '//refs/b:g', it will not be built.",
+    "Analysis failed",
+    "ERROR: command succeeded, but there were errors parsing the target pattern",
+    "INFO: 1 process: 1 internal.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //syntax/... //refs/a:g //refs/b:g"
+    },
+    {
+     "aborted": "targetConfigured //refs/a:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "aborted": "targetConfigured //refs/b:g",
+     "reason": "ANALYSIS_FAILURE",
+     "description": null
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "command succeeded, but there were errors parsing the target pattern",
+      "targetPatterns": {
+       "code": "TARGET_PATTERN_PARSE_FAILURE"
+      }
+     }
+    },
+    {
+     "aborted": "unconfiguredLabel //syntax:x",
+     "reason": null,
+     "description": null
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "unconfiguredLabel //syntax:x (aborted)",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "children": {
+    "targetConfigured //refs/a:g": [
+     "unconfiguredLabel //syntax:x"
+    ],
+    "targetConfigured //refs/b:g": [
+     "unconfiguredLabel //syntax:x"
+    ]
+   }
   }
  }
 }

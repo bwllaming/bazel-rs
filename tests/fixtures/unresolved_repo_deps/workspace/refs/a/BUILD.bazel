@@ -1,0 +1,14 @@
+# B122: one of three packages that depend on the same packages with errors.
+genrule(
+    name = "g",
+    srcs = ["//syntax:x"],
+    outs = ["g.out"],
+    cmd = "touch $@",
+)
+
+genrule(
+    name = "h",
+    srcs = ["//broken:x"],
+    outs = ["h.out"],
+    cmd = "touch $@",
+)

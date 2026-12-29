@@ -21,7 +21,9 @@ Every case runs on a fresh output base (genuine) or cache (native) with
 stdout and stderr without the lines that depend on timing, loading or the
 host (see `console`), and the build events that tell how the command ended
 (see `bep_events`; TargetComplete with its output groups' names and its
-children's ids) and the order of the stream's end (see `bep_order`).
+children's ids), the order of the stream's end (see `bep_order`) and of the
+failed actions and completed targets before it (see `exec_order`, B123:
+two actions failing together, and one failing four seconds after another).
 
   capture.py --bazel <genuine bazel 9.3.1 binary> --scratch <dir>     (genuine)
   capture.py --native <bazel-rs> --scratch <dir>               (native)
@@ -54,6 +56,9 @@ CASES += [
     ("test_built_kg", "test", [KG], ["//:fast1", "//:t_data", "//:fast2"]),
     # A test the tag filter excludes, the command successful.
     ("test_tag_filtered", "test", ["--test_tag_filters=-skipme"], ["//:fast1", "//:fast_tagged"]),
+    # B123: the order of failed actions' and completed targets' events.
+    ("build_two_fail_kg", "build", [KG], ["//order:f1", "//order:f2", "//order:quick"]),
+    ("build_late_fail_kg", "build", [KG], ["//order:f1", "//order:f_late", "//order:quick"]),
 ]
 
 # Lines that depend on timing, loading or the host.
@@ -145,6 +150,24 @@ def bep_order(path, ws, scratch):
     return ids
 
 
+def exec_order(path, ws, scratch):
+    """B123: the ActionExecuted and TargetComplete ids before BuildFinished,
+    in stream order (genuine's follows timing: an action's event when it
+    ends, a target's completion when Skyframe completes it)."""
+    if not os.path.exists(path):
+        return None
+    ids = []
+    with open(path) as f:
+        for line in f:
+            event = json.loads(line)
+            ident = id_text(event["id"])
+            if ident == "buildFinished":
+                break
+            if ident.startswith(("actionCompleted ", "targetCompleted ")):
+                ids.append(ident)
+    return ids
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bazel")
@@ -194,6 +217,7 @@ def main():
             "stderr": console(run.stderr, ws, scratch),
             "bep": bep_events(bep, ws, scratch),
             "bep_order": bep_order(bep, ws, scratch),
+            "exec_order": exec_order(bep, ws, scratch),
         }
         print(f"{name}: {run.returncode}", file=sys.stderr)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,

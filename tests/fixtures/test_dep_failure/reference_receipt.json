@@ -1729,6 +1729,266 @@
     "buildToolLogs",
     "buildMetrics"
    ]
+  },
+  "build_two_fail_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//order:f1",
+    "//order:f2",
+    "//order:quick"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/order/BUILD.bazel:12:8: Executing genrule //order:f2 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f2) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f2 failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f2 failed",
+    "ERROR: <WS>/order/BUILD.bazel:6:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f1 failed",
+    "INFO: Build succeeded for only 1 of 3 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 4 processes: 3 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //order:f1 //order:f2 //order:quick"
+    },
+    {
+     "configured": "targetConfigured //order:f2"
+    },
+    {
+     "configured": "targetConfigured //order:quick"
+    },
+    {
+     "configured": "targetConfigured //order:f1"
+    },
+    {
+     "action": "//order:f2",
+     "type": "Genrule",
+     "exitCode": 1,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f2) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f2 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    },
+    {
+     "action": "//order:f1",
+     "type": "Genrule",
+     "exitCode": 1,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    },
+    {
+     "completed": "targetCompleted //order:quick",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "completed": "targetCompleted //order:f2",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f2) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f2 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //order:f2"
+     ]
+    },
+    {
+     "completed": "targetCompleted //order:f1",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //order:f1"
+     ]
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "exec_order": [
+    "actionCompleted //order:f2",
+    "actionCompleted //order:f1",
+    "targetCompleted //order:quick",
+    "targetCompleted //order:f2",
+    "targetCompleted //order:f1"
+   ]
+  },
+  "build_late_fail_kg": {
+   "argv": [
+    "build",
+    "--keep_going",
+    "//order:f1",
+    "//order:f_late",
+    "//order:quick"
+   ],
+   "exit_code": 1,
+   "stdout": [],
+   "stderr": [
+    "",
+    "ERROR: <WS>/order/BUILD.bazel:6:8: Executing genrule //order:f1 failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f1 failed",
+    "ERROR: <WS>/order/BUILD.bazel:18:8: Executing genrule //order:f_late failed: (Exit 1): bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'",
+    "",
+    "Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+    "f_late failed",
+    "INFO: Build succeeded for only 1 of 3 top-level targets",
+    "Use --verbose_failures to see the command lines of failed build steps.",
+    "INFO: 4 processes: 3 internal, 1 processwrapper-sandbox.",
+    "ERROR: Build did NOT complete successfully",
+    "FAILED: ",
+    "INFO: Build Event Protocol files produced successfully."
+   ],
+   "bep": [
+    {
+     "expanded": "pattern //order:f1 //order:f_late //order:quick"
+    },
+    {
+     "configured": "targetConfigured //order:quick"
+    },
+    {
+     "configured": "targetConfigured //order:f1"
+    },
+    {
+     "configured": "targetConfigured //order:f_late"
+    },
+    {
+     "action": "//order:f1",
+     "type": "Genrule",
+     "exitCode": 1,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    },
+    {
+     "completed": "targetCompleted //order:quick",
+     "success": true,
+     "failureDetail": null,
+     "outputGroups": [
+      "default"
+     ],
+     "children": []
+    },
+    {
+     "completed": "targetCompleted //order:f1",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //order:f1"
+     ]
+    },
+    {
+     "action": "//order:f_late",
+     "type": "Genrule",
+     "exitCode": 1,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    },
+    {
+     "completed": "targetCompleted //order:f_late",
+     "success": false,
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f_late) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; sleep 4; echo f_late failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     },
+     "outputGroups": [],
+     "children": [
+      "actionCompleted //order:f_late"
+     ]
+    },
+    {
+     "finished": {
+      "name": "BUILD_FAILURE",
+      "code": 1
+     },
+     "failureDetail": {
+      "message": "bash failed: error executing Genrule command (from genrule rule target //order:f1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo f1 failed >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging",
+      "spawn": {
+       "code": "NON_ZERO_EXIT",
+       "spawnExitCode": 1
+      }
+     }
+    }
+   ],
+   "bep_order": [
+    "buildFinished",
+    "buildToolLogs",
+    "buildMetrics"
+   ],
+   "exec_order": [
+    "actionCompleted //order:f1",
+    "targetCompleted //order:quick",
+    "targetCompleted //order:f1",
+    "actionCompleted //order:f_late",
+    "targetCompleted //order:f_late"
+   ]
   }
  }
 }

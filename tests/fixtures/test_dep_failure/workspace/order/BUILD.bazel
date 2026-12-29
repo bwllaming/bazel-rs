@@ -1,0 +1,28 @@
+# B123 (a package of its own: not part of //:all): two actions failing
+# together, one failing four seconds later: the order of their
+# ActionExecuted and TargetComplete events follows genuine's timing (an
+# action's event when it fails, a target's completion when Skyframe
+# completes it).
+genrule(
+    name = "f1",
+    outs = ["f1.txt"],
+    cmd = "echo f1 failed >&2; exit 1",
+)
+
+genrule(
+    name = "f2",
+    outs = ["f2.txt"],
+    cmd = "echo f2 failed >&2; exit 1",
+)
+
+genrule(
+    name = "f_late",
+    outs = ["f_late.txt"],
+    cmd = "sleep 4; echo f_late failed >&2; exit 1",
+)
+
+genrule(
+    name = "quick",
+    outs = ["quick.txt"],
+    cmd = "touch $@",
+)

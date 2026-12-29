@@ -11,7 +11,11 @@
 //! ordered by the fixture's dependencies, not by timing: the failing
 //! genrule waits for `fast1`'s and `fast2`'s executables and runfiles trees
 //! (`:fast_built`), and those tests run for 5 s (b115: natively the failure
-//! once came before `fast2`'s runfiles tree was dispatched).
+//! once came before `fast2`'s runfiles tree was dispatched). B123
+//! (`build_*fail_kg`, package `order`): the failed actions' ActionExecuted
+//! and the targets' TargetComplete events in genuine's timing order
+//! (`exec_order`): two actions failing together before the completions, a
+//! failure four seconds later after the completions before it.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -67,9 +71,12 @@ const MODES: &[(&str, Mode)] = &[
     // of them (a race: here t_share2), native reports both FAILED TO
     // BUILD (declared).
     ("test_shared", Mode::StderrWithoutProcesses),
+    // B123: two actions failing together report in either order (their
+    // events in the execution order, compared: genuine's timing).
+    ("build_two_fail_kg", Mode::Unordered),
 ];
 
 #[test]
 fn tests_whose_dependency_fails_to_build_print_like_genuine() {
-    replay_receipt("test-dep-failure-", 15, MODES);
+    replay_receipt("test-dep-failure-", 17, MODES);
 }

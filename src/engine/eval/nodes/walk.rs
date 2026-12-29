@@ -133,6 +133,10 @@ impl Host for Walk<'_> {
         self.engine.cquery_capture.is_some()
     }
 
+    fn keep_going(&self) -> bool {
+        self.engine.keep_going
+    }
+
     fn cquery_capture(&mut self) -> Option<&mut cquery::Capture> {
         self.engine.cquery_capture.as_mut()
     }

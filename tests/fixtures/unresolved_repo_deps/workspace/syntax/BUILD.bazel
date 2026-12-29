@@ -1,0 +1,7 @@
+# B122: a BUILD file that does not parse (an unclosed call).
+genrule(
+    name = "x",
+    outs = ["x.out"],
+    cmd = "touch $@",
+    visibility = ["//visibility:public"],
+

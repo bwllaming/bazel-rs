@@ -2335,6 +2335,10 @@ impl Engine {
             };
             pipe.note_committed(index, &key.label);
             if !self.keep_going {
+                // B123: the failing target is the root cause.
+                if let Err(error) = &result {
+                    crate::bep::note_rule_failure(&key.label, key.config.to_string(), error);
+                }
                 result?;
             } else {
                 match result {

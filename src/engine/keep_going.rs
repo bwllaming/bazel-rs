@@ -182,6 +182,7 @@ impl State {
 
     /// Phase 2: `key`'s own planning failed with `message`.
     pub(crate) fn fail_own(&mut self, key: &ConfiguredTargetKey, message: String) {
+        crate::bep::note_rule_failure(&key.label, key.config.to_string(), &message);
         self.failed.insert(key.clone());
         self.own.insert(key.clone(), message.clone());
         self.error(message);
@@ -190,6 +191,41 @@ impl State {
     /// Phase 2 planned `key`.
     pub(crate) fn planned(&mut self, key: &ConfiguredTargetKey) {
         self.planned.insert(key.clone());
+    }
+
+    /// B123: the keys whose own phase-2 failure `key`'s comes from (the
+    /// root causes genuine names: each failing rule itself), in edge order,
+    /// each once; memoized per key (`memo`), so a failed subgraph many
+    /// requested targets share is walked once and the cost is linear in the
+    /// failed keys' edges and their causes.
+    pub(crate) fn own_causes(
+        &self,
+        key: &ConfiguredTargetKey,
+        memo: &mut FxHashMap<ConfiguredTargetKey, std::sync::Arc<[ConfiguredTargetKey]>>,
+    ) -> std::sync::Arc<[ConfiguredTargetKey]> {
+        if let Some(found) = memo.get(key) {
+            return found.clone();
+        }
+        let found: std::sync::Arc<[ConfiguredTargetKey]> = if self.own.contains_key(key) {
+            std::sync::Arc::from([key.clone()])
+        } else if self.planned.contains(key) {
+            std::sync::Arc::from([])
+        } else {
+            // (A cycle's way back finds nothing.)
+            memo.insert(key.clone(), std::sync::Arc::from([]));
+            let mut seen = FxHashSet::default();
+            let mut causes = Vec::new();
+            for child in self.edges.get(key).into_iter().flatten() {
+                for cause in self.own_causes(child, memo).iter() {
+                    if seen.insert(cause.clone()) {
+                        causes.push(cause.clone());
+                    }
+                }
+            }
+            causes.into()
+        };
+        memo.insert(key.clone(), found.clone());
+        found
     }
 
     /// Whether requested `label` (its analysis completed phase 1) failed in

@@ -538,6 +538,15 @@ pub(crate) trait Phase1: Host {
             })
             .collect();
         self.hint_edges(&hinted);
+        // B121: under --keep_going every missing dependency edge of the rule
+        // is reported before it fails (genuine's ConfiguredTargetFunction
+        // resolves the dependencies together and reports each missing edge,
+        // TargetUtils.formatMissingEdge; genuine 9.3.1:
+        // tests/fixtures/unresolved_repo_deps `*multi*`), the other
+        // dependencies still analyzed; without it the first fails the rule
+        // (genuine's fail-fast evaluation reports one).
+        let collect_missing = self.keep_going();
+        let mut missing: Vec<String> = Vec::new();
         for edge in edges {
             let dep_configs = match &edge.cfg {
                 EdgeCfg::Target => EdgeConfigurations::One(config),
@@ -692,18 +701,32 @@ pub(crate) trait Phase1: Host {
                         ),
                     ));
                 }
-                let target = self.target(&dependency).map_err(|error| {
-                    let error = self.missing_edge_error(&rule, &dependency, dep_config, error);
-                    if analysis_dependent.contains(src) {
-                        // Name the gap: the edge is a resolved late-bound default
-                        // (crate::late_bound), e.g. apple.xcode_config_label's
-                        // @bazel_tools//tools/cpp:host_xcodes.
-                        crate::late_bound::edge_error(&rule.label, &dependency, error)
-                    } else {
-                        error
+                let target = match self.target(&dependency) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        let error = self.missing_edge_error(&rule, &dependency, dep_config, error);
+                        if analysis_dependent.contains(src) {
+                            // Name the gap: the edge is a resolved late-bound
+                            // default (crate::late_bound), e.g.
+                            // apple.xcode_config_label's
+                            // @bazel_tools//tools/cpp:host_xcodes.
+                            let error =
+                                crate::late_bound::edge_error(&rule.label, &dependency, error);
+                            return Err(self.after_missing_edges(&missing, error));
+                        }
+                        if collect_missing
+                            && !self.stopped()
+                            && crate::failure_console::missing_edge(&error)
+                        {
+                            missing.push(error);
+                            continue;
+                        }
+                        return Err(self.after_missing_edges(&missing, error));
                     }
-                })?;
-                self.analyze(&dependency, dep_config)?;
+                };
+                if let Err(error) = self.analyze(&dependency, dep_config) {
+                    return Err(self.after_missing_edges(&missing, error));
+                }
                 if let Some(cause) = self.target_incompatibility(&dependency, dep_config)? {
                     incompatible_deps.push((
                         ConfiguredTargetKey::new(dependency.clone(), dep_config),
@@ -718,6 +741,9 @@ pub(crate) trait Phase1: Host {
                     target,
                 ));
             }
+        }
+        if !missing.is_empty() {
+            return Err(missing.join("\n"));
         }
         // Selected toolchain implementations are prerequisites; registration
         // candidates do not propagate incompatibility to this consumer.
@@ -2824,6 +2850,19 @@ pub(crate) trait Phase1: Host {
             current = next;
         }
         Ok(current.into())
+    }
+
+    /// A rule's failure `error` after the missing dependency edges it
+    /// already reported (B121, `--keep_going`): those first, then the
+    /// failure; an evaluator attempt that stopped keeps its error alone.
+    fn after_missing_edges(&self, missing: &[String], error: String) -> String {
+        if missing.is_empty() || self.stopped() || error == STOPPED {
+            return error;
+        }
+        let mut joined = missing.join("\n");
+        joined.push('\n');
+        joined.push_str(&error);
+        joined
     }
 
     /// A missing dependency edge (missing_edge), preceded by the target

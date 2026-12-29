@@ -11614,7 +11614,11 @@ impl Engine {
             self.flush_delegations(state);
             state.delegated_keys.clear();
             if !self.keep_going {
-                self.plan_one_target(state, key, rule, configured, index)?;
+                self.plan_one_target(state, key, rule, configured, index)
+                    .inspect_err(|error| {
+                        // B123: the failing target is the root cause.
+                        crate::bep::note_rule_failure(&key.label, key.config.to_string(), error);
+                    })?;
                 continue;
             }
             // --keep_going (docs/KEEP_GOING.md): a target above a failure is
@@ -12460,6 +12464,9 @@ impl Engine {
         // either phase (docs/KEEP_GOING.md), skipped from here on.
         let mut failed_labels = std::mem::take(&mut self.keep_going_state.failed_targets);
         if self.keep_going {
+            // B123: each phase-2 failure's root causes, the failing rules
+            // (one memo for every requested target).
+            let mut causes_memo = Default::default();
             for label in labels {
                 if failed_labels.contains_key(label) {
                     continue;
@@ -12469,6 +12476,25 @@ impl Engine {
                     .phase2_failure(label, |key| self.rule_delegations.get(key).cloned());
                 if let Some(dependency) = failure {
                     failed_labels.insert(label.clone(), dependency);
+                    if crate::bep::active()
+                        && let Some(root) = self.keep_going_state.roots.get(label)
+                    {
+                        let mut failed: Vec<(Label, String)> = Vec::new();
+                        let mut seen = HashSet::new();
+                        let owner = self.rule_delegations.get(root).cloned();
+                        for key in std::iter::once(root).chain(owner.as_ref()) {
+                            for cause in self
+                                .keep_going_state
+                                .own_causes(key, &mut causes_memo)
+                                .iter()
+                            {
+                                if seen.insert(cause.clone()) {
+                                    failed.push((cause.label.clone(), cause.config.to_string()));
+                                }
+                            }
+                        }
+                        crate::bep::note_failed_target_rules(label, &failed);
+                    }
                 }
             }
         }

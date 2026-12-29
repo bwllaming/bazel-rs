@@ -21,7 +21,11 @@
 //! B120: without `--keep_going`, the other requested targets of a missing
 //! dependency's failure have no build result (no `Target L failed to
 //! build`, no `--verbose_failures` hint; their TargetConfigured aborted at
-//! the end).
+//! the end). B121 (`*multi*`): under `--keep_going` every missing edge of a
+//! rule, each event once. B122 (`*_three*`, `build_syntax_pattern_kg`): a
+//! package's errors once, however many packages reference it. B123
+//! (`*impl_error*`): a rule implementation error's root cause is the
+//! failing target itself.
 #![allow(clippy::disallowed_methods)] // test harness: starts processes directly (clippy.toml)
 
 use std::fs;
@@ -58,6 +62,40 @@ const MODES: &[(&str, Mode)] = &[
     ("build_repo_and_target_kg", Mode::Unordered),
     ("build_repo_and_pkg_kg", Mode::Unordered),
     ("test_repo_and_target_kg", Mode::Unordered),
+    // B121: a rule's several missing dependencies and the rules sharing
+    // them, events in Skyframe's order. Without --keep_going genuine's
+    // fail-fast evaluation reports whichever missing dependency fails
+    // first (the unresolvable repository, in both captures), native the
+    // first in attribute order (declared).
+    ("build_multi_missing", Mode::ExitOnly),
+    ("build_multi_missing_kg", Mode::Unordered),
+    ("build_multi_shared_kg", Mode::Unordered),
+    ("test_multi_shared_kg", Mode::Unordered),
+    // B122: three packages over one that does not parse: its errors once.
+    // Without --keep_going genuine stops at //refs/b:g (its evaluation
+    // race), native at the first, //refs/a:g.
+    ("build_syntax_three", Mode::Swapped("refs/a", "refs/b")),
+    ("build_syntax_three_kg", Mode::Unordered),
+    ("build_syntax_pattern_kg", Mode::Unordered),
+    (
+        "build_broken_three_kg",
+        Mode::FromUnordered("ERROR: <WS>/refs/"),
+    ),
+    // B123: a rule implementation error, the failing target the root
+    // cause; its error is starlark-rust's traceback natively (declared,
+    // as tests/fatal_console.rs's rows).
+    (
+        "build_impl_error",
+        Mode::FromWithEvents("ERROR: Analysis of target '//:impl_error' failed; build aborted"),
+    ),
+    (
+        "build_impl_error_kg",
+        Mode::FromWithEvents("WARNING: errors encountered while analyzing target"),
+    ),
+    (
+        "test_impl_error_kg",
+        Mode::FromWithEvents("WARNING: errors encountered while analyzing target"),
+    ),
     // A package with errors (B116): its own errors are starlark-rust's
     // traceback natively (declared, as tests/fatal_console.rs's macro
     // rows); from the dependency's event on, genuine's.
@@ -89,5 +127,5 @@ const MODES: &[(&str, Mode)] = &[
 
 #[test]
 fn unresolved_repositories_of_dependencies_end_like_genuine() {
-    replay_receipt("unresolved-repo-deps-", 37, MODES);
+    replay_receipt("unresolved-repo-deps-", 48, MODES);
 }
