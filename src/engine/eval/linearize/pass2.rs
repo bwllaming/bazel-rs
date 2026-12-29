@@ -248,10 +248,7 @@ impl Engine {
                 error,
                 dependency,
             } => {
-                self.keep_going_state.error(error);
-                self.keep_going_state
-                    .failed_targets
-                    .insert(label, dependency);
+                self.keep_going_state.fail_target(label, dependency, error);
             }
         }
     }

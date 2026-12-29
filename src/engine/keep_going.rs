@@ -123,6 +123,16 @@ impl State {
         }
     }
 
+    /// Requested `label`'s analysis failed with `error` (a root-cause
+    /// error, [`Self::error`]); `dependency`: a dependency failed
+    /// ([`dependency_failure`]). Its build events name the root causes the
+    /// error reports (crate::bep::note_failed_target, B117).
+    pub(crate) fn fail_target(&mut self, label: Label, dependency: bool, error: String) {
+        crate::bep::note_failed_target(&label, &error);
+        self.error(error);
+        self.failed_targets.insert(label, dependency);
+    }
+
     /// Whether `key` failed, directly or through a key phase 2 never
     /// planned itself (a rule transition's pre-transition key delegating to
     /// its owner); `visiting` guards against revisiting.

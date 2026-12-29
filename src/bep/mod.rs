@@ -1030,39 +1030,108 @@ pub struct EarlyFailure {
     pub execution: bool,
 }
 
-/// The root causes of this command's analysis failures (B117), by
-/// Label.toString, in the order they were found: `loading` for a
-/// LoadingFailedCause (a dependency that is no target of a package that
-/// loaded, a target of a package with errors), else an AnalysisFailedCause
-/// (a dependency whose package or repository does not resolve).
-static ROOT_CAUSES: Mutex<Vec<RootCause>> = Mutex::new(Vec::new());
+/// The root causes of this command's analysis failures (B117), in the
+/// order they were found, each once (`by_label`, Label.toString), with the
+/// missing-edge events that reported them (`by_edge`: the event text, one
+/// per referencing rule), by which a failed requested target's error finds
+/// its own causes ([`causes_of`]).
+#[derive(Default)]
+struct RootCauses {
+    causes: Vec<RootCause>,
+    by_label: HashMap<String, usize>,
+    by_edge: HashMap<String, usize>,
+    /// `--keep_going`: each failed requested target's own causes, by
+    /// Label.toString ([`note_failed_target`]).
+    of_target: HashMap<String, Vec<usize>>,
+}
 
+/// `loading` for a LoadingFailedCause (a dependency that is no target of a
+/// package that loaded, a target of a package with errors), else an
+/// AnalysisFailedCause (a dependency whose package or repository does not
+/// resolve), with its configuration (the referencing rule's, the
+/// ConfiguredLabelId's) and its message (its aborted description).
 struct RootCause {
     label: String,
     loading: bool,
-    /// An AnalysisFailedCause's message (its aborted description).
+    configuration: Option<String>,
     description: Option<String>,
 }
 
+static ROOT_CAUSES: std::sync::LazyLock<Mutex<RootCauses>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Record a root cause of an analysis failure (crate::engine's phase 1, a
-/// missing dependency edge): SkyframeErrorProcessor's AnalysisFailureEvent
-/// names it as a child of the failed target's aborted TargetConfigured; an
-/// AnalysisFailedCause is posted at once (AnalysisRootCauseEvent: its
-/// ConfiguredLabel aborted ANALYSIS_FAILURE), a LoadingFailedCause's
+/// missing dependency edge, reported by the events `edge`, the last the
+/// edge's own):
+/// SkyframeErrorProcessor's AnalysisFailureEvent names a failed target's
+/// own root causes as children of its aborted TargetConfigured (each
+/// target its own: genuine repeats a shared cause under every target it
+/// fails); an AnalysisFailedCause is posted at once (AnalysisRootCauseEvent:
+/// its ConfiguredLabel aborted ANALYSIS_FAILURE), a LoadingFailedCause's
 /// UnconfiguredLabel is only announced and the stream's end aborts it
-/// (genuine 9.3.1: tests/fixtures/unresolved_repo_deps `bep_order`).
-pub fn note_root_cause(label: String, loading: bool, description: Option<String>) {
+/// (genuine 9.3.1: tests/fixtures/unresolved_repo_deps `bep_order`,
+/// `children`).
+pub fn note_root_cause(
+    label: String,
+    loading: bool,
+    configuration: Option<String>,
+    description: Option<String>,
+    edge: &str,
+) {
     if !active() {
         return;
     }
     let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
-    if !causes.iter().any(|known| known.label == label) {
+    let RootCauses {
+        causes,
+        by_label,
+        by_edge,
+        ..
+    } = &mut *causes;
+    let index = *by_label.entry(label.clone()).or_insert_with(|| {
         causes.push(RootCause {
             label,
             loading,
+            configuration,
             description,
         });
+        causes.len() - 1
+    });
+    // The edge's own event: its last (a missing package's edge follows the
+    // package's NoSuchPackageException event, TargetUtils.formatMissingEdge).
+    if let Some(event) = crate::failure_console::events(edge).last() {
+        by_edge
+            .entry(event.trim_end_matches('\n').to_owned())
+            .or_insert(index);
     }
+}
+
+/// `--keep_going`: requested `label`'s analysis failed with `error`
+/// (crate::engine's keep-going bookkeeping). Its root causes are the
+/// recorded ones whose missing-edge events are among the error's events
+/// (crate::failure_console::events), each once, in the error's order —
+/// linear in the error's events (genuine: the target's own
+/// ConfiguredValueCreationException's root causes).
+pub fn note_failed_target(label: &crate::label::Label, error: &str) {
+    if !active() {
+        return;
+    }
+    let mut causes = ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner());
+    if causes.by_edge.is_empty() {
+        return;
+    }
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for event in crate::failure_console::events(error) {
+        if let Some(&index) = causes.by_edge.get(event.trim_end_matches('\n'))
+            && seen.insert(index)
+        {
+            found.push(index);
+        }
+    }
+    causes
+        .of_target
+        .insert(crate::test_runner::label_print(label), found);
 }
 
 /// How the requested targets of a build that an action failure stopped
@@ -2559,76 +2628,94 @@ fn build_tool_logs(state: &State) -> Event {
 
 /// The requested targets whose analysis failed, before BuildFinished
 /// (B117): genuine posts their TargetConfigured aborted ANALYSIS_FAILURE
-/// while it analyzes (AnalysisFailureEvent), with the failure's root causes
+/// while it analyzes (AnalysisFailureEvent), each with its own root causes
 /// as children, and each AnalysisFailedCause's ConfiguredLabel aborted
-/// ANALYSIS_FAILURE (AnalysisRootCauseEvent); a LoadingFailedCause's
+/// ANALYSIS_FAILURE (AnalysisRootCauseEvent) — only one a posted
+/// TargetConfigured names (no orphan); a LoadingFailedCause's
 /// UnconfiguredLabel is aborted at the stream's end ([`post_final`]).
 /// Requested targets that were not configured yet stay announced and are
-/// aborted there too (genuine `build_two_*`).
+/// aborted there too (genuine `build_two_*`). An early failure's one failed
+/// target names every cause (the analysis stopped at its first error); a
+/// `--keep_going` target the causes its own error reports. Linear in the
+/// failed targets and their causes.
 fn post_analysis_failures(state: &mut State) {
-    let mut failed: Vec<String> = state
+    // (label, whether it names every cause: an early failure's)
+    let mut failed: Vec<(&str, bool)> = Vec::new();
+    let mut known: HashSet<&str> = HashSet::new();
+    if let Some(early) = state
         .early
         .as_ref()
         .filter(|early| early.kind == EarlyKind::Analysis)
-        .map(|early| early.failed.clone())
-        .unwrap_or_default();
+    {
+        for label in &early.failed {
+            if known.insert(label) {
+                failed.push((label, true));
+            }
+        }
+    }
     if let Some(planned) = &state.planned {
         for label in &planned.analysis_failed {
-            if !failed.contains(label) {
-                failed.push(label.clone());
+            if known.insert(label) {
+                failed.push((label, false));
             }
         }
     }
     if failed.is_empty() {
         return;
     }
-    let causes = std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
-    let configuration = state
-        .planned
-        .as_ref()
-        .and_then(|planned| planned.plan.configurations.first())
-        .map(|configuration| configuration.id.clone());
-    let analysis: Vec<(Msg, Option<String>)> = causes
+    let RootCauses {
+        causes,
+        mut of_target,
+        ..
+    } = std::mem::take(&mut *ROOT_CAUSES.lock().unwrap_or_else(|e| e.into_inner()));
+    let ids: Vec<Msg> = causes
         .iter()
-        .filter(|cause| !cause.loading)
         .map(|cause| {
-            (
-                id::configured_label(&cause.label, configuration.as_deref()),
-                cause.description.clone(),
-            )
+            if cause.loading {
+                id::unconfigured_label(&cause.label)
+            } else {
+                id::configured_label(&cause.label, cause.configuration.as_deref())
+            }
         })
         .collect();
-    let loading: Vec<Msg> = causes
-        .iter()
-        .filter(|cause| cause.loading)
-        .map(|cause| id::unconfigured_label(&cause.label))
-        .collect();
-    state.loading_causes = loading.clone();
+    let all: Vec<usize> = (0..causes.len()).collect();
+    let mut named = vec![false; causes.len()];
     let aborted = || Msg::new().enumeration(1, "reason", (6, "ANALYSIS_FAILURE"));
-    for label in failed {
-        let configured = id::target_configured(&label);
+    let mut events = Vec::new();
+    for &(label, every) in &failed {
+        let configured = id::target_configured(label);
         if state.streamer.is_posted(&configured) {
             continue;
         }
-        let children = analysis
-            .iter()
-            .map(|(id, _)| id)
-            .chain(&loading)
-            .cloned()
-            .collect();
-        state
-            .streamer
-            .post(Event::new(configured, (4, "aborted", aborted())).children(children));
+        let own = if every {
+            all.clone()
+        } else {
+            of_target.remove(label).unwrap_or_default()
+        };
+        for &index in &own {
+            named[index] = true;
+        }
+        let children = own.iter().map(|&index| ids[index].clone()).collect();
+        events.push(Event::new(configured, (4, "aborted", aborted())).children(children));
     }
-    for (cause, description) in analysis {
-        if !state.streamer.is_posted(&cause) {
+    drop(failed);
+    for event in events {
+        state.streamer.post(event);
+    }
+    state.loading_causes = Vec::new();
+    for (index, cause) in causes.into_iter().enumerate() {
+        if !named[index] {
+            continue;
+        }
+        let id = ids[index].clone();
+        if cause.loading {
+            state.loading_causes.push(id);
+        } else if !state.streamer.is_posted(&id) {
             let mut payload = aborted();
-            if let Some(description) = description {
+            if let Some(description) = cause.description {
                 payload = payload.str(2, "description", description);
             }
-            state
-                .streamer
-                .post(Event::new(cause, (4, "aborted", payload)));
+            state.streamer.post(Event::new(id, (4, "aborted", payload)));
         }
     }
 }

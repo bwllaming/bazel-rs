@@ -192,19 +192,27 @@ BuildView's detail (`target_patterns` TARGET_PATTERN_PARSE_FAILURE,
 `analysis` GENERIC_LOADING_PHASE_FAILURE / NOT_ALL_TARGETS_ANALYZED) and
 aborts its failed targets' TargetConfigured `ANALYSIS_FAILURE`. The
 failed targets' TargetConfigured aborts post before BuildFinished
-(AnalysisFailureEvent, B117: `bep::post_analysis_failures`), with the
-failure's root causes as children (`bep::note_root_cause`, recorded where
-phase 1 reports a missing dependency edge): a dependency whose package or
-repository does not resolve is an AnalysisFailedCause, its
-`configuredLabel` aborted `ANALYSIS_FAILURE` with the NoSuchPackage message
-as description right after; a missing target, or one of a package with
-errors, is a LoadingFailedCause, its `unconfiguredLabel` only announced and
-aborted at the end (`INCOMPLETE` by a `build` without `--keep_going`, no
-reason otherwise; genuine capture tests/fixtures/unresolved_repo_deps, its
-`bep_order` rows; the replay compares root-cause events where a receipt
-records the order). Declared: which failed target names which root cause
-under `--keep_going` (native: each names all of them; children are not
-compared), a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
+(AnalysisFailureEvent, B117: `bep::post_analysis_failures`), each with its
+own root causes as children (`bep::note_root_cause`, recorded where phase 1
+reports a missing dependency edge, with the edge's event; a `--keep_going`
+target's are the recorded causes whose edge events its error reports,
+`bep::note_failed_target`, so a cause several targets share is named under
+each of them, as genuine does, and the stream grows with the targets and
+their own causes, never with their product: tests/bep_root_causes.rs): a
+dependency whose package or repository does not resolve is an
+AnalysisFailedCause, its `configuredLabel` (in the referencing rule's
+configuration) aborted `ANALYSIS_FAILURE` with the NoSuchPackage message as
+description right after, once, and only when a posted TargetConfigured
+names it; a missing target, or one of a package with errors, is a
+LoadingFailedCause, its `unconfiguredLabel` only announced and aborted at
+the end (`INCOMPLETE` by a `build` without `--keep_going`, no reason
+otherwise; genuine capture tests/fixtures/unresolved_repo_deps, its
+`bep_order` and `children` rows; the replay compares root-cause events and
+each failed target's children where a receipt records them). Declared: a
+failure's root causes other than missing edges (a rule's own analysis
+error: genuine's ConfiguredValueCreationException names the target itself,
+an AnalysisFailedCause natively not posted), a rule with several missing
+dependencies names only its first natively (B121), a `--keep_going` pattern failure's aborted Pattern (native: expanded), the
 TargetConfigured/TargetComplete events of missing inputs, and which other
 requested targets count as configured (a race in genuine: native counts
 all of them).

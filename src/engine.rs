@@ -11859,10 +11859,8 @@ impl Engine {
                 Err(error) if self.keep_going => {
                     let dependency =
                         keep_going::dependency_failure(&error, label, active.len() > 1);
-                    self.keep_going_state.error(error);
                     self.keep_going_state
-                        .failed_targets
-                        .insert(label.clone(), dependency);
+                        .fail_target(label.clone(), dependency, error);
                 }
                 analyzed => {
                     if analyzed.is_err() {
@@ -11935,10 +11933,8 @@ impl Engine {
             );
             match analyzed {
                 Err(error) if self.keep_going => {
-                    self.keep_going_state.error(error);
                     self.keep_going_state
-                        .failed_targets
-                        .insert(label.clone(), true);
+                        .fail_target(label.clone(), true, error);
                 }
                 analyzed => {
                     analyzed?;

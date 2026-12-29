@@ -342,6 +342,44 @@ fn bep_order(ids: Vec<String>) -> Vec<String> {
     ordered
 }
 
+/// capture.py's `bep_children` of the native build event file: each
+/// aborted TargetConfigured's children (its root causes, B117), sorted, a
+/// ConfiguredLabel's with whether it names a configuration.
+fn native_bep_children(text: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut children = serde_json::Map::new();
+    for line in text.lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ident = id_text(&event["id"]);
+        if !ident.starts_with("targetConfigured ") || event.get("aborted").is_none() {
+            continue;
+        }
+        let mut named: Vec<String> = event["children"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .map(|child| {
+                        let text = id_text(child);
+                        match child.get("configuredLabel") {
+                            Some(body)
+                                if body["configuration"]["id"]
+                                    .as_str()
+                                    .is_some_and(|id| !id.is_empty()) =>
+                            {
+                                format!("{text} (configuration)")
+                            }
+                            Some(_) => format!("{text} (no configuration)"),
+                            None => text,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        named.sort();
+        children.insert(ident, serde_json::json!(named));
+    }
+    children
+}
+
 /// The native build event file's [`bep_order`] ids.
 fn native_bep_order(text: &str) -> Vec<String> {
     let mut ids = Vec::new();
@@ -677,6 +715,19 @@ fn replay(
             if native != expected {
                 problems.push(format!(
                     "build event order {native:#?}\ngenuine {expected:#?}"
+                ));
+            }
+        }
+        // Each failed target's root causes, where the receipt records them.
+        if let Some(expected) = row["children"].as_object()
+            && !matches!(mode, Mode::ExitOnly | Mode::StderrWithoutProcesses)
+        {
+            let native = native_bep_children(&text);
+            if native != *expected {
+                problems.push(format!(
+                    "root causes {:#}\ngenuine {:#}",
+                    serde_json::Value::Object(native),
+                    serde_json::Value::Object(expected.clone())
                 ));
             }
         }

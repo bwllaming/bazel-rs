@@ -49,7 +49,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
   },
   "build_unknown_repo_kg": {
    "argv": [
@@ -118,7 +123,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
   },
   "build_invisible_repo": {
    "argv": [
@@ -168,7 +178,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:invisible_repo": [
+     "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt (configuration)"
+    ]
+   }
   },
   "build_invisible_repo_kg": {
    "argv": [
@@ -237,7 +252,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:invisible_repo": [
+     "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt (configuration)"
+    ]
+   }
   },
   "build_unknown_canonical": {
    "argv": [
@@ -287,7 +307,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_canonical": [
+     "configuredLabel @@nonexistent+//:file (configuration)"
+    ]
+   }
   },
   "build_unknown_canonical_kg": {
    "argv": [
@@ -356,7 +381,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_canonical": [
+     "configuredLabel @@nonexistent+//:file (configuration)"
+    ]
+   }
   },
   "build_dep_unknown_in_dep": {
    "argv": [
@@ -406,7 +436,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:dep_unknown_in_dep": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@dep_mod+]//file:file (configuration)"
+    ]
+   }
   },
   "build_dep_unknown_in_dep_kg": {
    "argv": [
@@ -475,7 +510,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:dep_unknown_in_dep": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@dep_mod+]//file:file (configuration)"
+    ]
+   }
   },
   "build_dep_hidden_in_dep": {
    "argv": [
@@ -520,7 +560,8 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {}
   },
   "build_dep_hidden_in_dep_kg": {
    "argv": [
@@ -577,7 +618,8 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {}
   },
   "build_missing_pkg": {
    "argv": [
@@ -629,7 +671,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_pkg": [
+     "configuredLabel //nopkg:file (configuration)"
+    ]
+   }
   },
   "build_missing_pkg_kg": {
    "argv": [
@@ -700,7 +747,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_pkg": [
+     "configuredLabel //nopkg:file (configuration)"
+    ]
+   }
   },
   "build_missing_target": {
    "argv": [
@@ -751,7 +803,12 @@
     "unconfiguredLabel //other:nope (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_target": [
+     "unconfiguredLabel //other:nope"
+    ]
+   }
   },
   "build_missing_target_kg": {
    "argv": [
@@ -821,7 +878,12 @@
     "unconfiguredLabel //other:nope (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_target": [
+     "unconfiguredLabel //other:nope"
+    ]
+   }
   },
   "build_broken_pkg": {
    "argv": [
@@ -875,7 +937,12 @@
     "unconfiguredLabel //broken:x (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg": [
+     "unconfiguredLabel //broken:x"
+    ]
+   }
   },
   "build_broken_pkg_kg": {
    "argv": [
@@ -948,7 +1015,12 @@
     "unconfiguredLabel //broken:x (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg": [
+     "unconfiguredLabel //broken:x"
+    ]
+   }
   },
   "build_broken_pkg_missing": {
    "argv": [
@@ -1003,7 +1075,12 @@
     "unconfiguredLabel //broken:y (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg_missing": [
+     "unconfiguredLabel //broken:y"
+    ]
+   }
   },
   "build_broken_pkg_missing_kg": {
    "argv": [
@@ -1077,7 +1154,12 @@
     "unconfiguredLabel //broken:y (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg_missing": [
+     "unconfiguredLabel //broken:y"
+    ]
+   }
   },
   "build_repo_and_target_kg": {
    "argv": [
@@ -1162,7 +1244,15 @@
     "unconfiguredLabel //other:nope (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ],
+    "targetConfigured //:missing_target": [
+     "unconfiguredLabel //other:nope"
+    ]
+   }
   },
   "build_repo_and_pkg_kg": {
    "argv": [
@@ -1248,7 +1338,15 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ],
+    "targetConfigured //:missing_pkg": [
+     "configuredLabel //nopkg:file (configuration)"
+    ]
+   }
   },
   "test_unknown_repo": {
    "argv": [
@@ -1295,7 +1393,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
   },
   "test_unknown_repo_kg": {
    "argv": [
@@ -1373,7 +1476,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
   },
   "test_invisible_repo": {
    "argv": [
@@ -1419,7 +1527,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_invisible_repo": [
+     "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt (configuration)"
+    ]
+   }
   },
   "test_invisible_repo_kg": {
    "argv": [
@@ -1498,7 +1611,12 @@
     "buildFinished",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_invisible_repo": [
+     "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt (configuration)"
+    ]
+   }
   },
   "test_missing_target_kg": {
    "argv": [
@@ -1577,7 +1695,12 @@
     "buildToolLogs",
     "unconfiguredLabel //other:nope (aborted)",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_missing_target": [
+     "unconfiguredLabel //other:nope"
+    ]
+   }
   },
   "test_repo_and_target_kg": {
    "argv": [
@@ -1671,7 +1794,15 @@
     "buildToolLogs",
     "unconfiguredLabel //other:nope (aborted)",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_missing_target": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:t_unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ]
+   }
   },
   "build_two_unknown_repo": {
    "argv": [
@@ -1728,7 +1859,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_invisible_repo": {
    "argv": [
@@ -1785,7 +1922,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:invisible_repo": [
+     "configuredLabel @@[unknown repo 'hidden_mod' requested from @@ (did you mean 'dep_mod'?)]//:file.txt (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_unknown_canonical": {
    "argv": [
@@ -1842,7 +1985,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_canonical": [
+     "configuredLabel @@nonexistent+//:file (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_dep_unknown_in_dep": {
    "argv": [
@@ -1899,7 +2048,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:dep_unknown_in_dep": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@dep_mod+]//file:file (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_missing_pkg": {
    "argv": [
@@ -1958,7 +2113,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_pkg": [
+     "configuredLabel //nopkg:file (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_missing_target": {
    "argv": [
@@ -2016,7 +2177,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:missing_target": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_broken_pkg": {
    "argv": [
@@ -2077,7 +2244,13 @@
     "unconfiguredLabel //broken:x (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg": [
+     "unconfiguredLabel //broken:x"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_broken_pkg_missing": {
    "argv": [
@@ -2139,7 +2312,13 @@
     "unconfiguredLabel //broken:y (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:broken_pkg_missing": [
+     "unconfiguredLabel //broken:y"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "build_two_unknown_repo_first": {
    "argv": [
@@ -2196,7 +2375,13 @@
     "targetConfigured //:ok (aborted)",
     "buildToolLogs",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ],
+    "targetConfigured //:ok": []
+   }
   },
   "test_two_unknown_repo": {
    "argv": [
@@ -2249,7 +2434,13 @@
     "buildToolLogs",
     "targetConfigured //:t_pass (aborted)",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_unknown_repo": [
+     "configuredLabel @@[unknown repo 'emojis' requested from @@]//file:file (configuration)"
+    ],
+    "targetConfigured //:t_pass": []
+   }
   },
   "test_two_missing_target": {
    "argv": [
@@ -2303,7 +2494,13 @@
     "unconfiguredLabel //other:nope (aborted)",
     "targetConfigured //:t_pass (aborted)",
     "buildMetrics"
-   ]
+   ],
+   "children": {
+    "targetConfigured //:t_missing_target": [
+     "unconfiguredLabel //other:nope"
+    ],
+    "targetConfigured //:t_pass": []
+   }
   }
  }
 }

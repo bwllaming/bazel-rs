@@ -20,8 +20,8 @@ Every case runs on a fresh output base (genuine) or cache (native) with
 `--curses=no` and a build event JSON file; a row records the exit code,
 stdout and stderr without the lines that depend on timing, loading or the
 host (see `console`), and the build events that tell how the command ended
-(see `bep_events`) and the order of the stream's end (see `bep_order`;
-B117). B120 adds, without `--keep_going`, a good target beside each
+(see `bep_events`), the order of the stream's end (see `bep_order`;
+B117) and each failed target's root causes (see `bep_children`). B120 adds, without `--keep_going`, a good target beside each
 failing one (`build_two_*`, `test_two_*`), and B116 a target the package
 with errors never declared (`broken_pkg_missing`).
 
@@ -165,6 +165,33 @@ def bep_order(path, ws, scratch):
     return ids
 
 
+def child_text(child):
+    """A child id as `id_text`, a ConfiguredLabel's with whether it names a
+    configuration."""
+    text = id_text(child)
+    body = child.get("configuredLabel")
+    if body is not None:
+        configured = bool(body.get("configuration", {}).get("id"))
+        text += " (configuration)" if configured else " (no configuration)"
+    return text
+
+
+def bep_children(path, ws, scratch):
+    """Each aborted TargetConfigured's children, sorted: the target's own
+    root causes (B117, AnalysisFailureEvent)."""
+    if not os.path.exists(path):
+        return None
+    children = {}
+    with open(path) as f:
+        for line in f:
+            event = json.loads(line)
+            ident = id_text(event["id"])
+            if ident.startswith("targetConfigured ") and "aborted" in event:
+                children[ident] = sorted(child_text(child)
+                                         for child in event.get("children", []))
+    return children
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bazel")
@@ -214,6 +241,7 @@ def main():
             "stderr": console(run.stderr, ws, scratch),
             "bep": bep_events(bep, ws, scratch),
             "bep_order": bep_order(bep, ws, scratch),
+            "children": bep_children(bep, ws, scratch),
         }
         print(f"{name}: {run.returncode}", file=sys.stderr)
     version = subprocess.run([args.bazel, "--version"], capture_output=True,

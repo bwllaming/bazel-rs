@@ -693,7 +693,7 @@ pub(crate) trait Phase1: Host {
                     ));
                 }
                 let target = self.target(&dependency).map_err(|error| {
-                    let error = self.missing_edge_error(&rule, &dependency, error);
+                    let error = self.missing_edge_error(&rule, &dependency, dep_config, error);
                     if analysis_dependent.contains(src) {
                         // Name the gap: the edge is a resolved late-bound default
                         // (crate::late_bound), e.g. apple.xcode_config_label's
@@ -2827,20 +2827,34 @@ pub(crate) trait Phase1: Host {
     }
 
     /// A missing dependency edge (missing_edge), preceded by the target
-    /// loading event when the target belongs to another package.
-    fn missing_edge_error(&self, rule: &Rule, dependency: &Label, error: String) -> String {
+    /// loading event when the target belongs to another package; `config`:
+    /// the configuration the edge was resolved in (the referencing rule's).
+    fn missing_edge_error(
+        &self,
+        rule: &Rule,
+        dependency: &Label,
+        config: ConfigId,
+        error: String,
+    ) -> String {
+        // The edge's root cause for the build events (B117): a missing
+        // target, or one of a package with errors, is a LoadingFailedCause,
+        // a package or repository that does not resolve an
+        // AnalysisFailedCause (its ConfiguredLabelId in `config`).
+        let note = |loading: bool, description: Option<String>, edge: &str| {
+            crate::bep::note_root_cause(
+                crate::rule_declarations::canonical_form(dependency),
+                loading,
+                (!loading).then(|| config.to_string()),
+                description,
+                edge,
+            );
+        };
         // A dependency in a package with errors (B116, genuine 9.3.1:
         // tests/fixtures/unresolved_repo_deps `broken_pkg*`): the package's
         // own errors, then TargetProducer's event for a target its BUILD
         // file declared before failing (a loading root cause), else the
         // missing target's (Package.getTarget, with its suggestion).
-        // The edge's root cause for the build events (B117): a missing
-        // target, or one of a package with errors, is a LoadingFailedCause,
-        // a package or repository that does not resolve an
-        // AnalysisFailedCause.
-        let cause = crate::rule_declarations::canonical_form(dependency);
         if let Some(partial) = crate::package::package_in_error(&dependency.package_id()) {
-            crate::bep::note_root_cause(cause.clone(), true, None);
             let declared = package_target_names_in(
                 self.repositories(),
                 Some(&partial),
@@ -2856,6 +2870,7 @@ pub(crate) trait Phase1: Host {
                         crate::rule_declarations::canonical_form(&rule.label)
                     ),
                 );
+                note(true, None, &edge);
                 return format!("{error}\n{edge}");
             }
             if let Ok(missing) = no_such_target_in(self.repositories(), Some(&partial), dependency)
@@ -2863,19 +2878,25 @@ pub(crate) trait Phase1: Host {
                 let event =
                     self.foreign_target_event(&rule.label.package_id(), dependency, &missing);
                 let edge = missing_edge(rule, dependency, missing);
+                note(true, None, &edge);
                 return match event {
                     Some(event) => format!("{error}\n{event}\n{edge}"),
                     None => format!("{error}\n{edge}"),
                 };
             }
         }
-        if error.starts_with("no such package '") {
-            crate::bep::note_root_cause(cause, false, Some(error.clone()));
+        let cause = if error.starts_with("no such package '") {
+            Some((false, Some(error.clone())))
         } else if error.starts_with("no such target '") {
-            crate::bep::note_root_cause(cause, true, None);
-        }
+            Some((true, None))
+        } else {
+            None
+        };
         let event = self.foreign_target_event(&rule.label.package_id(), dependency, &error);
         let edge = missing_edge(rule, dependency, error);
+        if let Some((loading, description)) = cause {
+            note(loading, description, &edge);
+        }
         match event {
             Some(event) => format!("{event}\n{edge}"),
             None => edge,
@@ -3202,14 +3223,14 @@ pub(crate) trait Phase1: Host {
         for (key, value) in entries {
             let dependency = self.resolve_rule_src(rule, &key)?;
             self.target(&dependency)
-                .map_err(|error| self.missing_edge_error(rule, &dependency, error))?;
+                .map_err(|error| self.missing_edge_error(rule, &dependency, config, error))?;
             self.analyze(&dependency, config)?;
             keys.push(("flag_values", dependency, Some(value)));
         }
         for text in native.labels("constraint_values") {
             let dependency = self.resolve_rule_src(rule, &text)?;
             self.target(&dependency)
-                .map_err(|error| self.missing_edge_error(rule, &dependency, error))?;
+                .map_err(|error| self.missing_edge_error(rule, &dependency, config, error))?;
             self.analyze(&dependency, config)?;
             keys.push(("constraint_values", dependency, None));
         }
@@ -3347,7 +3368,7 @@ pub(crate) trait Phase1: Host {
             for text in &attribute.labels {
                 let dependency = self.resolve_rule_src(rule, text)?;
                 self.target(&dependency)
-                    .map_err(|error| self.missing_edge_error(rule, &dependency, error))?;
+                    .map_err(|error| self.missing_edge_error(rule, &dependency, config, error))?;
                 self.analyze(&dependency, config)?;
                 if self.cquery() {
                     self.capture_cquery_edge(
@@ -3718,7 +3739,7 @@ pub(crate) trait Phase1: Host {
             .map_err(|error| located(rule.location.as_deref(), error))?;
         }
         self.target(implementation)
-            .map_err(|error| self.missing_edge_error(rule, implementation, error))?;
+            .map_err(|error| self.missing_edge_error(rule, implementation, config, error))?;
         match key.exec_platform {
             None => self.analyze(implementation, config)?,
             Some(platform) => self.analyze_key(implementation, config, true, Some(platform))?,

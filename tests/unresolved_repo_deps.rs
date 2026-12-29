@@ -16,7 +16,8 @@
 //! package (`Repository '@@R' is not defined`). B116: a target of a package
 //! with errors is TargetProducer's `contains an error and its package is in
 //! error` (a target the package never declared: `no such target`). B117:
-//! the stream's end in order (`bep_order`), with the root-cause events.
+//! the stream's end in order (`bep_order`), with the root-cause events, and
+//! each failed target's own root causes (`children`).
 //! B120: without `--keep_going`, the other requested targets of a missing
 //! dependency's failure have no build result (no `Target L failed to
 //! build`, no `--verbose_failures` hint; their TargetConfigured aborted at
